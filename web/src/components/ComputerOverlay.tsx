@@ -3,7 +3,7 @@ import { ArrowLeft, Check, Hand, Monitor, Plus, X } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { IconButton, Spinner } from "./ui";
-import { botStatus, openDialog, useApp } from "../store";
+import { botMainThreadKey, botStatus, openDialog, useApp } from "../store";
 import { closeBrowser, openBrowser, profileLabel } from "../lib/previewApi";
 import { threadTarget } from "../lib/t3";
 import type { Bot } from "../lib/types";
@@ -14,7 +14,7 @@ import { ComputerScreen, useBrowser, useDesktop, type ComputerControl } from "./
 export function ComputerOverlay({ slug }: { slug: string }) {
   const bot = useApp(s => s.bots[slug]);
   const selected = useApp(s => s.selected === slug ? s.selectedThreadId : null);
-  const threadId = selected ?? bot?.mainThreadId;
+  const threadId = selected ?? (bot && botMainThreadKey(bot));
   const desktop = useDesktop();
   if (bot && desktop) return <DesktopView bot={bot} url={desktop.url} />;
   if (!bot || !threadId) return null;
@@ -86,7 +86,7 @@ function ComputerView({ bot, threadId }: { bot: Bot; threadId: string }) {
   return <div ref={root} role="dialog" aria-modal="true" aria-label={`${bot.name}’s computer`} className="fixed inset-0 z-50 flex flex-col bg-black text-white" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
     <header className="flex min-h-20 shrink-0 items-center gap-3 px-4 py-4">
       <button type="button" aria-label="Back to conversation" onClick={close} className="grid size-11 shrink-0 place-items-center rounded-full border border-white/15 bg-white/10"><ArrowLeft size={23} /></button>
-      {controlling ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} state="waiting" /> : <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} />}
+      {controlling ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} state="waiting" /> : <ActivityAvatar threadId={threadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} />}
       <span className="min-w-0 flex-1 truncate text-[18px]">{bot.name}</span>
     </header>
     {tab && <div className="flex shrink-0 items-center gap-2 px-4 pb-2 text-[12px] text-white/55">

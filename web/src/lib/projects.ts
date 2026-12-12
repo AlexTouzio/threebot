@@ -25,7 +25,7 @@ export const STATUS_LABEL: Record<string, string> = {
 export const PRIORITIES = ["high", "normal", "low"] as const;
 
 /** Translated counterparts of KIND_LABEL, for the callers that pass a translator. */
-const KIND_KEYS: Record<Kind, MessageKey> = {
+export const KIND_KEYS: Record<Kind, MessageKey> = {
   project: "projects.kind.project",
   task: "projects.kind.task",
   machine: "projects.kind.machine",

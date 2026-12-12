@@ -22,9 +22,8 @@ import {
   loadThemePreferences,
   resolveImportedThemeVariables,
   saveThemePreferences,
-  syncFromT3Preferences,
-  type T3ThemeSettingsInput,
 } from "../lib/themeEngine";
+import { syncFromT3Preferences, type T3ThemeSettingsInput } from "../lib/t3ThemeSync";
 import { PALETTES } from "../lib/themes";
 import { useT } from "../i18n";
 import { Group, Row, Select } from "./SettingsParts";

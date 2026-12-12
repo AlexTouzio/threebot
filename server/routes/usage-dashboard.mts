@@ -1,10 +1,9 @@
-// Gateway HTTP routes for the Grok-Bot–inspired Usage Dashboard Card.
-// Exported cleanly for Wave 1 gateway integration without mutating `server/gateway.mts`:
-//   GET /api/usage/dashboard[?lab=all|anthropic|google|openai|xai|other&days=7]
+// Gateway HTTP routes for the normalized Usage Dashboard contract:
+//   GET /api/usage/dashboard[?lab=all|anthropic|google|openai|xai|other&days=7&refresh=1]
 //
 // Combines local Bot usage rows (`server/bot-usage.mts`) with T3 Code's `providerUsageLimits`
-// and optional `server.getUsageSummary` cost buckets, caching T3 reads briefly and degrading
-// cleanly when limits or T3 RPCs are unavailable.
+// (and optional `server.getConfig()` provider metadata) plus `server.getUsageSummary` account
+// totals, caching T3 reads briefly and degrading cleanly when limits or T3 RPCs are unavailable.
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { accountsFromBuckets, type AccountUsage, type UsageRow } from "../bot-usage.mts";
 import { withTimeout } from "../timeout.mts";
@@ -35,9 +34,11 @@ export type UsageDashboardRoutesDeps = {
   getLastUsagePassAt?: () => number;
   /** Lists active Bots for display names and Threebot accent colors in `By Bot`. */
   listBots?: () => Promise<readonly UsageBotMeta[]>;
-  /** Reads T3 `server.getConfig` or `providerUsageLimits`. Failures degrade silently. */
+  /** Reads T3 `server.getProviderUsageLimits`, `server.getConfig`, or `{ limits, config }`. Failures degrade cleanly. */
   readProviderUsageLimits?: () => Promise<unknown>;
-  /** Optional T3 `server.getUsageSummary` call for USD cost estimates in fallback mode. */
+  /** Optional T3 `server.getConfig` reader for driver, external links, checkedAt, and unavailable providers when `readProviderUsageLimits` returns flat limits. */
+  readProviderConfig?: () => Promise<unknown>;
+  /** Optional T3 `server.getUsageSummary` call for USD cost estimates and all-account comparison. */
   readUsageSummary?: (params: {
     sinceDay: string;
     untilDay: string;
@@ -83,18 +84,28 @@ function parseDaysParam(raw: string | null): number | null {
   return parsed;
 }
 
-function normalizeAccounts(value: { buckets?: unknown } | readonly AccountUsage[] | null | undefined): AccountUsage[] {
-  if (!value) return [];
-  if (Array.isArray(value)) return [...value];
-  if (typeof value === "object" && "buckets" in value) {
-    return accountsFromBuckets(value.buckets);
+function parseRefreshParam(raw: string | null): boolean {
+  if (!raw) return false;
+  const normalized = raw.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
+
+function normalizeAccounts(value: { buckets?: unknown } | readonly AccountUsage[] | null | undefined): {
+  available: boolean;
+  accounts: AccountUsage[];
+} {
+  if (value === null || value === undefined) return { available: false, accounts: [] };
+  if (Array.isArray(value)) return { available: true, accounts: [...value] };
+  if (typeof value === "object") {
+    const buckets = "buckets" in value ? value.buckets : undefined;
+    return { available: true, accounts: accountsFromBuckets(buckets) };
   }
-  return [];
+  return { available: false, accounts: [] };
 }
 
 /**
- * Create composable HTTP routes for the Usage Dashboard Card:
- * `GET /api/usage/dashboard?lab=all|anthropic|google|openai|xai|other&days=7`
+ * Create composable HTTP routes for the normalized Usage Dashboard:
+ * `GET /api/usage/dashboard?lab=all|anthropic|google|openai|xai|other&days=7[&refresh=1]`
  */
 export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
   const send = deps.send ?? defaultSend;
@@ -104,41 +115,50 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
   const refreshWaitMs = Math.max(100, deps.refreshWaitMs ?? 5_000);
   const refreshStaleMs = Math.max(0, deps.refreshStaleMs ?? 120_000);
 
-  let limitsCache: { at: number; value: unknown } | null = null;
-  let limitsInflight: Promise<unknown> | null = null;
+  const summaryCache = new Map<string, { at: number; available: boolean; value: AccountUsage[] }>();
+  const summaryInflight = new Map<string, Promise<{ available: boolean; accounts: AccountUsage[] }>>();
 
-  const summaryCache = new Map<string, { at: number; value: AccountUsage[] }>();
-  const summaryInflight = new Map<string, Promise<AccountUsage[]>>();
-
-  async function readCachedProviderLimits(): Promise<unknown> {
-    if (!deps.readProviderUsageLimits) return null;
-    const current = now();
-    if (cacheTtlMs > 0 && limitsCache && current - limitsCache.at < cacheTtlMs) {
-      return limitsCache.value;
-    }
-    if (limitsInflight) return limitsInflight;
-    const task = withTimeout(deps.readProviderUsageLimits(), t3TimeoutMs, "T3 provider limits timed out")
-      .then((value) => {
-        if (cacheTtlMs > 0) limitsCache = { at: now(), value };
-        return value;
-      })
-      .catch(() => limitsCache?.value ?? null)
-      .finally(() => {
-        if (limitsInflight === task) limitsInflight = null;
-      });
-    limitsInflight = task;
-    return task;
+  // Keep the two upstream sources independent. A failed limits RPC must still
+  // allow a config-only T3 to report its windows, and vice versa.
+  function providerReader(read: (() => Promise<unknown>) | undefined, label: string) {
+    let cached: { at: number; value: unknown } | undefined;
+    let pending: Promise<unknown> | undefined;
+    return {
+      clear() { cached = pending = undefined; },
+      read(force = false) {
+        if (!read) return null;
+        if (!force && pending) return pending;
+        if (!force && cached && now() - cached.at < cacheTtlMs) return cached.value;
+        if (force) cached = undefined;
+        const task: Promise<unknown> = withTimeout(Promise.resolve().then(read), t3TimeoutMs, label)
+          .then(value => {
+            if (pending === task && cacheTtlMs > 0) cached = { at: now(), value };
+            return value;
+          })
+          .catch(() => cached?.value ?? null)
+          .finally(() => { if (pending === task) pending = undefined; });
+        pending = task;
+        return task;
+      },
+    };
   }
+  const limits = providerReader(deps.readProviderUsageLimits, "T3 provider limits timed out");
+  const config = providerReader(deps.readProviderConfig, "T3 provider config timed out");
 
-  async function readCachedAccounts(sinceDay: string, untilDay: string, timeZone: string): Promise<AccountUsage[]> {
-    if (!deps.readUsageSummary) return [];
+  async function readCachedAccounts(
+    sinceDay: string,
+    untilDay: string,
+    timeZone: string,
+    forceRefresh = false,
+  ): Promise<{ available: boolean; accounts: AccountUsage[] }> {
+    if (!deps.readUsageSummary) return { available: false, accounts: [] };
     const key = `${sinceDay}|${untilDay}|${timeZone}`;
     const current = now();
     const cached = summaryCache.get(key);
-    if (cacheTtlMs > 0 && cached && current - cached.at < cacheTtlMs) {
-      return cached.value;
+    if (!forceRefresh && cacheTtlMs > 0 && cached && current - cached.at < cacheTtlMs) {
+      return { available: cached.available, accounts: cached.value };
     }
-    const existing = summaryInflight.get(key);
+    const existing = !forceRefresh ? summaryInflight.get(key) : undefined;
     if (existing) return existing;
     const task = withTimeout(
       deps.readUsageSummary({ sinceDay, untilDay, timeZone, provisional: true }),
@@ -146,17 +166,17 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
       "T3 usage summary timed out",
     )
       .then((raw) => {
-        const accounts = normalizeAccounts(raw);
-        if (cacheTtlMs > 0) {
-          summaryCache.set(key, { at: now(), value: accounts });
+        const result = normalizeAccounts(raw);
+        if (summaryInflight.get(key) === task && cacheTtlMs > 0 && result.available) {
+          summaryCache.set(key, { at: now(), available: true, value: result.accounts });
           if (summaryCache.size > 12) {
             const oldest = summaryCache.keys().next().value;
             if (oldest !== undefined) summaryCache.delete(oldest);
           }
         }
-        return accounts;
+        return result;
       })
-      .catch(() => cached?.value ?? [])
+      .catch(() => (cached ? { available: cached.available, accounts: cached.value } : { available: false, accounts: [] }))
       .finally(() => {
         if (summaryInflight.get(key) === task) summaryInflight.delete(key);
       });
@@ -164,14 +184,20 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
     return task;
   }
 
-  async function buildPayload(options: { lab: ReturnType<typeof parseLabFilter>; days: number }): Promise<UsageDashboardResponse> {
+  async function buildPayload(options: {
+    lab: ReturnType<typeof parseLabFilter>;
+    days: number;
+    refresh?: boolean;
+  }): Promise<UsageDashboardResponse> {
     const lab = options.lab ?? "all";
     const requestedDays = options.days;
+    const forceRefresh = options.refresh === true;
+    if (forceRefresh) clearCache();
 
     // Trigger a bounded refresh if the ledger pass is stale, matching `/api/usage/bots`.
     if (deps.refreshUsage) {
       const lastPass = deps.getLastUsagePassAt?.() ?? 0;
-      if (now() - lastPass > refreshStaleMs) {
+      if (forceRefresh || now() - lastPass > refreshStaleMs) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
           deps.refreshUsage().catch(() => {}),
@@ -192,17 +218,20 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
     const ledgerDays = requestedDays <= 30 ? 30 : requestedDays;
     const rolling = rollingCalendarDays(requestedDays, timeZone, now());
 
-    const [usageSnapshot, bots, providerUsageLimits, accounts] = await Promise.all([
+    const [usageSnapshot, bots, providerUsageLimits, providerConfig, accountsResult] = await Promise.all([
       deps.readUsageRows({ days: ledgerDays, timeZone }),
       deps.listBots ? deps.listBots().catch(() => []) : Promise.resolve([]),
-      readCachedProviderLimits(),
-      readCachedAccounts(rolling.since, rolling.until, timeZone),
+      limits.read(forceRefresh),
+      config.read(forceRefresh),
+      readCachedAccounts(rolling.since, rolling.until, timeZone, forceRefresh),
     ]);
 
     return buildUsageDashboard({
       rows: usageSnapshot.rows,
       providerUsageLimits,
-      accounts,
+      providerConfig,
+      accounts: accountsResult.accounts,
+      accountsAvailable: accountsResult.available,
       bots,
       lab,
       days: requestedDays,
@@ -214,7 +243,9 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
   }
 
   function clearCache() {
-    limitsCache = null;
+    limits.clear();
+    config.clear();
+    summaryInflight.clear();
     summaryCache.clear();
   }
 
@@ -250,8 +281,10 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
       return true;
     }
 
+    const refresh = parseRefreshParam(url.searchParams.get("refresh"));
+
     try {
-      const payload = await buildPayload({ lab, days });
+      const payload = await buildPayload({ lab, days, refresh });
       send(res, 200, payload, { "cache-control": "no-store" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Couldn't build usage dashboard.";

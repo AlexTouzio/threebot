@@ -1,73 +1,82 @@
 // Server-side Usage Dashboard aggregator & T3 provider-limit combiner.
-// Combines T3 Code's `providerUsageLimits` (from `server.getConfig` / `providerStatuses`)
-// with Threebot's local per-day/per-bot/source usage ledger (`server/bot-usage.mts`) and
-// optional account cost totals (`server.getUsageSummary`) into a clean dashboard payload
-// ready for the Grok-Bot–inspired UsageDashboardCard UI.
+// Combines T3 Code's `providerUsageLimits` (from `server.getProviderUsageLimits` and/or
+// `server.getConfig().providers`) with Threebot's local per-day/per-bot/source/model usage ledger
+// (`server/bot-usage.mts`) and optional account cost totals (`server.getUsageSummary`) into ONE
+// normalized dashboard contract shared with the web app (`shared/usage.mts`).
 import { colorHex, isCustomColor, isNamedColor, NAMED_COLORS } from "../shared/avatar-color.mts";
-import { dayIn, type AccountUsage, type UsageRow, type UsageSource } from "./bot-usage.mts";
+import {
+  classifyAccountLab,
+  classifyModelLab,
+  classifyProviderLab,
+  computeCachePercent,
+  inferDriverForLab,
+  isUsageWarning,
+  mergeProviderUsageWithConfig,
+  parseLabFilter,
+  parseProviderUsageLimits,
+  SOURCE_META,
+  totalInputTokens,
+  totalUsageTokens,
+  USAGE_LAB_ORDER,
+  USAGE_LABS,
+  USAGE_WARN_PERCENT,
+  type ParsedProviderLimit,
+  type ProviderLimitWindow,
+  type ProviderWindowKind,
+  type UsageAccount,
+  type UsageAccountsSummary,
+  type UsageBotMeta,
+  type UsageDashboardResponse,
+  type UsageDashboardView,
+  type UsageGroupBy,
+  type UsageGroupView,
+  type UsageLabFilter,
+  type UsageLabId,
+  type UsageLabMeta,
+  type UsageLabTab,
+  type UsageLimitBar,
+  type UsageProviderLimit,
+  type UsageRow,
+  type UsageSlice,
+  type UsageSource,
+} from "../shared/usage.mts";
+import { dayIn, type AccountUsage } from "./bot-usage.mts";
 
-export type UsageLabId = "anthropic" | "google" | "openai" | "xai" | "other";
-export type UsageLabFilter = "all" | UsageLabId;
-export type UsageGroupBy = "source" | "bot" | "lab";
-export type ProviderWindowKind = "weekly" | "session" | "daily" | "monthly" | "other";
-
-export type UsageLabMeta = {
-  id: UsageLabId;
-  name: string;
-  shortLabel: string;
-  displayLabel: string;
-  color: string;
-};
-
-export const USAGE_LAB_ORDER: readonly UsageLabId[] = ["anthropic", "google", "openai", "xai", "other"];
-
-export const USAGE_LABS: Readonly<Record<UsageLabId, UsageLabMeta>> = {
-  anthropic: {
-    id: "anthropic",
-    name: "Anthropic",
-    shortLabel: "Claude",
-    displayLabel: "Anthropic / Claude",
-    color: "#d97757",
-  },
-  google: {
-    id: "google",
-    name: "Google",
-    shortLabel: "Gemini",
-    displayLabel: "Google / Gemini",
-    color: "#4285f4",
-  },
-  openai: {
-    id: "openai",
-    name: "OpenAI",
-    shortLabel: "Codex",
-    displayLabel: "OpenAI / Codex",
-    color: "#10a37f",
-  },
-  xai: {
-    id: "xai",
-    name: "xAI",
-    shortLabel: "Grok",
-    displayLabel: "xAI / Grok",
-    color: "#a855f7",
-  },
-  other: {
-    id: "other",
-    name: "Other",
-    shortLabel: "Other",
-    displayLabel: "Other",
-    color: "#8e8e93",
-  },
-};
-
-export const SOURCE_META: Readonly<Record<UsageSource, { label: string; color: string }>> = {
-  you: { label: "You", color: "#0a84ff" },
-  routine: { label: "Routines", color: "#ff9f0a" },
-  bot: { label: "Other Bots", color: "#30d158" },
+export {
+  classifyAccountLab,
+  classifyModelLab,
+  classifyProviderLab,
+  computeCachePercent,
+  isUsageWarning,
+  mergeProviderUsageWithConfig,
+  parseLabFilter,
+  parseProviderUsageLimits,
+  SOURCE_META,
+  USAGE_LAB_ORDER,
+  USAGE_LABS,
+  USAGE_WARN_PERCENT,
+  type ParsedProviderLimit,
+  type ProviderLimitWindow,
+  type ProviderWindowKind,
+  type UsageAccount,
+  type UsageAccountsSummary,
+  type UsageBotMeta,
+  type UsageDashboardResponse,
+  type UsageDashboardView,
+  type UsageGroupBy,
+  type UsageGroupView,
+  type UsageLabFilter,
+  type UsageLabId,
+  type UsageLabMeta,
+  type UsageLabTab,
+  type UsageLimitBar,
+  type UsageProviderLimit,
+  type UsageSlice,
 };
 
 const SOURCE_ORDER: readonly UsageSource[] = ["you", "routine", "bot"];
 
-const BOT_FALLBACK_COLORS: readonly string[] = [
+const SERIES_FALLBACK_COLORS: readonly string[] = [
   "#0a84ff",
   "#ff9f0a",
   "#30d158",
@@ -79,122 +88,16 @@ const BOT_FALLBACK_COLORS: readonly string[] = [
 ];
 
 const MAX_BOT_SLICES = 8;
-
-export type UsageBotMeta = {
-  slug: string;
-  name?: string | null;
-  color?: string | null;
-  shape?: string | null;
-};
-
-export type ProviderLimitWindow = {
-  id: string;
-  label: string;
-  kind: ProviderWindowKind;
-  usedPercent: number;
-  resetsAt: string | null;
-  startsAt: string | null;
-  windowDays: number | null;
-};
-
-export type ParsedProviderLimit = {
-  id: string;
-  name: string;
-  driver: string;
-  lab: UsageLabId;
-  windows: ProviderLimitWindow[];
-  checkedAt: string | null;
-  unavailable: boolean;
-  resetCredits: number | null;
-  externalUrl: string | null;
-};
-
-export type UsageLabTab = {
-  id: UsageLabFilter;
-  label: string;
-  shortLabel: string;
-  color: string;
-  hasUsage: boolean;
-  hasLimit: boolean;
-  limitPercent: number | null;
-  resetsAt: string | null;
-  totalTokens: number;
-  costUsd: number | null;
-};
-
-export type UsageLimitBar = {
-  providerId: string;
-  providerName: string;
-  driver: string;
-  lab: UsageLabId;
-  windowId: string;
-  windowLabel: string;
-  windowKind: ProviderWindowKind;
-  usedPercent: number;
-  resetsAt: string | null;
-};
-
-export type UsageSlice = {
-  id: string;
-  label: string;
-  color: string;
-  tokens: number;
-  inputTokens: number;
-  cachedTokens: number;
-  outputTokens: number;
-  turns: number;
-  costUsd: number | null;
-  sharePercent: number;
-  limitPercent: number | null;
-  dailyTokens: number[];
-  dailyLimitPercent: number[] | null;
-  dailySharePercent: number[];
-};
-
-export type UsageGroupView = {
-  by: UsageGroupBy;
-  slices: UsageSlice[];
-  dailyTotalTokens: number[];
-  dailyTotalLimitPercent: number[] | null;
-  dailyTotalSharePercent: number[];
-};
-
-export type UsageDashboardView = {
-  lab: UsageLabFilter;
-  labLabel: string;
-  since: string;
-  until: string;
-  days: string[];
-  windowMode: "provider_reset" | "rolling";
-  resetsAt: string | null;
-  hasLimit: boolean;
-  limitPercent: number | null;
-  limitLabel: string | null;
-  totalTokens: number;
-  inputTokens: number;
-  cachedTokens: number;
-  outputTokens: number;
-  turns: number;
-  costUsd: number | null;
-  limitBars: UsageLimitBar[];
-  groups: Record<UsageGroupBy, UsageGroupView>;
-};
-
-export type UsageDashboardResponse = {
-  generatedAt: string;
-  timeZone: string;
-  requestedDays: number;
-  ledgerSince: string | null;
-  activeLab: UsageLabFilter;
-  labs: UsageLabTab[];
-  view: UsageDashboardView;
-  views: Partial<Record<UsageLabFilter, UsageDashboardView>>;
-};
+const MAX_MODEL_SLICES = 6;
 
 export type BuildUsageDashboardInput = {
   rows: readonly UsageRow[];
   providerUsageLimits?: unknown;
+  /** Optional `server.getConfig()` payload to enrich flat `providerUsageLimits` with driver/externalUrl/checkedAt/unavailable. */
+  providerConfig?: unknown;
   accounts?: readonly AccountUsage[] | null;
+  /** Explicit availability flag for T3 `server.getUsageSummary` (`accounts`). Defaults to `accounts != null`. */
+  accountsAvailable?: boolean;
   bots?: readonly UsageBotMeta[] | Readonly<Record<string, UsageBotMeta>> | null;
   lab?: UsageLabFilter;
   days?: number;
@@ -204,298 +107,20 @@ export type BuildUsageDashboardInput = {
   includeAllLabViews?: boolean;
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
 
 const nonNegNumber = (value: unknown): number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 
-const validIso = (value: unknown): string | null =>
-  typeof value === "string" && value.trim() && Number.isFinite(Date.parse(value)) ? value.trim() : null;
-
 /** Total tokens for a single usage ledger row (uncached input + cached reads + cache writes + output). */
 export function rowTotalTokens(row: Pick<UsageRow, "input" | "cached" | "cacheWrite" | "output">): number {
-  return nonNegNumber(row.input) + nonNegNumber(row.cached) + nonNegNumber(row.cacheWrite) + nonNegNumber(row.output);
+  return totalUsageTokens(row);
 }
 
 /** Input tokens including cache reads and cache creation tokens. */
 export function rowInputTokens(row: Pick<UsageRow, "input" | "cached" | "cacheWrite">): number {
-  return nonNegNumber(row.input) + nonNegNumber(row.cached) + nonNegNumber(row.cacheWrite);
-}
-
-/** Normalize a `lab` query parameter into a canonical `UsageLabFilter`, or `null` if invalid. */
-export function parseLabFilter(value: unknown): UsageLabFilter | null {
-  if (value === undefined || value === null) return "all";
-  if (typeof value !== "string") return null;
-  const normalized = value.trim().toLowerCase();
-  if (!normalized || normalized === "all") return "all";
-  if (normalized === "anthropic" || normalized === "claude" || normalized === "claudeagent" || normalized === "claude-agent") {
-    return "anthropic";
-  }
-  if (normalized === "google" || normalized === "gemini" || normalized === "antigravity") {
-    return "google";
-  }
-  if (normalized === "openai" || normalized === "codex" || normalized === "gpt") {
-    return "openai";
-  }
-  if (normalized === "xai" || normalized === "x-ai" || normalized === "grok") {
-    return "xai";
-  }
-  if (normalized === "other") return "other";
-  return null;
-}
-
-/** Classify a model slug into its AI lab (`anthropic`, `google`, `openai`, `xai`, `other`). */
-export function classifyModelLab(model: unknown): UsageLabId {
-  if (typeof model !== "string") return "other";
-  const raw = model.trim().toLowerCase();
-  if (!raw || raw === "unknown" || raw === "multiple") return "other";
-
-  // Explicit provider prefix wins (e.g. `anthropic/claude-...`, `openai:gpt-5`, `x-ai/grok-4`).
-  if (/^(?:anthropic|claude)[/:]/.test(raw)) return "anthropic";
-  if (/^(?:google|vertex|gemini|antigravity)[/:]/.test(raw)) return "google";
-  if (/^(?:openai|codex)[/:]/.test(raw)) return "openai";
-  if (/^(?:xai|x-ai|grok)[/:]/.test(raw)) return "xai";
-
-  if (/(?:^|[/:._-])(?:claude|anthropic)/.test(raw) || /(?:^|[/:._-])(?:opus|sonnet|haiku|fable)(?:$|[/:._0-9-])/.test(raw)) {
-    return "anthropic";
-  }
-  if (/(?:^|[/:._-])(?:gemini|gemma|google|antigravity)/.test(raw)) {
-    return "google";
-  }
-  if (/(?:^|[/:._-])(?:gpt|codex|openai|chatgpt)/.test(raw) || /(?:^|[/:])(?:o1|o3|o4)(?:$|[._-])/.test(raw)) {
-    return "openai";
-  }
-  if (/(?:^|[/:._-])(?:grok|xai|x-ai)/.test(raw)) {
-    return "xai";
-  }
-  return "other";
-}
-
-/** Classify a T3 provider record (driver, instanceId, displayName) into its AI lab. */
-export function classifyProviderLab(provider: {
-  driver?: unknown;
-  instanceId?: unknown;
-  displayName?: unknown;
-  name?: unknown;
-  kind?: unknown;
-}): UsageLabId {
-  const driver = typeof provider.driver === "string"
-    ? provider.driver.trim().toLowerCase()
-    : typeof provider.kind === "string"
-      ? provider.kind.trim().toLowerCase()
-      : "";
-
-  if (driver === "claudeagent" || driver === "claude" || driver === "anthropic") return "anthropic";
-  if (driver === "antigravity" || driver === "gemini" || driver === "google") return "google";
-  if (driver === "codex" || driver === "openai") return "openai";
-  if (driver === "grok" || driver === "xai") return "xai";
-
-  const combined = [provider.instanceId, provider.displayName, provider.name, driver]
-    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-    .join(" ")
-    .toLowerCase();
-
-  if (/\b(?:claude|anthropic)\b|claude/.test(combined)) return "anthropic";
-  if (/\b(?:gemini|google|antigravity)\b|gemini|antigravity/.test(combined)) return "google";
-  if (/\b(?:codex|openai|gpt)\b|codex|openai/.test(combined)) return "openai";
-  if (/\b(?:grok|xai|x-ai)\b|grok/.test(combined)) return "xai";
-  return "other";
-}
-
-/** Classify a T3 usage-summary account label (e.g. `Claude (work)`, `Codex`, `Grok`) into its lab. */
-export function classifyAccountLab(account: unknown): UsageLabId {
-  if (typeof account !== "string" || !account.trim()) return "other";
-  return classifyProviderLab({ displayName: account });
-}
-
-function classifyWindowKind(id: string, label: string, windowDays: number | null): ProviderWindowKind {
-  const text = `${label} ${id}`.toLowerCase();
-  if (/session|5h|5-hour|hour/.test(text)) return "session";
-  if (text.includes("week") || /\b7d\b|\b7-day\b/.test(text) || windowDays === 7) return "weekly";
-  if (/\bdaily\b|\b24h\b|\bday\b/.test(text) || windowDays === 1) return "daily";
-  if (/month|\b30d\b|\b30-day\b/.test(text) || windowDays === 30) return "monthly";
-  return "other";
-}
-
-function extractRawProviders(input: unknown): Record<string, unknown>[] {
-  if (!input) return [];
-  if (Array.isArray(input)) return input.filter(isRecord);
-  if (!isRecord(input)) return [];
-  if (Array.isArray(input.providers)) return input.providers.filter(isRecord);
-  if (Array.isArray(input.limits)) return input.limits.filter(isRecord);
-  if (Array.isArray(input.providerUsageLimits)) return input.providerUsageLimits.filter(isRecord);
-  if (isRecord(input.providerUsageLimits)) {
-    const out: Record<string, unknown>[] = [];
-    for (const [key, value] of Object.entries(input.providerUsageLimits)) {
-      if (!isRecord(value)) continue;
-      out.push({ instanceId: typeof value.instanceId === "string" ? value.instanceId : key, ...value });
-    }
-    return out;
-  }
-  return [];
-}
-
-function isFlatProviderLimitEntry(entry: Record<string, unknown>): boolean {
-  return (
-    !isRecord(entry.usageLimits)
-    && !isRecord(entry.limits)
-    && !Array.isArray(entry.windows)
-    && (typeof entry.fraction === "number" || typeof entry.usedFraction === "number" || (typeof entry.used === "number" && typeof entry.limit === "number") || typeof entry.window === "string")
-  );
-}
-
-/**
- * Parse T3 Code's provider usage limits from any supported shape:
- * - `server.getConfig()` response (`{ providers: [{ instanceId, driver, displayName, usageLimits }] }`)
- * - `providerStatuses` stream payload (`{ providers: [...] }`)
- * - `server.getProviderUsageLimits` / `t3ExtendedRpc.usageLimits()` (`ProviderUsageLimit[]` or `{ limits: [...] }`)
- * - Direct `{ providerUsageLimits: [...] | Record<...> }` or pre-parsed `ProviderUsage[]`.
- * Never throws on malformed or older-T3 payloads.
- */
-export function parseProviderUsageLimits(input: unknown): ParsedProviderLimit[] {
-  const rawProviders = extractRawProviders(input);
-  const parsed: ParsedProviderLimit[] = [];
-  const flatByInstance = new Map<string, ParsedProviderLimit>();
-
-  for (const provider of rawProviders) {
-    // Disabled providers may retain stale limit snapshots.
-    if (provider.enabled === false) continue;
-
-    // Handle flat `ProviderUsageLimit` records from `server.getProviderUsageLimits` / `t3ExtendedRpc.usageLimits()`.
-    if (isFlatProviderLimitEntry(provider)) {
-      const id = (typeof provider.instanceId === "string" && provider.instanceId.trim())
-        || (typeof provider.provider === "string" && provider.provider.trim())
-        || "";
-      if (!id) continue;
-      const name = (typeof provider.label === "string" && provider.label.trim())
-        || (typeof provider.displayName === "string" && provider.displayName.trim())
-        || id;
-      const driver = typeof provider.driver === "string" ? provider.driver.trim() : "";
-      const rawFrac = typeof provider.fraction === "number" && Number.isFinite(provider.fraction)
-        ? provider.fraction
-        : typeof provider.usedFraction === "number" && Number.isFinite(provider.usedFraction)
-          ? provider.usedFraction
-          : typeof provider.used === "number" && typeof provider.limit === "number" && Number.isFinite(provider.used) && Number.isFinite(provider.limit) && provider.limit > 0
-            ? provider.used / provider.limit
-            : Number.NaN;
-
-      let grouped = flatByInstance.get(id);
-      if (!grouped) {
-        grouped = {
-          id,
-          name,
-          driver,
-          lab: classifyProviderLab({ driver, instanceId: id, displayName: name }),
-          windows: [],
-          checkedAt: validIso(provider.checkedAt),
-          unavailable: false,
-          resetCredits: typeof provider.resetCredits === "number" && Number.isFinite(provider.resetCredits) ? provider.resetCredits : null,
-          externalUrl: null,
-        };
-        flatByInstance.set(id, grouped);
-        parsed.push(grouped);
-      }
-
-      if (Number.isFinite(rawFrac) && rawFrac >= 0 && rawFrac <= 1) {
-        const winName = typeof provider.window === "string" && provider.window.trim() ? provider.window.trim() : "weekly";
-        const kind = classifyWindowKind(winName, winName, null);
-        // When `t3-extended-rpc.mts` defaults missing window names to `"usage"`, treat it as weekly if it has a reset date or no other qualifier.
-        const effectiveKind: ProviderWindowKind = kind === "other" && winName.toLowerCase() === "usage" ? "weekly" : kind;
-        grouped.windows.push({
-          id: winName.toLowerCase(),
-          label: winName,
-          kind: effectiveKind,
-          usedPercent: round2(rawFrac * 100),
-          resetsAt: validIso(provider.resetsAt),
-          startsAt: validIso(provider.startsAt),
-          windowDays: null,
-        });
-      }
-      continue;
-    }
-
-    const id = (typeof provider.instanceId === "string" && provider.instanceId.trim())
-      || (typeof provider.id === "string" && provider.id.trim())
-      || "";
-    const name = (typeof provider.displayName === "string" && provider.displayName.trim())
-      || (typeof provider.name === "string" && provider.name.trim())
-      || id;
-    if (!id || !name) continue;
-
-    const limits = isRecord(provider.usageLimits)
-      ? provider.usageLimits
-      : isRecord(provider.limits)
-        ? provider.limits
-        : Array.isArray(provider.windows)
-          ? provider
-          : null;
-    if (!limits) continue;
-
-    const rawWindows = Array.isArray(limits.windows) ? limits.windows : [];
-    const windows: ProviderLimitWindow[] = [];
-    for (const rawWindow of rawWindows) {
-      if (!isRecord(rawWindow)) continue;
-      const winId = typeof rawWindow.id === "string" && rawWindow.id.trim() ? rawWindow.id.trim() : "";
-      const winLabel = typeof rawWindow.label === "string" && rawWindow.label.trim() ? rawWindow.label.trim() : winId;
-      const rawPct = typeof rawWindow.usedPercent === "number"
-        ? rawWindow.usedPercent
-        : typeof rawWindow.percent === "number"
-          ? rawWindow.percent
-          : Number.NaN;
-      if (!winId || !winLabel || !Number.isFinite(rawPct) || rawPct < 0 || rawPct > 100) continue;
-
-      const rawDays = typeof rawWindow.windowDays === "number"
-        ? rawWindow.windowDays
-        : typeof rawWindow.periodDays === "number"
-          ? rawWindow.periodDays
-          : Number.NaN;
-      const windowDays = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 90 ? rawDays : null;
-
-      windows.push({
-        id: winId,
-        label: winLabel,
-        kind: classifyWindowKind(winId, winLabel, windowDays),
-        usedPercent: round2(rawPct),
-        resetsAt: validIso(rawWindow.resetsAt),
-        startsAt: validIso(rawWindow.startsAt),
-        windowDays,
-      });
-    }
-
-    const driver = typeof provider.driver === "string"
-      ? provider.driver.trim()
-      : typeof provider.kind === "string"
-        ? provider.kind.trim()
-        : "";
-    const externalUrl = isRecord(limits.externalUsage) && typeof limits.externalUsage.url === "string" && /^https:\/\//.test(limits.externalUsage.url)
-      ? limits.externalUsage.url
-      : typeof limits.externalUrl === "string" && /^https:\/\//.test(limits.externalUrl)
-        ? limits.externalUrl
-        : null;
-    const resetCredits = isRecord(limits.resetCredits) && typeof limits.resetCredits.availableCount === "number" && Number.isFinite(limits.resetCredits.availableCount)
-      ? limits.resetCredits.availableCount
-      : typeof limits.resetCredits === "number" && Number.isFinite(limits.resetCredits)
-        ? limits.resetCredits
-        : null;
-
-    parsed.push({
-      id,
-      name,
-      driver,
-      lab: classifyProviderLab({ driver, instanceId: id, displayName: name }),
-      windows,
-      checkedAt: validIso(limits.checkedAt),
-      unavailable: Boolean(limits.unavailable),
-      resetCredits,
-      externalUrl,
-    });
-  }
-
-  return parsed;
+  return totalInputTokens(row);
 }
 
 /** Shift a `YYYY-MM-DD` calendar date by `deltaDays` (UTC calendar arithmetic, immune to DST). */
@@ -622,6 +247,21 @@ function normalizeBotMap(bots: BuildUsageDashboardInput["bots"]): Map<string, Us
   return map;
 }
 
+function pickUniqueColor(preferred: string | null, taken: Set<string>, fallbackIndex: number): string {
+  if (preferred && !taken.has(preferred.toLowerCase())) {
+    taken.add(preferred.toLowerCase());
+    return preferred;
+  }
+  for (let i = 0; i < SERIES_FALLBACK_COLORS.length; i++) {
+    const color = SERIES_FALLBACK_COLORS[(fallbackIndex + i) % SERIES_FALLBACK_COLORS.length]!;
+    if (!taken.has(color.toLowerCase())) {
+      taken.add(color.toLowerCase());
+      return color;
+    }
+  }
+  return preferred ?? SERIES_FALLBACK_COLORS[fallbackIndex % SERIES_FALLBACK_COLORS.length]!;
+}
+
 function resolveBotAccentHex(bot: UsageBotMeta | undefined, taken: Set<string>, fallbackIndex: number): string {
   let candidate: string | null = null;
   if (bot?.color && (isNamedColor(bot.color) || isCustomColor(bot.color))) {
@@ -634,20 +274,7 @@ function resolveBotAccentHex(bot: UsageBotMeta | undefined, taken: Set<string>, 
   } else if (bot?.shape === "t3") {
     candidate = NAMED_COLORS.purple ?? "#A97EFE";
   }
-
-  if (candidate && !taken.has(candidate.toLowerCase())) {
-    taken.add(candidate.toLowerCase());
-    return candidate;
-  }
-
-  for (let i = 0; i < BOT_FALLBACK_COLORS.length; i++) {
-    const color = BOT_FALLBACK_COLORS[(fallbackIndex + i) % BOT_FALLBACK_COLORS.length]!;
-    if (!taken.has(color.toLowerCase())) {
-      taken.add(color.toLowerCase());
-      return color;
-    }
-  }
-  return candidate ?? BOT_FALLBACK_COLORS[fallbackIndex % BOT_FALLBACK_COLORS.length]!;
+  return pickUniqueColor(candidate, taken, fallbackIndex);
 }
 
 function buildLabCostRates(accounts: readonly AccountUsage[] | null | undefined): {
@@ -659,7 +286,7 @@ function buildLabCostRates(accounts: readonly AccountUsage[] | null | undefined)
   for (const acct of accounts ?? []) {
     if (!acct) continue;
     const lab = classifyAccountLab(acct.account);
-    const tokens = nonNegNumber(acct.input) + nonNegNumber(acct.cached) + nonNegNumber(acct.cacheWrite) + nonNegNumber(acct.output);
+    const tokens = totalUsageTokens(acct);
     const cost = nonNegNumber(acct.costUsd);
     tokensByLab.set(lab, (tokensByLab.get(lab) ?? 0) + tokens);
     costByLab.set(lab, (costByLab.get(lab) ?? 0) + cost);
@@ -677,10 +304,13 @@ type EnrichedRow = {
   dayIndex: number;
   bot: string;
   source: UsageSource;
+  model: string;
   lab: UsageLabId;
   tokens: number;
   inputTokens: number;
+  uncachedInputTokens: number;
   cachedTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   turns: number;
   costUsd: number;
@@ -693,14 +323,66 @@ type SliceAccumulator = {
   color: string;
   tokens: number;
   inputTokens: number;
+  uncachedInputTokens: number;
   cachedTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   turns: number;
   costUsd: number;
   limitPct: number;
   dailyTokens: number[];
+  dailyInputTokens: number[];
+  dailyOutputTokens: number[];
+  dailyCachedTokens: number[];
   dailyLimitPct: number[];
 };
+
+function foldTailSlices(
+  top: SliceAccumulator[],
+  rest: SliceAccumulator[],
+  daysCount: number,
+): SliceAccumulator[] {
+  if (!rest.length) return top;
+  const zeroDays = () => Array.from({ length: daysCount }, () => 0);
+  const other: SliceAccumulator = {
+    id: "other",
+    label: "Other",
+    color: "#8e8e93",
+    tokens: 0,
+    inputTokens: 0,
+    uncachedInputTokens: 0,
+    cachedTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+    turns: 0,
+    costUsd: 0,
+    limitPct: 0,
+    dailyTokens: zeroDays(),
+    dailyInputTokens: zeroDays(),
+    dailyOutputTokens: zeroDays(),
+    dailyCachedTokens: zeroDays(),
+    dailyLimitPct: zeroDays(),
+  };
+  for (const item of rest) {
+    other.tokens += item.tokens;
+    other.inputTokens += item.inputTokens;
+    other.uncachedInputTokens += item.uncachedInputTokens;
+    other.cachedTokens += item.cachedTokens;
+    other.cacheWriteTokens += item.cacheWriteTokens;
+    other.outputTokens += item.outputTokens;
+    other.turns += item.turns;
+    other.costUsd += item.costUsd;
+    other.limitPct += item.limitPct;
+    for (let i = 0; i < daysCount; i++) {
+      other.dailyTokens[i]! += item.dailyTokens[i]!;
+      other.dailyInputTokens[i]! += item.dailyInputTokens[i]!;
+      other.dailyOutputTokens[i]! += item.dailyOutputTokens[i]!;
+      other.dailyCachedTokens[i]! += item.dailyCachedTokens[i]!;
+      other.dailyLimitPct[i]! += item.dailyLimitPct[i]!;
+    }
+  }
+  return [...top, other];
+}
 
 function buildGroupView({
   by,
@@ -723,14 +405,22 @@ function buildGroupView({
   const buckets = new Map<string, SliceAccumulator>();
 
   for (const row of rows) {
-    const id = by === "source" ? row.source : by === "bot" ? row.bot : row.lab;
+    const id = by === "source"
+      ? row.source
+      : by === "bot"
+        ? row.bot
+        : by === "model"
+          ? row.model
+          : row.lab;
     let acc = buckets.get(id);
     if (!acc) {
       const label = by === "source"
         ? SOURCE_META[row.source].label
         : by === "bot"
           ? (botsBySlug.get(row.bot)?.name?.trim() || row.bot)
-          : USAGE_LABS[row.lab].name;
+          : by === "model"
+            ? row.model
+            : USAGE_LABS[row.lab].name;
       const color = by === "source"
         ? SOURCE_META[row.source].color
         : by === "lab"
@@ -742,25 +432,35 @@ function buildGroupView({
         color,
         tokens: 0,
         inputTokens: 0,
+        uncachedInputTokens: 0,
         cachedTokens: 0,
+        cacheWriteTokens: 0,
         outputTokens: 0,
         turns: 0,
         costUsd: 0,
         limitPct: 0,
         dailyTokens: zeroDays(),
+        dailyInputTokens: zeroDays(),
+        dailyOutputTokens: zeroDays(),
+        dailyCachedTokens: zeroDays(),
         dailyLimitPct: zeroDays(),
       };
       buckets.set(id, acc);
     }
     acc.tokens += row.tokens;
     acc.inputTokens += row.inputTokens;
+    acc.uncachedInputTokens += row.uncachedInputTokens;
     acc.cachedTokens += row.cachedTokens;
+    acc.cacheWriteTokens += row.cacheWriteTokens;
     acc.outputTokens += row.outputTokens;
     acc.turns += row.turns;
     acc.costUsd += row.costUsd;
     acc.limitPct += row.limitPct;
     if (row.dayIndex >= 0 && row.dayIndex < daysCount) {
       acc.dailyTokens[row.dayIndex]! += row.tokens;
+      acc.dailyInputTokens[row.dayIndex]! += row.inputTokens;
+      acc.dailyOutputTokens[row.dayIndex]! += row.outputTokens;
+      acc.dailyCachedTokens[row.dayIndex]! += row.cachedTokens;
       acc.dailyLimitPct[row.dayIndex]! += row.limitPct;
     }
   }
@@ -778,6 +478,19 @@ function buildGroupView({
         if (b.id === "other" && a.id !== "other") return -1;
         return (hasLimit ? b.limitPct - a.limitPct : b.tokens - a.tokens) || b.tokens - a.tokens;
       });
+  } else if (by === "model") {
+    const sortedModels = [...buckets.values()]
+      .filter((acc) => acc.tokens > 0 || acc.turns > 0)
+      .sort((a, b) => (hasLimit ? b.limitPct - a.limitPct : b.tokens - a.tokens) || b.tokens - a.tokens);
+    const takenColors = new Set<string>();
+    const top = sortedModels.slice(0, MAX_MODEL_SLICES).map((acc, index) => {
+      const labColor = USAGE_LABS[classifyModelLab(acc.id)].color;
+      return {
+        ...acc,
+        color: pickUniqueColor(labColor === "#8e8e93" ? null : labColor, takenColors, index),
+      };
+    });
+    ordered = foldTailSlices(top, sortedModels.slice(MAX_MODEL_SLICES), daysCount);
   } else {
     const sortedBots = [...buckets.values()]
       .filter((acc) => acc.tokens > 0 || acc.turns > 0)
@@ -788,47 +501,21 @@ function buildGroupView({
       ...acc,
       color: resolveBotAccentHex(botsBySlug.get(acc.id), takenColors, index),
     }));
-    const rest = sortedBots.slice(MAX_BOT_SLICES);
-    if (rest.length > 0) {
-      const other: SliceAccumulator = {
-        id: "other",
-        label: "Other",
-        color: "#8e8e93",
-        tokens: 0,
-        inputTokens: 0,
-        cachedTokens: 0,
-        outputTokens: 0,
-        turns: 0,
-        costUsd: 0,
-        limitPct: 0,
-        dailyTokens: zeroDays(),
-        dailyLimitPct: zeroDays(),
-      };
-      for (const item of rest) {
-        other.tokens += item.tokens;
-        other.inputTokens += item.inputTokens;
-        other.cachedTokens += item.cachedTokens;
-        other.outputTokens += item.outputTokens;
-        other.turns += item.turns;
-        other.costUsd += item.costUsd;
-        other.limitPct += item.limitPct;
-        for (let i = 0; i < daysCount; i++) {
-          other.dailyTokens[i]! += item.dailyTokens[i]!;
-          other.dailyLimitPct[i]! += item.dailyLimitPct[i]!;
-        }
-      }
-      ordered = [...top, other];
-    } else {
-      ordered = top;
-    }
+    ordered = foldTailSlices(top, sortedBots.slice(MAX_BOT_SLICES), daysCount);
   }
 
   const dailyTotalTokens = zeroDays();
+  const dailyTotalInputTokens = zeroDays();
+  const dailyTotalOutputTokens = zeroDays();
+  const dailyTotalCachedTokens = zeroDays();
   const dailyTotalLimitPct = zeroDays();
 
   const slices: UsageSlice[] = ordered.map((acc) => {
     for (let i = 0; i < daysCount; i++) {
       dailyTotalTokens[i]! += acc.dailyTokens[i]!;
+      dailyTotalInputTokens[i]! += acc.dailyInputTokens[i]!;
+      dailyTotalOutputTokens[i]! += acc.dailyOutputTokens[i]!;
+      dailyTotalCachedTokens[i]! += acc.dailyCachedTokens[i]!;
       dailyTotalLimitPct[i]! += acc.dailyLimitPct[i]!;
     }
     const sharePercent = totalTokens > 0 ? round2((acc.tokens / totalTokens) * 100) : 0;
@@ -839,13 +526,18 @@ function buildGroupView({
       color: acc.color,
       tokens: acc.tokens,
       inputTokens: acc.inputTokens,
+      uncachedInputTokens: acc.uncachedInputTokens,
       cachedTokens: acc.cachedTokens,
+      cacheWriteTokens: acc.cacheWriteTokens,
       outputTokens: acc.outputTokens,
       turns: acc.turns,
       costUsd: hasCost && acc.costUsd > 0 ? round4(acc.costUsd) : null,
       sharePercent,
       limitPercent: hasLimit ? round2(acc.limitPct) : null,
       dailyTokens: acc.dailyTokens,
+      dailyInputTokens: acc.dailyInputTokens,
+      dailyOutputTokens: acc.dailyOutputTokens,
+      dailyCachedTokens: acc.dailyCachedTokens,
       dailyLimitPercent: hasLimit ? acc.dailyLimitPct.map(round2) : null,
       dailySharePercent,
     };
@@ -855,6 +547,9 @@ function buildGroupView({
     by,
     slices,
     dailyTotalTokens,
+    dailyTotalInputTokens,
+    dailyTotalOutputTokens,
+    dailyTotalCachedTokens,
     dailyTotalLimitPercent: hasLimit ? dailyTotalLimitPct.map(round2) : null,
     dailyTotalSharePercent: dailyTotalTokens.map((tok) => (totalTokens > 0 ? round2((tok / totalTokens) * 100) : 0)),
   };
@@ -866,17 +561,22 @@ function collectLimitBars(providers: readonly ParsedProviderLimit[], labFilter: 
   for (const provider of providers) {
     if (provider.unavailable) continue;
     if (labFilter !== "all" && provider.lab !== labFilter) continue;
+    const driver = provider.driver || inferDriverForLab(provider.lab);
     for (const win of provider.windows) {
       bars.push({
         providerId: provider.id,
         providerName: provider.name,
-        driver: provider.driver,
+        driver,
         lab: provider.lab,
         windowId: win.id,
         windowLabel: win.label,
         windowKind: win.kind,
         usedPercent: win.usedPercent,
         resetsAt: win.resetsAt,
+        resetCredits: provider.resetCredits,
+        externalUrl: provider.externalUrl,
+        checkedAt: provider.checkedAt,
+        warning: isUsageWarning(win.usedPercent),
       });
     }
   }
@@ -938,29 +638,33 @@ function buildSingleLabView({
     tokensByLabInWindow.set(rowLab, (tokensByLabInWindow.get(rowLab) ?? 0) + tokens);
   }
 
-  // Decide whether this view reports exact % of weekly limit or falls back to token/USD + relative % share.
+  // Only scale weekly provider limits onto the chart when viewing a weekly-aligned range (<= 7 days).
+  // Longer ranges (e.g. 30 days) show rolling token totals while live provider limits stay in `limitBars`/`providers`.
+  const allowWeeklyLimitScaling = requestedDays <= 7;
   let hasLimit = false;
   let limitPercent: number | null = null;
   const labQuotaShare = new Map<UsageLabId, number>();
 
-  if (lab !== "all") {
-    const wl = weeklyLimits.get(lab);
-    if (wl) {
-      hasLimit = true;
-      limitPercent = wl.usedPercent;
-      labQuotaShare.set(lab, wl.usedPercent);
-    }
-  } else if (limitedLabs.length > 0) {
-    const labsWithUsage = [...tokensByLabInWindow.entries()]
-      .filter(([, tokens]) => tokens > 0)
-      .map(([id]) => id);
-    const everyUsedLabHasLimit = labsWithUsage.every((id) => weeklyLimits.has(id));
-    if (everyUsedLabHasLimit) {
-      hasLimit = true;
-      const totalPct = limitedLabs.reduce((sum, id) => sum + weeklyLimits.get(id)!.usedPercent, 0);
-      limitPercent = round2(totalPct / limitedLabs.length);
-      for (const id of limitedLabs) {
-        labQuotaShare.set(id, weeklyLimits.get(id)!.usedPercent / limitedLabs.length);
+  if (allowWeeklyLimitScaling) {
+    if (lab !== "all") {
+      const wl = weeklyLimits.get(lab);
+      if (wl) {
+        hasLimit = true;
+        limitPercent = wl.usedPercent;
+        labQuotaShare.set(lab, wl.usedPercent);
+      }
+    } else if (limitedLabs.length > 0) {
+      const labsWithUsage = [...tokensByLabInWindow.entries()]
+        .filter(([, tokens]) => tokens > 0)
+        .map(([id]) => id);
+      const everyUsedLabHasLimit = labsWithUsage.every((id) => weeklyLimits.has(id));
+      if (everyUsedLabHasLimit) {
+        hasLimit = true;
+        const totalPct = limitedLabs.reduce((sum, id) => sum + weeklyLimits.get(id)!.usedPercent, 0);
+        limitPercent = round2(totalPct / limitedLabs.length);
+        for (const id of limitedLabs) {
+          labQuotaShare.set(id, weeklyLimits.get(id)!.usedPercent / limitedLabs.length);
+        }
       }
     }
   }
@@ -968,14 +672,18 @@ function buildSingleLabView({
   // Enrich each row with scaled weekly limit % and estimated USD cost.
   let totalTokens = 0;
   let inputTokens = 0;
+  let uncachedInputTokens = 0;
   let cachedTokens = 0;
+  let cacheWriteTokens = 0;
   let outputTokens = 0;
   let turns = 0;
   let totalCostUsd = 0;
 
   const enriched: EnrichedRow[] = filteredRows.map(({ row, lab: rowLab, dayIndex, tokens }) => {
-    const inp = rowInputTokens(row);
+    const uncached = nonNegNumber(row.input);
     const cached = nonNegNumber(row.cached);
+    const cacheWrite = nonNegNumber(row.cacheWrite);
+    const inp = uncached + cached + cacheWrite;
     const out = nonNegNumber(row.output);
     const rowTurns = nonNegNumber(row.turns);
     const rate = costRates.rateByLab.get(rowLab) ?? 0;
@@ -987,7 +695,9 @@ function buildSingleLabView({
 
     totalTokens += tokens;
     inputTokens += inp;
+    uncachedInputTokens += uncached;
     cachedTokens += cached;
+    cacheWriteTokens += cacheWrite;
     outputTokens += out;
     turns += rowTurns;
     totalCostUsd += costUsd;
@@ -997,10 +707,13 @@ function buildSingleLabView({
       dayIndex,
       bot: row.bot,
       source: row.source,
+      model: typeof row.model === "string" && row.model.trim() ? row.model.trim() : "unknown",
       lab: rowLab,
       tokens,
       inputTokens: inp,
+      uncachedInputTokens: uncached,
       cachedTokens: cached,
+      cacheWriteTokens: cacheWrite,
       outputTokens: out,
       turns: rowTurns,
       costUsd,
@@ -1040,23 +753,75 @@ function buildSingleLabView({
     limitLabel: hasLimit ? "of your weekly limit" : null,
     totalTokens,
     inputTokens,
+    uncachedInputTokens,
     cachedTokens,
+    cacheWriteTokens,
     outputTokens,
+    cachePercent: computeCachePercent(cachedTokens, totalTokens),
     turns,
     costUsd: hasCost ? round4(totalCostUsd) : null,
     limitBars: collectLimitBars(providers, lab),
     groups: {
       source: buildGroupView({ by: "source", ...common }),
       bot: buildGroupView({ by: "bot", ...common }),
+      model: buildGroupView({ by: "model", ...common }),
       lab: buildGroupView({ by: "lab", ...common }),
     },
   };
 }
 
+function buildAccountsSummary({
+  rows,
+  accounts,
+  available,
+  since,
+  until,
+}: {
+  rows: readonly UsageRow[];
+  accounts: readonly AccountUsage[] | null | undefined;
+  available: boolean;
+  since: string;
+  until: string;
+}): UsageAccountsSummary {
+  const sortedAccounts: UsageAccount[] = [...(accounts ?? [])]
+    .filter((a): a is AccountUsage => Boolean(a && typeof a.account === "string"))
+    .map((a) => ({
+      account: a.account,
+      input: nonNegNumber(a.input),
+      cached: nonNegNumber(a.cached),
+      cacheWrite: nonNegNumber(a.cacheWrite),
+      output: nonNegNumber(a.output),
+      costUsd: nonNegNumber(a.costUsd),
+      unpricedRecords: Math.floor(nonNegNumber(a.unpricedRecords)),
+    }))
+    .sort((a, b) => totalUsageTokens(b) - totalUsageTokens(a));
+
+  let botTokens = 0;
+  for (const row of rows) {
+    if (row.day >= since && row.day <= until) {
+      botTokens += rowTotalTokens(row);
+    }
+  }
+  const totalTokens = sortedAccounts.reduce((sum, acct) => sum + totalUsageTokens(acct), 0);
+  const totalCostUsd = round4(sortedAccounts.reduce((sum, acct) => sum + acct.costUsd, 0));
+  const unpricedRecords = sortedAccounts.reduce((sum, acct) => sum + acct.unpricedRecords, 0);
+
+  return {
+    available,
+    since,
+    until,
+    accounts: sortedAccounts,
+    botTokens,
+    totalTokens,
+    totalCostUsd,
+    unpricedRecords,
+  };
+}
+
 /**
  * Pure, deterministic Usage Dashboard combiner.
- * Merges Threebot's local usage ledger rows, T3 provider usage limits, optional T3 account
- * cost summaries, and Bot accent metadata into the complete dashboard payload.
+ * Merges Threebot's local usage ledger rows, T3 provider usage limits, optional T3 provider config,
+ * optional T3 account cost summaries, and Bot accent metadata into the complete normalized payload.
  */
 export function buildUsageDashboard(input: BuildUsageDashboardInput): UsageDashboardResponse {
   const now = input.now ?? Date.now();
@@ -1069,18 +834,21 @@ export function buildUsageDashboard(input: BuildUsageDashboardInput): UsageDashb
   }
   const resolvedTimeZone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-  const providers = parseProviderUsageLimits(input.providerUsageLimits);
+  const parsedLimits = parseProviderUsageLimits(input.providerUsageLimits);
+  const providers = input.providerConfig
+    ? mergeProviderUsageWithConfig(parsedLimits, input.providerConfig)
+    : parsedLimits;
   const weeklyLimits = summarizeLabWeeklyLimits(providers);
   const costRates = buildLabCostRates(input.accounts);
   const botsBySlug = normalizeBotMap(input.bots);
+  const rolling = rollingCalendarDays(requestedDays, resolvedTimeZone, now);
 
-  // Discover which concrete labs have usage (within a generous window around requestedDays) or active T3 limits.
+  // Discover which concrete labs have usage or active T3 limits.
   const activeProvidersByLab = new Set<UsageLabId>();
   for (const p of providers) {
     if (!p.unavailable && p.windows.length > 0) activeProvidersByLab.add(p.lab);
   }
 
-  // Build views for every concrete lab that might have data, then keep only labs with usage or limits.
   const candidateLabs = new Set<UsageLabId>(activeProvidersByLab);
   for (const row of input.rows) {
     if (rowTotalTokens(row) > 0 || nonNegNumber(row.turns) > 0) {
@@ -1185,6 +953,15 @@ export function buildUsageDashboard(input: BuildUsageDashboardInput): UsageDashb
     views[requestedLab] = activeView;
   }
 
+  const accountsAvailable = input.accountsAvailable ?? (input.accounts !== undefined && input.accounts !== null);
+  const accountsSummary = buildAccountsSummary({
+    rows: input.rows,
+    accounts: input.accounts,
+    available: accountsAvailable,
+    since: rolling.since,
+    until: rolling.until,
+  });
+
   return {
     generatedAt: new Date(now).toISOString(),
     timeZone: resolvedTimeZone,
@@ -1192,6 +969,8 @@ export function buildUsageDashboard(input: BuildUsageDashboardInput): UsageDashb
     ledgerSince: input.ledgerSince ?? null,
     activeLab: requestedLab,
     labs,
+    providers,
+    accounts: accountsSummary,
     view: activeView,
     views,
   };

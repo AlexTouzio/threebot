@@ -2,8 +2,10 @@
 // behind one uniform interface. Each environment gets a lazy, independently reconnecting T3Client
 // and a typed T3Adapter, so an unreachable host never blocks calls to other online machines.
 import { T3Client } from "./t3rpc.mts";
-import { createT3Adapter, type T3Adapter, type T3Descriptor, type T3StreamHandle } from "./t3-adapter.mts";
+import { createT3Adapter, firstStreamValue, type T3Adapter, type T3Descriptor, type T3StreamHandle } from "./t3-adapter.mts";
 import type { EnvironmentTarget } from "./environment-routes.mts";
+import { createInFlightCoalescer, type RpcCallClientLike } from "./t3-observations.mts";
+import { withTimeout } from "./timeout.mts";
 
 type ClientFactory = (target: EnvironmentTarget) => T3Client;
 type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
@@ -39,6 +41,7 @@ export function createEnvironmentPool({
   };
   const slots = new Map<string, Slot>();
   const adapters = new Map<string, T3Adapter>();
+  const coalescer = createInFlightCoalescer();
 
   async function keyOf(environmentId?: string | null): Promise<string> {
     if (!environmentId || environmentId === LOCAL_KEY) return LOCAL_KEY;
@@ -68,6 +71,7 @@ export function createEnvironmentPool({
     let slot = slots.get(key);
     // Target URL or token rotated: drop the stale socket so the new session takes over.
     if (slot && (slot.target.baseUrl !== target.baseUrl || slot.target.token !== target.token)) {
+      if (slot.client) coalescer.clear(slot.client);
       slot.client?.close();
       slot = undefined;
       slots.delete(key);
@@ -83,6 +87,7 @@ export function createEnvironmentPool({
         const client = createClient(current.target);
         await client.connect();
         client.ws?.addEventListener("close", () => {
+          coalescer.clear(client);
           if (current.client === client) current.client = null;
         });
         current.client = client;
@@ -121,6 +126,71 @@ export function createEnvironmentPool({
     return adapter(environmentId).stream(tag, payload, onItem);
   }
 
+  /**
+   * Coalesced background-observer thread projection read scoped to a specific client instance.
+   * No cross-request cache: concurrent callers share the in-flight RPC; sequential callers read fresh.
+   */
+  function observeThreadProjectionForClient<T = unknown>(
+    client: RpcCallClientLike,
+    threadId: string,
+    timeoutMs = 15_000,
+  ): Promise<T> {
+    return coalescer.run<T>({
+      client,
+      key: `projection:${threadId}`,
+      timeoutMs,
+      load: (ms) => client.call("orchestration.getThreadProjection", { threadId }, ms) as Promise<T>,
+    });
+  }
+
+  /**
+   * Coalesced background-observer thread projection read scoped by environment and live client.
+   * Operations that require fresh reads must continue using `call()` or `adapter().getThreadProjection()`.
+   */
+  async function observeThreadProjection<T = unknown>(
+    environmentId: string | null | undefined,
+    threadId: string,
+    timeoutMs = 15_000,
+  ): Promise<T> {
+    const client = await withTimeout(connect(environmentId), Math.min(10_000, timeoutMs), "T3 timed out");
+    return observeThreadProjectionForClient<T>(client, threadId, timeoutMs);
+  }
+
+  /**
+   * Consolidated subscribe-first read over an environment's live client.
+   * When `key` is provided and `fresh` is not set, concurrent identical reads on the same client share
+   * one subscription with zero cross-request caching.
+   */
+  async function readFirstStream<T>({
+    environmentId = LOCAL_KEY,
+    tag,
+    payload = {},
+    pick,
+    timeoutMs = 15_000,
+    key,
+    fresh = false,
+  }: {
+    environmentId?: string | null;
+    tag: string;
+    payload?: object;
+    pick: (frame: any) => T | undefined;
+    timeoutMs?: number;
+    key?: string;
+    fresh?: boolean;
+  }): Promise<T> {
+    const client = await withTimeout(connect(environmentId), Math.min(10_000, timeoutMs), "T3 timed out");
+    if (fresh || !key) {
+      return firstStreamValue(client, tag, payload, pick, timeoutMs);
+    }
+    return coalescer.run<T>({
+      client,
+      key: `stream:${key}`,
+      timeoutMs,
+      timeoutMessage: `Timed out waiting for ${tag}`,
+      load: (ms) => firstStreamValue(client, tag, payload, pick, ms),
+    });
+  }
+
   async function http<T = unknown>(environmentId: string | null | undefined, route: string, init: RequestInit = {}): Promise<T> {
     const key = await keyOf(environmentId);
     const target = await resolveEnvironment(key === LOCAL_KEY ? null : key);
@@ -140,18 +210,36 @@ export function createEnvironmentPool({
   /** Forget a cached socket and descriptor (e.g. after unpairing or re-pairing a machine). */
   function invalidate(environmentId: string) {
     const slot = slots.get(environmentId);
+    if (slot?.client) coalescer.clear(slot.client);
     slot?.client?.close();
     slots.delete(environmentId);
     adapters.delete(environmentId);
   }
 
   function closeAll() {
-    for (const slot of slots.values()) slot.client?.close();
+    for (const slot of slots.values()) {
+      if (slot.client) coalescer.clear(slot.client);
+      slot.client?.close();
+    }
     slots.clear();
     adapters.clear();
   }
 
-  return { keyOf, descriptor, connect, adapter, call, dispatch, stream, http, invalidate, closeAll };
+  return {
+    keyOf,
+    descriptor,
+    connect,
+    adapter,
+    call,
+    dispatch,
+    stream,
+    observeThreadProjection,
+    observeThreadProjectionForClient,
+    readFirstStream,
+    http,
+    invalidate,
+    closeAll,
+  };
 }
 
 export type EnvironmentPool = ReturnType<typeof createEnvironmentPool>;

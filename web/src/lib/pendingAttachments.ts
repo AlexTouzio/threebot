@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { toast, uploadAttachment, type Attachment } from "../store";
+import { uploadAttachment, type Attachment } from "../store";
 import { uuid } from "./t3";
+import { createUploadQueue, type UploadQueue, type UploadQueueStatus } from "./uploadQueue";
 
-export type PendingAttachment = { state: "uploading" | "ready"; attachment: Attachment };
-export type ComposerAttachments = ReturnType<typeof usePendingAttachments>;
+export type PendingAttachment = {
+  state: "ready" | Exclude<UploadQueueStatus, "completed" | "canceled">;
+  attachment: Attachment;
+  progress?: number;
+};
 
 /** Some clipboards (Windows among them) hand over a picture with no type; its name still says what it is. T3 takes these four. */
 export function typedFile(file: File): File {
@@ -11,100 +15,127 @@ export function typedFile(file: File): File {
   return extension ? new File([file], file.name, { type: `image/${extension === "jpg" ? "jpeg" : extension}`, lastModified: file.lastModified }) : file;
 }
 
-function release(attachment: Attachment) {
+export function release(attachment: Attachment) {
   if (attachment.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(attachment.previewUrl);
 }
 
+function placeholder(file: File): Attachment {
+  const image = file.type.startsWith("image/");
+  return {
+    id: uuid(), type: image ? "image" : "file", name: file.name,
+    mimeType: file.type || "application/octet-stream", sizeBytes: file.size,
+    previewUrl: image ? URL.createObjectURL(file) : undefined,
+  };
+}
+
 /**
- * The files a composer has chosen but not sent: upload them to T3, show them while they upload and
- * let the user take one back out. A draft may start with attachments that survived a reload, which
- * are already uploaded and only carry their metadata.
+ * The draft owns the ordered slots. The queue holds only unfinished transfers, including
+ * failed files available for retry. Nothing here looks at the currently selected chat.
  */
-export function usePendingAttachments(initial: Attachment[] = []) {
-  const [items, setItems] = useState<PendingAttachment[]>(() => initial.map((attachment) => ({ state: "ready" as const, attachment })));
-  const current = useRef(items);
-  const mounted = useRef(false);
-  current.current = items;
-  const update = (next: PendingAttachment[]) => { current.current = next; setItems(next); };
+export function attachmentTransfers(
+  current: () => PendingAttachment[],
+  change: (items: PendingAttachment[], reason: "edit" | "complete" | "progress") => void,
+  environmentId?: string,
+) {
+  let queue: UploadQueue<Attachment> | undefined;
+  // Keep the original until its annotated replacement succeeds. Removing a failed
+  // replacement restores the original, so the user can always get it back.
+  const originals = new Map<string, Attachment>();
 
-  const remove = (id: string) => {
-    const item = current.current.find((candidate) => candidate.attachment.id === id);
-    if (!item) return;
-    update(current.current.filter((candidate) => candidate.attachment.id !== id));
-    release(item.attachment);
-  };
-
-  const clear = () => {
-    for (const item of current.current) release(item.attachment);
-    update([]);
-  };
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      for (const item of current.current) release(item.attachment);
-    };
-  }, []);
-
-  const isPending = (id: string) => mounted.current && current.current.some((item) => item.attachment.id === id);
-
-  const addFiles = async (files: FileList | File[]) => {
-    const selected = Array.from(files, typedFile).map((file) => ({ file, attachment: {
-      type: file.type.startsWith("image/") ? "image" as const : "file" as const,
-      id: uuid(), name: file.name, mimeType: file.type || "application/octet-stream", sizeBytes: file.size,
-      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-    } satisfies Attachment }));
-    // Reserve the whole selection before awaiting, so a slow upload cannot be overtaken by a removal.
-    update([...current.current, ...selected.map(({ attachment }): PendingAttachment => ({ state: "uploading", attachment }))]);
-    for (const { file, attachment } of selected) {
-      if (!isPending(attachment.id)) continue;
-      try {
-        const uploaded = await uploadAttachment(file);
-        if (!isPending(attachment.id)) { release(uploaded); continue; }
-        update(current.current.map((item) => item.attachment.id === attachment.id ? { state: "ready", attachment: uploaded } : item));
-        release(attachment);
-      } catch {
-        if (!isPending(attachment.id)) continue;
-        remove(attachment.id);
-        toast(`Couldn't attach ${file.name}`);
-      }
+  function sync() {
+    if (!queue) return;
+    const transfers = queue.getSnapshot().items;
+    if (!transfers.length) {
+      queue.dispose();
+      queue = undefined;
+      return;
     }
-  };
+    const byId = new Map(transfers.map(item => [item.id, item]));
+    let completed = false;
+    let changed = false;
+    const next = current().map((slot): PendingAttachment => {
+      const transfer = byId.get(slot.attachment.id);
+      if (!transfer || transfer.status === "canceled") return slot;
+      if (transfer.status === "completed") {
+        completed = true;
+        const original = originals.get(transfer.id);
+        if (original) release(original);
+        originals.delete(transfer.id);
+        release(slot.attachment);
+        const result = transfer.result!;
+        const attachment = result.type === "image" ? { ...result, previewUrl: URL.createObjectURL(transfer.file) } : result;
+        return { state: "ready", attachment };
+      }
+      if (slot.state === transfer.status && slot.progress === transfer.progress) return slot;
+      changed = true;
+      return { ...slot, state: transfer.status, progress: transfer.progress };
+    });
+    if (completed || changed) change(next, completed ? "complete" : "progress");
+    if (completed) queue.clearCompleted();
+  }
 
-  const replace = async (id: string, rawFile: File) => {
-    const previous = current.current.find((candidate) => candidate.attachment.id === id);
-    if (!previous) return;
+  function start(files: File[], slots: PendingAttachment[]) {
+    if (!queue) {
+      queue = createUploadQueue({ upload: (file, task) => uploadAttachment(file, environmentId, task) });
+      queue.subscribe(sync);
+    }
+    let index = 0;
+    queue.enqueue(files, () => slots[index++].attachment.id);
+  }
+
+  function addFiles(files: FileList | File[]) {
+    const selected = Array.from(files, typedFile);
+    if (!selected.length) return;
+    const slots = selected.map(file => ({ state: "queued" as const, attachment: placeholder(file) }));
+    change([...current(), ...slots], "edit");
+    start(selected, slots);
+  }
+
+  function replace(id: string, rawFile: File) {
+    const previous = current().find(item => item.attachment.id === id);
+    if (previous?.state !== "ready") return;
     const file = typedFile(rawFile);
-    const placeholder: Attachment = {
-      type: file.type.startsWith("image/") ? "image" : "file",
-      id: uuid(),
-      name: file.name,
-      mimeType: file.type || "image/png",
-      sizeBytes: file.size,
-      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-    };
-    update(current.current.map((item) => (item.attachment.id === id ? { state: "uploading", attachment: placeholder } : item)));
-    try {
-      const uploaded = await uploadAttachment(file);
-      if (!isPending(placeholder.id)) {
-        release(uploaded);
-        release(placeholder);
-        release(previous.attachment);
-        return;
-      }
-      update(current.current.map((item) => (item.attachment.id === placeholder.id ? { state: "ready", attachment: uploaded } : item)));
-      release(placeholder);
-      release(previous.attachment);
-    } catch {
-      if (isPending(placeholder.id)) {
-        update(current.current.map((item) => (item.attachment.id === placeholder.id ? previous : item)));
-        toast(`Couldn't attach ${file.name}`);
-      }
-      release(placeholder);
-    }
-  };
+    const slot = { state: "queued" as const, attachment: placeholder(file) };
+    originals.set(slot.attachment.id, previous.attachment);
+    change(current().map(item => item === previous ? slot : item), "edit");
+    start([file], [slot]);
+  }
 
-  const ready = useMemo(() => items.flatMap((item) => (item.state === "ready" ? [item.attachment] : [])), [items]);
-  return { items, ready, busy: items.some((item) => item.state === "uploading"), addFiles, remove, replace, clear };
+  function remove(id: string) {
+    const item = current().find(candidate => candidate.attachment.id === id);
+    if (!item) return;
+    const original = originals.get(id);
+    originals.delete(id);
+    const restored: PendingAttachment[] = original ? [{ state: "ready", attachment: original }] : [];
+    change(current().flatMap(candidate => candidate === item ? restored : [candidate]), "edit");
+    queue?.remove(id);
+    release(item.attachment);
+  }
+
+  function dispose() {
+    queue?.dispose();
+    queue = undefined;
+    originals.forEach(release);
+    originals.clear();
+    current().forEach(item => release(item.attachment));
+  }
+
+  return { addFiles, remove, replace, retry: (id: string) => queue?.retry(id), dispose };
+}
+
+/** A room's pending transfers live as long as its composer. Completed metadata survives a remount. */
+export function usePendingAttachments(initial: Attachment[] = []) {
+  const [items, setItems] = useState<PendingAttachment[]>(() => initial.map(attachment => ({ state: "ready", attachment })));
+  const current = useRef(items);
+  // Keep the durable selection stable across progress ticks so the room does
+  // not serialize its entire draft for every percentage point.
+  const [selection, setSelection] = useState(items);
+  const [transfers] = useState(() => attachmentTransfers(() => current.current, (next, reason) => {
+    current.current = next;
+    setItems(next);
+    if (reason !== "progress") setSelection(next);
+  }));
+  useEffect(() => transfers.dispose, [transfers]);
+  const ready = useMemo(() => selection.flatMap(item => item.state === "ready" ? [item.attachment] : []), [selection]);
+  return { items, selection, ready, busy: items.length !== ready.length, ...transfers };
 }

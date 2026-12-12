@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 // Bundle the real store with the app's compiler, including its TypeScript-only syntax.
 const storeUrl = fileURLToPath(new URL("../src/store.ts", import.meta.url));
 const threadsUrl = fileURLToPath(new URL("../src/store/threadsSlice.ts", import.meta.url));
+const outboxUrl = fileURLToPath(new URL("../src/lib/outbox.ts", import.meta.url));
 const t3Url = fileURLToPath(new URL("../src/lib/t3.ts", import.meta.url));
 const bundle = await buildOnce({
   configFile: false,
@@ -14,7 +15,7 @@ const bundle = await buildOnce({
     name: "send-message-test-entry",
     resolveId: (id) => id.endsWith("virtual:send-message-test") ? "\0send-message-test" : undefined,
     load: (id) => id === "\0send-message-test"
-      ? `export { sendMessage, useApp } from ${JSON.stringify(storeUrl)}; export { flushPendingOutbox } from ${JSON.stringify(threadsUrl)}; export { t3 } from ${JSON.stringify(t3Url)};`
+      ? `export { sendMessage, useApp } from ${JSON.stringify(storeUrl)}; export { flushPendingOutbox } from ${JSON.stringify(threadsUrl)}; export { outboxSnapshot, discardOutboxMessage, clearOutbox } from ${JSON.stringify(outboxUrl)}; export { t3, T3RpcError } from ${JSON.stringify(t3Url)};`
       : undefined,
   }],
   ssr: { noExternal: true },
@@ -22,12 +23,20 @@ const bundle = await buildOnce({
 });
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
-globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} } as unknown as Storage;
-const { sendMessage, flushPendingOutbox, useApp, t3 } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
+const saved = new Map<string, string>();
+globalThis.localStorage = {
+  get length() { return saved.size; },
+  key: (i: number) => [...saved.keys()][i] ?? null,
+  getItem: (key: string) => saved.get(key) ?? null,
+  setItem: (key: string, value: string) => { saved.set(key, value); },
+  removeItem: (key: string) => { saved.delete(key); },
+} as unknown as Storage;
+const { sendMessage, flushPendingOutbox, useApp, t3, T3RpcError, outboxSnapshot, discardOutboxMessage, clearOutbox } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 
 beforeEach(() => {
   mock.restoreAll();
-  useApp.setState({ bots: { roka: { slug: "roka", mainThreadId: "main" } }, threads: {} });
+  clearOutbox();
+  useApp.setState({ offline: false, connection: "open", bots: { roka: { slug: "roka", mainThreadId: "main" } }, threads: {} });
 });
 
 function captureDispatch() {
@@ -97,13 +106,16 @@ test("text steering retains Ultrathink", async () => {
 });
 
 
+test("offline delivery is never acknowledged when storage is full", async () => {
+  useApp.setState({ offline: true });
+  const dispatch = captureDispatch();
+  mock.method(localStorage, "setItem", () => { throw new Error("quota exceeded"); });
+  await assert.rejects(sendMessage("roka", "keep this"), /save the message for offline delivery/);
+  assert.equal(dispatch.mock.callCount(), 0);
+  assert.deepEqual(outboxSnapshot(), []);
+});
+
 test("a reconnect delivers queued messages once, including messages queued during a send", async () => {
-  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout: () => 0, clearTimeout: () => {} } });
-  const saved = new Map<string, string>();
-  mock.method(localStorage, "getItem", (key: string) => saved.get(key) ?? null);
-  mock.method(localStorage, "setItem", (key: string, value: string) => { saved.set(key, value); });
-  mock.method(localStorage, "removeItem", (key: string) => { saved.delete(key); });
   const dispatch = mock.method(t3, "dispatch", async ({ text }: { commandId: string; text: string }) => {
     if (text === "first") {
       useApp.setState({ offline: true });
@@ -120,6 +132,81 @@ test("a reconnect delivers queued messages once, including messages queued durin
   await Promise.all([flushPendingOutbox(), flushPendingOutbox()]);
   assert.deepEqual(dispatch.mock.calls.map(({ arguments: [command] }) => [command.commandId, command.text]), [["message-1", "first"], ["message-2", "second"]]);
   assert.equal(await flushPendingOutbox(), 0);
-  if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
-  else Reflect.deleteProperty(globalThis, "window");
+});
+
+test("failure blocks only its own conversation, retry keeps the original id and order", async () => {
+  useApp.setState({ offline: true });
+  await sendMessage("roka", "first", [], "a", "m1");
+  await sendMessage("roka", "next", [], "a", "m2");
+  await sendMessage("roka", "unrelated", [], "b", "m3");
+  useApp.setState({ offline: false });
+  const commands = [];
+  let reject = true;
+  mock.method(t3, "dispatch", async ({ commandId }) => {
+    commands.push(commandId);
+    if (reject && commandId === "m1") throw new Error("timeout");
+  });
+  assert.equal(await flushPendingOutbox(), 1);
+  assert.deepEqual(commands, ["m1", "m3"]);
+  assert.deepEqual(outboxSnapshot().map(item => [item.id, item.failed]), [["m1", true], ["m2", false]]);
+  reject = false;
+  assert.equal(await flushPendingOutbox("a"), 2);
+  assert.deepEqual(commands, ["m1", "m3", "m1", "m2"]);
+  assert.deepEqual(outboxSnapshot(), []);
+});
+
+test("outbox persists a replacement before dispatch and reuses it after a lost receipt", async () => {
+  useApp.setState({ offline: true });
+  await sendMessage("roka", "first", [], "a", "m1");
+  await sendMessage("roka", "next", [], "a", "m2");
+  useApp.setState({ offline: false });
+  const commands = [];
+  mock.method(t3, "dispatch", async ({ commandId, messageId }) => {
+    commands.push(commandId);
+    assert.equal(commandId, messageId);
+    if (commands.length === 1) throw new T3RpcError("Previously rejected", [{ _tag: "Fail", error: { _tag: "OrchestratorCommandPreviouslyRejectedError" } }]);
+    if (commands.length === 2) {
+      commands.push(JSON.parse(saved.get("threebot.outbox.v2.m1")).deliveryId);
+      throw new Error("timeout");
+    }
+  });
+  assert.equal(await flushPendingOutbox(), 0);
+  assert.deepEqual(outboxSnapshot().map(item => [item.id, item.failed]), [["m1", true], ["m2", false]]);
+  const replacement = commands[1];
+  assert.match(replacement, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(commands, ["m1", replacement, replacement]);
+  assert.equal(await flushPendingOutbox(), 2);
+  assert.deepEqual(commands.slice(3), [replacement, "m2"]);
+});
+
+test("clearing during delivery wins over a late failure and stops the drain", async () => {
+  useApp.setState({ offline: true });
+  await sendMessage("roka", "first", [], "main", "m1");
+  await sendMessage("roka", "next", [], "main", "m2");
+  useApp.setState({ offline: false });
+  const dispatch = mock.method(t3, "dispatch", async () => {
+    assert.equal(discardOutboxMessage("m1"), false);
+    clearOutbox();
+    throw new T3RpcError("Previously rejected", [{ _tag: "OrchestratorCommandPreviouslyRejectedError" }]);
+  });
+  await flushPendingOutbox();
+  assert.equal(dispatch.mock.callCount(), 1);
+  assert.deepEqual(outboxSnapshot(), []);
+  assert.equal(saved.size, 0);
+});
+
+test("legacy messages drain, and current entries keep their original effort and omit blob URLs", async () => {
+  saved.set("threebot.outbox.v1", JSON.stringify([{ id: "legacy", threadId: "main", text: "old", attachments: [], fresh: false }]));
+  useApp.setState({ offline: true, threads: { main: { modelSelection: { options: [{ id: "effort", value: "ultrathink" }] } } } });
+  const file = { type: "image", id: "img", name: "photo.png", sizeBytes: 10, mimeType: "image/png" };
+  await sendMessage("roka", "new", [{ ...file, previewUrl: "blob:local" }], "main", "next", true);
+  assert.ok(![...saved.values()].join("").includes("blob:"));
+  useApp.setState({ offline: false, threads: {} });
+  const dispatch = captureDispatch();
+  assert.equal(await flushPendingOutbox(), 2);
+  const commands = dispatch.mock.calls.map(call => call.arguments[0]);
+  assert.deepEqual(commands.map(command => command.text), ["old", "Ultrathink: new"]);
+  assert.deepEqual(commands[1].attachments, [file]);
+  assert.equal(commands[1].freshContext, true);
+  assert.equal(saved.size, 0);
 });

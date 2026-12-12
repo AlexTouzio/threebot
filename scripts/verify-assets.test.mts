@@ -133,7 +133,7 @@ for (const entry of ['dist', 'index.html', 'assets', 'assets/lazy/grammar.js', '
     await writeFile(path.join(outside, 'secret'), 'outside build');
     const target = entry === 'dist' ? dist : path.join(dist, entry);
     await rm(target, { recursive: true, force: true });
-    await symlink(outside, target);
+    await symlink(outside, target, process.platform === 'win32' ? 'junction' : 'dir');
     await assert.rejects(createAssetManifest(dist), /Symlink rejected/);
     assert.equal(await readFile(path.join(outside, 'secret'), 'utf8'), 'outside build');
   });

@@ -4,13 +4,13 @@ import { Chat } from "./components/Chat";
 import { RemoteThread } from "./components/RemoteThread";
 import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { Sidebar } from "./components/Sidebar";
-import { useAutoUpdateNotice } from "./components/RemoteAccess";
+import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Modal, Pill, Spinner } from "./components/ui";
 import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openWork, refreshBots, saveSettings, select, setDetailsOpen, setMainBot, setSidebarCompact, updateBot, useApp, useExecutorOn, useProjectsOn, type MainBotIntent } from "./store";
 import { t3 } from "./lib/t3";
-import { chatDraft } from "./lib/chatDrafts";
+import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone } from "./lib/firstRun";
 import { buildHtmlPreviewThemePayload, useHtmlRenderTheme } from "./lib/useHtmlRenderTheme";
 import { appBadgeCount, syncAppBadge } from "./lib/notification";
@@ -24,13 +24,14 @@ import { runBackGuard } from "./lib/backGuard";
 import "./home-avatar.css";
 import { DEFAULT_PALETTE } from "./lib/themes";
 import { resolveThemePreferences, watchThemePreferences } from "./lib/themeEngine";
-import { useGrokBotUi } from "./lib/useUiStyle";
 import { globalShortcutsActive } from "./lib/shortcuts";
 import { readStoredLocale, useLocale } from "./i18n";
-import { WhatsNewDialog, whatsNewOnLaunch, writeLastSeenVersion } from "./components/WhatsNewDialog";
+import { whatsNewOnLaunch, writeLastSeenVersion } from "./lib/whatsNew";
+import { optionalView } from "./components/optionalView";
 import { completedReplies, hasOwnRoutine, recordValueSignals } from "./lib/valueSignals";
 import type { ReleaseSummary } from "./components/ReleaseNotes";
 
+const WhatsNewDialog = optionalView(() => import("./components/WhatsNewDialog").then(module => module.WhatsNewDialog));
 const BotMap = lazy(() => import("./components/BotMap").then((module) => ({ default: module.BotMap })));
 const ComputerOverlay = lazy(() => import("./components/ComputerOverlay").then((module) => ({ default: module.ComputerOverlay })));
 const ShareDialog = lazy(() => import("./components/ShareDialog").then((module) => ({ default: module.ShareDialog })));
@@ -255,7 +256,6 @@ function Shell() {
   // A thread on a machine Threebot reaches only through T3's link reads over the gateway.
   const remoteLinked = useApp((s) => { const route = machineOf(activeThreadId, s.machines)?.route; return route === "linked" || route === "none"; });
   const narrow = useNarrow();
-  const grokBotUi = useGrokBotUi();
   useNavigationHistory(narrow);
   const shell = useEdgeNavigation(narrow);
 
@@ -286,7 +286,7 @@ function Shell() {
       {/* On a phone the list stays mounted under an open screen, for the back swipe to reveal. */}
       <div className={narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>
       {!narrow && !sidebarCompact && <ColumnDivider column="sidebar" />}
-      <main className={narrow ? bot || page || showSetup ? "flex min-w-0 flex-1 overflow-hidden" : "hidden" : grokBotUi ? "flex min-w-0 flex-1 overflow-hidden" : "flex min-w-0 flex-1 overflow-hidden rounded-tl-[14px] border-t border-l border-line"}>
+      <main className={narrow ? bot || page || showSetup ? "flex min-w-0 flex-1 overflow-hidden" : "hidden" : "app-main flex min-w-0 flex-1 overflow-hidden rounded-tl-[14px] border-t border-l border-line"}>
         <Suspense fallback={<div className="grid flex-1 place-items-center bg-chat text-muted"><Spinner size={18} /></div>}>
           {showSetup ? (
             <ErrorBoundary key="setup"><SetupExperience onSkip={() => useApp.setState({ setupFlowActive: false })} /></ErrorBoundary>
@@ -330,7 +330,7 @@ function Shell() {
             onOpenChat={(made, prompt) => {
               select(made.slug);
               const created = useApp.getState().bots[made.slug];
-              if (created) chatDraft(created, created.mainThreadId).setText(prompt);
+              if (created) appendPrompt(created, prompt);
             }}
             onImport={() => setImporting(true)}
             onAutonomy={(level) => {
@@ -481,9 +481,10 @@ function WhatsNewHost() {
   releaseRef.current = release;
 
   useEffect(() => {
-    let live = true;
-    api.system().then((info) => {
-      if (!live || !info?.version) return;
+    let checked = false;
+    const stop = watchSystem(info => {
+      if (checked || !info?.version) return;
+      checked = true;
       const summary: ReleaseSummary | null = info.current
         ? {
             version: info.current.version || info.version,
@@ -498,21 +499,22 @@ function WhatsNewHost() {
         writeLastSeenVersion(info.version);
         setOpen(true);
       }
-    }).catch(() => { /* Offline or mocked gateway without /api/system */ });
+    });
     const onOpen = () => {
       if (releaseRef.current) { writeLastSeenVersion(releaseRef.current.runningVersion); setOpen(true); }
       else { useApp.setState({ settingsPane: "updates" }); openDialog("settings"); }
     };
     window.addEventListener("threebot:open-whats-new", onOpen);
     return () => {
-      live = false;
+      stop();
       window.removeEventListener("threebot:open-whats-new", onOpen);
     };
   }, []);
 
-  if (!release) return null;
+  if (!release || !open) return null;
   return (
     <WhatsNewDialog
+      onFail={() => setOpen(false)}
       release={release.summary}
       open={open}
       onOpenChange={setOpen}

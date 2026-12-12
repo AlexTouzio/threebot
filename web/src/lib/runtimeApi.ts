@@ -1,3 +1,5 @@
+import { deliverCommand, settleWorkReceipt, type MessageCommand } from "./messageDelivery";
+export { messageCommand, type WorkAttachment } from "./messageDelivery";
 import {
   useCallback,
   useEffect,
@@ -7,7 +9,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { automatedMessage } from "./automatedMessage";
-import { t3, uuid, type StreamHandle } from "./t3";
+import { createStreamHub } from "./streamHub";
+import { environmentT3, threadClient, threadKey, threadTarget, uuid, type StreamHandle } from "./t3";
 
 // The v0.1.5 projection is returned directly by RPC, wrapped by the stream.
 // Decode only fields used here; do not opt into compact/deduplicated bodies.
@@ -311,7 +314,7 @@ function decoded<T>(value: unknown, parse: (value: unknown) => T | null): T[] {
     return parsed === null ? [] : [parsed];
   });
 }
-export function decodeWorkProjection(value: unknown): WorkState {
+export function decodeWorkProjection(value: unknown, environmentId?: string): WorkState {
   const p = record(value),
     thread = record(p.thread);
   if (typeof thread.id !== "string" || !Array.isArray(p.runs))
@@ -357,7 +360,7 @@ export function decodeWorkProjection(value: unknown): WorkState {
     goals,
     instance: text(record(thread.modelSelection).instanceId),
     activeProviderThreadId: text(thread.activeProviderThreadId),
-    projectId: text(thread.projectId),
+    projectId: text(thread.projectId) && threadKey({ threadId: text(thread.projectId), environmentId }),
     pullRequests: decoded(thread.pullRequests, decodePR),
     rollbackFailure: decodeRollbackFailure(thread.rollbackFailure),
     background:
@@ -669,14 +672,19 @@ export function goalControls(driver: string, goal: WorkGoal | null) {
     : ["clear"];
 }
 
+// Every conversation's work stream goes through one hub: views of one thread share a single stream,
+// each transport gets one reconnect hook while it carries any, and the last view to leave cancels it.
+const workStreams = createStreamHub<null>();
+/** Conversations nobody views keep their last state for an instant reopen, up to this many. */
+export const IDLE_RUNTIME_WORK = 8;
 class RuntimeWork {
   private state = emptyWorkState();
   private listeners = new Set<() => void>();
-  private stream: StreamHandle | null = null;
-  private reconnect: (() => void) | null = null;
+  private release: (() => void) | null = null;
   private generation = 0;
   private revision = 0;
   constructor(readonly threadId: string) {}
+  get viewed() { return this.listeners.size > 0; }
   getSnapshot = () => this.state;
   private update(state: WorkState) {
     if (state === this.state) return;
@@ -687,25 +695,26 @@ class RuntimeWork {
   refresh = async () => {
     const generation = this.generation;
     const revision = this.revision;
-    const projection = await t3.call<unknown>(
+    const target = threadTarget(this.threadId);
+    const projection = await environmentT3(target.environmentId).call<unknown>(
       "orchestration.getThreadProjection",
-      { threadId: this.threadId },
+      { threadId: target.threadId },
     );
     if (generation === this.generation && revision === this.revision)
-      this.update(decodeWorkProjection(projection));
+      this.update(decodeWorkProjection(projection, target.environmentId));
   };
-  private open = () => {
-    this.stream?.cancel();
+  private open = (): StreamHandle => {
     const generation = ++this.generation;
-    this.stream = t3.stream(
+    const target = threadTarget(this.threadId);
+    const stream = environmentT3(target.environmentId).stream(
       "orchestration.subscribeThread",
-      { threadId: this.threadId, requestCompletionMarker: true, acceptBoundedSnapshot: true },
+      { threadId: target.threadId, requestCompletionMarker: true, acceptBoundedSnapshot: true },
       (value: unknown) => {
         if (generation !== this.generation) return;
         const r = record(value);
         try {
           if (r.kind === "snapshot")
-            this.update(decodeWorkProjection(r.projection));
+            this.update(decodeWorkProjection(r.projection, target.environmentId));
           else if (r.kind === "event")
             this.update(reduceWorkEvent(this.state, r.event));
         } catch {
@@ -713,27 +722,25 @@ class RuntimeWork {
         }
       },
     );
-    void this.stream.done.catch(() => {
+    void stream.done.catch(() => {
       if (generation === this.generation)
         this.update({ ...this.state, error: true });
     });
+    return stream;
   };
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     if (this.listeners.size === 1) {
-      // A stream already sent on the new socket (queued before it opened) is live; don't open it twice.
-      this.reconnect = t3.onReconnect(() => { if (!this.stream?.live()) this.open(); });
-      this.open();
+      viewedWork(this);
+      // The hub reopens a dead stream on reconnect; one queued before the socket opened is live and stays.
+      this.release = workStreams.retain(`work:${this.threadId}`, { client: threadClient(this.threadId), data: null, open: this.open }).release;
     }
     return () => {
-      this.listeners.delete(listener);
-      if (!this.listeners.size) {
-        ++this.generation;
-        this.stream?.cancel();
-        this.stream = null;
-        this.reconnect?.();
-        this.reconnect = null;
-      }
+      if (!this.listeners.delete(listener) || this.listeners.size) return;
+      ++this.generation;
+      this.release?.();
+      this.release = null;
+      idleWork(this);
     };
   };
 }
@@ -743,8 +750,35 @@ export function runtimeWork(threadId: string) {
   if (!value) {
     value = new RuntimeWork(threadId);
     work.set(threadId, value);
+    trimIdleWork();
   }
   return value;
+}
+/** A viewed conversation is always the one `runtimeWork` returns, even if it was trimmed between render and commit. */
+function viewedWork(value: RuntimeWork) {
+  if (!work.has(value.threadId)) work.set(value.threadId, value);
+}
+/** The most recently left conversation is the last one trimmed. */
+function idleWork(value: RuntimeWork) {
+  if (work.get(value.threadId) !== value) return;
+  work.delete(value.threadId);
+  work.set(value.threadId, value);
+  trimIdleWork();
+}
+function trimIdleWork() {
+  let idle = 0;
+  for (const value of work.values()) if (!value.viewed) idle++;
+  for (const [threadId, value] of work) {
+    if (idle <= IDLE_RUNTIME_WORK) break;
+    if (value.viewed) continue;
+    work.delete(threadId);
+    idle--;
+  }
+}
+/** For tests and diagnostics: retained conversations, live work streams, transports hooked for reconnect. */
+export function runtimeWorkStats() {
+  const streams = workStreams.stats();
+  return { retained: work.size, viewed: [...work.values()].filter((value) => value.viewed).length, streams: streams.active, opened: streams.opened, reconnectHooks: streams.reconnectHooks };
 }
 export function useRuntimeWork(threadId: string) {
   const source = useMemo(() => runtimeWork(threadId), [threadId]);
@@ -775,13 +809,6 @@ export function useRuntimePlan(threadId: string, planId: string) {
   );
   return useSyncExternalStore(source.subscribe, getPlan, getPlan);
 }
-export type WorkAttachment = {
-  type: "image" | "file";
-  id: string;
-  name: string;
-  mimeType: string;
-  sizeBytes: number;
-};
 export type WorkCommand = { threadId: string; commandId?: string } & (
   | { type: "thread.stop"; stopDelegatedTasks: true }
   | { type: "subagent.stop"; runId: string; subagentId: string }
@@ -800,16 +827,7 @@ export type WorkCommand = { threadId: string; commandId?: string } & (
       checkpointId: string;
       restoreFiles: boolean;
     }
-  | {
-      type: "message.dispatch";
-      messageId: string;
-      text: string;
-      attachments: WorkAttachment[];
-      createdBy: "user";
-      creationSource: "web";
-      deliveryIntent: "auto";
-      dispatchMode: { type: "queue_after_active" | "start_immediately" };
-    }
+  | MessageCommand
 );
 /** Retains command identity after ambiguous errors. A receipt never hides a card. */
 export function useWorkCommand(version: string) {
@@ -817,8 +835,7 @@ export function useWorkCommand(version: string) {
     "idle" | "sending" | "submitted" | "error"
   >("idle");
   const pending = useRef<{
-    command: WorkCommand;
-    commandId: string;
+    command: WorkCommand & { commandId: string };
     sending: boolean;
     onAccepted?: () => void;
   } | null>(null);
@@ -832,9 +849,7 @@ export function useWorkCommand(version: string) {
   ): Promise<boolean> => {
     if (pending.current?.sending || state === "submitted") return false;
     const request = pending.current ?? {
-      command,
-      commandId:
-        typeof command.commandId === "string" ? command.commandId : uuid(),
+      command: { ...command, commandId: command.commandId ?? uuid() },
       sending: false,
       onAccepted,
     };
@@ -842,13 +857,16 @@ export function useWorkCommand(version: string) {
     request.sending = true;
     setState("sending");
     try {
-      await t3.dispatch({ ...request.command, commandId: request.commandId }, { timeoutMs: 30_000 });
-      acknowledgeMessage(request.command);
+      await deliverCommand(request.command, next => {
+        if (request.command.type === "message.dispatch") settleWorkReceipt(request.command, next.commandId);
+        request.command = next;
+      });
+      if (request.command.type === "message.dispatch") settleWorkReceipt(request.command);
       if (pending.current === request) setState("submitted");
       request.onAccepted?.();
       // Stream remains authoritative; a direct read also catches events received before ACK.
       try {
-        await runtimeWork(command.threadId).refresh();
+        await runtimeWork(request.command.threadId).refresh();
       } catch {
         /* Keep waiting for the authoritative stream. */
       }
@@ -870,68 +888,6 @@ export function useWorkCommand(version: string) {
     },
   };
 }
-export function messageCommand(
-  threadId: string,
-  text: string,
-  active: boolean,
-  extra: { attachments?: WorkAttachment[] } = {},
-): WorkCommand {
-  const payload = { text, extra };
-  let messageId = uuid();
-  let mode: "queue_after_active" | "start_immediately" = active
-    ? "queue_after_active"
-    : "start_immediately";
-  // A reload after an ambiguous Queue/goal send must replay the same receipt.
-  // This is tab-scoped metadata, like the existing composer draft, never a token.
-  try {
-    const saved = record(
-      JSON.parse(window.sessionStorage.getItem(messageKey(threadId)) ?? "null"),
-    );
-    if (
-      saved.signature === JSON.stringify(payload) &&
-      typeof saved.messageId === "string" &&
-      (saved.mode === "queue_after_active" ||
-        saved.mode === "start_immediately")
-    ) {
-      messageId = saved.messageId;
-      mode = saved.mode;
-    }
-    window.sessionStorage.setItem(
-      messageKey(threadId),
-      JSON.stringify({ signature: JSON.stringify(payload), messageId, mode }),
-    );
-  } catch {
-    /* Private browsing may disable storage; in-memory retries still retain IDs. */
-  }
-  return {
-    type: "message.dispatch",
-    threadId,
-    messageId,
-    commandId: messageId,
-    text,
-    attachments: [],
-    createdBy: "user",
-    creationSource: "web",
-    deliveryIntent: "auto",
-    dispatchMode: { type: mode },
-    ...extra,
-  };
-}
-const messageKey = (threadId: string) => `bot.workMessage.${threadId}`;
-function acknowledgeMessage(command: WorkCommand) {
-  if (command.type !== "message.dispatch") return;
-  try {
-    const saved = record(
-      JSON.parse(
-        window.sessionStorage.getItem(messageKey(command.threadId)) ?? "null",
-      ),
-    );
-    if (saved.messageId === command.messageId)
-      window.sessionStorage.removeItem(messageKey(command.threadId));
-  } catch {
-    /* Storage is optional; a confirmed message remains confirmed. */
-  }
-}
 export async function readWorkDiff(
   threadId: string,
   checkpoint: Checkpoint,
@@ -941,10 +897,10 @@ export async function readWorkDiff(
     throw new Error("Checkpoint files unavailable");
   const toTurnCount = checkpoint.turn;
   const result = record(
-    await t3.call<unknown>(
+    await threadClient(threadId).call<unknown>(
       full ? "orchestration.getFullThreadDiff" : "orchestration.getTurnDiff",
       {
-        threadId,
+        threadId: threadTarget(threadId).threadId,
         toTurnCount,
         ...(!full ? { fromTurnCount: Math.max(0, toTurnCount - 1) } : {}),
       },
@@ -960,8 +916,8 @@ export async function readRollbackFiles(
 ): Promise<string[]> {
   if (checkpoint.turn === null) throw new Error("Checkpoint range unavailable");
   const result = record(
-    await t3.call<unknown>("orchestration.getTurnDiff", {
-      threadId,
+    await threadClient(threadId).call<unknown>("orchestration.getTurnDiff", {
+      threadId: threadTarget(threadId).threadId,
       fromTurnCount: checkpoint.turn,
       toTurnCount,
     }),
@@ -979,7 +935,9 @@ export async function readRollbackFiles(
     throw new Error("Checkpoint paths unavailable");
   return [...new Set(paths)];
 }
-export async function readPR(projectId: string, pr: WorkPR): Promise<WorkPR> {
+export async function readPR(projectKey: string, pr: WorkPR): Promise<WorkPR> {
+  const { threadId: projectId, environmentId } = threadTarget(projectKey);
+  const client = environmentT3(environmentId);
   const reference = {
     projectId,
     host: pr.host,
@@ -987,8 +945,8 @@ export async function readPR(projectId: string, pr: WorkPR): Promise<WorkPR> {
     number: pr.number,
   };
   const [detail, checks] = await Promise.all([
-    t3.call<unknown>("pullRequests.detail", reference),
-    t3.call<unknown>("pullRequests.checks", reference),
+    client.call<unknown>("pullRequests.detail", reference),
+    client.call<unknown>("pullRequests.checks", reference),
   ]);
   const d = record(detail),
     statuses = new Set(

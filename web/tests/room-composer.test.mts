@@ -277,7 +277,9 @@ test("unmounting releases ready and uploading attachment previews", async () => 
   await runtime.act(async () => root.unmount());
   assert.deepEqual(revoked, ["blob:unmount-1", "blob:unmount-2", "blob:unmount-3"]);
   await finishUpload(1);
-  assert.deepEqual(revoked, ["blob:unmount-1", "blob:unmount-2", "blob:unmount-3", "blob:unmount-4"]);
+  assert.equal(uploads[1].init.signal.aborted, true);
+  assert.equal(created, 3, "a late response cannot allocate a preview after cancellation");
+  assert.deepEqual(revoked, ["blob:unmount-1", "blob:unmount-2", "blob:unmount-3"]);
 });
 
 test("clicking a translated everyone mention chip removes the canonical @everyone or @all token", async () => {
@@ -302,4 +304,19 @@ test("clicking a translated everyone mention chip removes the canonical @everyon
   await click(allChip);
   assert.equal(textarea().value, "Please review");
   assert.equal(host.querySelector('button[aria-label="Quitar @Todos"]'), null);
+});
+
+test("a late room receipt only clears the submitted text and files, even after a double tap", async () => {
+  await mount(); await type("First message"); await choose("first.png"); await finishUpload();
+  const button = send();
+  await runtime.act(async () => { button.click(); button.click(); });
+  assert.equal(requests.length, 1);
+  await type("Next message"); await choose("second.png"); await finishUpload(1);
+  await runtime.act(async () => requests[0].resolve(Response.json({ turn: { id: "sent" } })));
+  assert.equal(textarea().value, "Next message");
+  assert.equal(pending().length, 1);
+  assert.equal(pending()[0].querySelector("img").alt, "second.png");
+  const persisted = runtime.readRoomDraft("room-1");
+  assert.equal(persisted.text, "Next message");
+  assert.deepEqual(persisted.attachments.map(item => item.name), ["second.png"]);
 });

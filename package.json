@@ -1,6 +1,6 @@
 {
   "name": "threebot",
-  "version": "0.1.49",
+  "version": "0.1.50",
   "private": true,
   "description": "Open-source, self-hosted personal AI agents app built on T3 Code. Think Grok Bot, on your own machine and AI subscriptions.",
   "license": "MIT",
@@ -11,6 +11,7 @@
     "setup": "npm ci --prefix web && npm ci --prefix server && npm run build --prefix web",
     "start": "node --env-file-if-exists=.env server/gateway.mjs",
     "dev": "npm run dev --prefix web",
-    "check": "node scripts/check.mts"
+    "check": "node scripts/check.mts",
+    "check:t3": "node scripts/check-t3.mts"
   }
 }

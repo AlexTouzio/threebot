@@ -112,7 +112,7 @@ test("the mobile writing row has no model controls and keeps the raw draft acros
   assert.equal(host.querySelector('[title="Voice call"]'), null);
   await type("  Keep my draft\nwhile choosing  ");
   await click(actions());
-  assert.deepEqual(menuItems(), ["Choose File", "Take Photo", "Photo or Video"]);
+  assert.deepEqual(menuItems(), ["Choose File", "Take Photo", "Photo or Video", "Teach a task"]);
   await runtime.act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   assert.equal(host.querySelector('[role="menu"]'), null);
   assert.equal(textarea().value, "  Keep my draft\nwhile choosing  ");
@@ -300,7 +300,7 @@ test("desktop has no model controls in the writing row either", async () => {
   assert.equal(host.querySelector('.composer-controls [aria-label="Opus 5.5"]'), null);
   assert.equal(host.querySelector('.composer-controls [aria-label="Effort: Medium"]'), null);
   await click(actions());
-  assert.deepEqual(menuItems(), ["Attach files"]);
+  assert.deepEqual(menuItems(), ["Attach files", "Teach a task"]);
 });
 
 test("full Chat keeps ordinary input and Stop while waiting, after acknowledgement, and during generation", async () => {

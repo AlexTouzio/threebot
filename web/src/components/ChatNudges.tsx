@@ -3,7 +3,7 @@
 // run things on a schedule. Both go away for good once used or dismissed.
 import { useState, useSyncExternalStore, type MouseEvent } from "react";
 import { CalendarClock, Smartphone, X } from "lucide-react";
-import { chatDraft } from "../lib/chatDrafts";
+import { appendPrompt, chatDraft } from "../lib/chatDrafts";
 import { dismissHabitHint, habitHintDismissed } from "../lib/valueSignals";
 import type { Bot } from "../lib/types";
 import { useT } from "../i18n";
@@ -55,7 +55,7 @@ export function HabitHint({ bot, threadId }: { bot: Bot; threadId: string | null
   const schedule = (event: MouseEvent<HTMLButtonElement>) => {
     const composer = event.currentTarget.closest(".chat-view")?.querySelector<HTMLTextAreaElement>("textarea");
     done();
-    chatDraft(bot, threadId).setText(t("chat.habit.schedulePrompt"));
+    appendPrompt(bot, t("chat.habit.schedulePrompt"), threadId);
     composer?.focus();
   };
   const pill = "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-muted hover:bg-hover hover:text-fg";

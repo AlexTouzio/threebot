@@ -179,9 +179,12 @@ export async function installT3(deps: T3SetupDeps = {}): Promise<string> {
   // Use AbortController + setTimeout (cleared in finally) instead of AbortSignal.timeout, which is unref'd on Node 22.
   const controller = new AbortController();
   const { signal } = controller;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await fs.writeFile(file, script, { mode: 0o700 });
+    // The deadline belongs to the installer. A slow file write must not consume
+    // its budget or abort before the child can attach its signal listener.
+    timer = setTimeout(() => controller.abort(), timeoutMs);
     const options = { env: childEnv, signal, killSignal: "SIGKILL" as const };
     if (platform === "win32") {
       await runImpl("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], options);

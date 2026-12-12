@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ThreebotDb } from './db.mts';
 import { isSilentRoutinePass } from '../shared/routine-pass.mts';
+import { isProjectEnrichmentSnapshot, type SharedT3Streams } from './t3-observations.mts';
 import { scheduledTaskIdFromMessageId } from './thread-meta.mts';
 
 /** A scheduled task from T3's `scheduledTasks.subscribe`, as far as this file reads it. */
@@ -198,17 +199,39 @@ export function createRoutineHistory({ file, now = () => new Date().toISOString(
 }
 
 /** Register behind the gateway's existing authentication boundary. One handler
- * owns both read subscriptions; close() is available to tests/shutdown owners. */
-export function createRoutineHistoryRoutes({ rpc, file, timeoutMs = 15000, db, maskObject }: { rpc: () => Promise<RoutineRpcClient>; file: string; timeoutMs?: number; db?: ThreebotDb; maskObject?: <T>(value: T) => T }) {
+ * owns both read subscriptions (or joins shared local streams); close() is available to tests/shutdown owners. */
+export function createRoutineHistoryRoutes({
+  rpc,
+  streams,
+  readProjection,
+  file,
+  timeoutMs = 15000,
+  db,
+  maskObject,
+}: {
+  rpc: () => Promise<RoutineRpcClient>;
+  /** Optional shared persistent local T3 streams (shared with push notifier). */
+  streams?: Pick<SharedT3Streams, 'subscribeShell' | 'subscribeTasks'>;
+  /** Optional client-scoped projection coalescer for background observer reads. */
+  readProjection?: (client: RoutineRpcClient, threadId: string, timeoutMs: number) => Promise<unknown>;
+  file: string;
+  timeoutMs?: number;
+  db?: ThreebotDb;
+  maskObject?: <T>(value: T) => T;
+}) {
   const safeJson = <T,>(value: T) => JSON.stringify(maskObject ? maskObject(value) : value);
   const bounded = <T,>(promise: Promise<T>): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Routine read timed out')), timeoutMs); })]).finally(() => clearTimeout(timer));
   };
+  const fetchProjection = (active: RoutineRpcClient, threadId: string) =>
+    readProjection ? readProjection(active, threadId, timeoutMs) : active.call('orchestration.getThreadProjection', { threadId }, timeoutMs);
   const history = createRoutineHistory({ file, db });
   let connection: RoutineRpcClient | null | undefined; let starting: Promise<void> | null | undefined; let taskStream: RpcStream | null | undefined; let shellStream: RpcStream | null | undefined; let tasks: RoutineTask[] = [];
   let healthy = false; let pending: Promise<unknown> = Promise.resolve(); const stamps = new Map<string, string | null | undefined>(); const threads = new Map<string, ShellThread>();
   const work = new Map<string, ShellThread>(); let workers = 0;
+  let session = 0;
+  let closeCount = 0;
   const enqueue = (thread: ShellThread) => {
     if (!tasks.some((task) => task.projectId === thread.projectId) || stamps.get(thread.id) === thread.updatedAt) return;
     work.set(thread.id, thread);
@@ -218,7 +241,7 @@ export function createRoutineHistoryRoutes({ rpc, file, timeoutMs = 15000, db, m
     while (connection && workers < 2 && work.size) { // Reads wait for the next connection, which re-queues every thread.
       const active = connection;
       const [key, thread] = work.entries().next().value!; work.delete(key); workers++;
-      void bounded(active.call('orchestration.getThreadProjection', { threadId: key }, timeoutMs)).then(async (projection) => {
+      void bounded(fetchProjection(active, key)).then(async (projection) => {
         await history.consumeProjection(projection as RoutineProjection, new Set(tasks.map((task) => task.id)));
         if (connection === active && threads.get(key) === thread) stamps.set(key, thread.updatedAt);
       }).catch(() => { healthy = false; }).finally(() => { workers--; pump(); });
@@ -240,7 +263,7 @@ export function createRoutineHistoryRoutes({ rpc, file, timeoutMs = 15000, db, m
       for (const thread of candidates) {
         if (!connection || stamps.get(thread.id) === thread.updatedAt) continue;
         const active = connection;
-        await bounded(active.call('orchestration.getThreadProjection', { threadId: thread.id }, timeoutMs)).then(async (projection) => {
+        await bounded(fetchProjection(active, thread.id)).then(async (projection) => {
           await history.consumeProjection(projection as RoutineProjection, new Set(tasks.map((entry) => entry.id)));
           if (connection === active && threads.get(thread.id) === thread) stamps.set(thread.id, thread.updatedAt);
         }).catch(() => { healthy = false; });
@@ -251,28 +274,55 @@ export function createRoutineHistoryRoutes({ rpc, file, timeoutMs = 15000, db, m
     }
   };
   const ready = async (): Promise<void> => {
+    const closeToken = closeCount;
     const client = await bounded(rpc());
+    if (closeToken !== closeCount) throw new Error('Routine history closed');
     if (client === connection && taskStream && shellStream) return;
     if (starting) return starting;
     connection = client;
+    const startSession = ++session;
     starting = (async () => {
-      cancel(taskStream); cancel(shellStream); stamps.clear(); threads.clear(); work.clear();
+      cancel(taskStream); cancel(shellStream); taskStream = null; shellStream = null;
+      stamps.clear(); threads.clear(); work.clear();
       let resolveTasks!: () => void; const first = new Promise<void>((resolve) => { resolveTasks = resolve; });
-      taskStream = client.stream('scheduledTasks.subscribe', {}, (event: TaskEvent) => {
-        if (!Array.isArray(event.tasks)) return;
+      const onTaskEvent = (event: TaskEvent) => {
+        if (session !== startSession || !Array.isArray(event?.tasks)) return;
         const snapshot = event.tasks;
         tasks = snapshot;
         pending = pending.catch(() => {}).then(() => history.consumeTasks(snapshot));
-        pending.then(() => { healthy = true; resolveTasks(); }, () => { healthy = false; resolveTasks(); });
+        pending.then(() => { if (session === startSession) healthy = true; resolveTasks(); }, () => { if (session === startSession) healthy = false; resolveTasks(); });
         for (const thread of threads.values()) enqueue(thread);
-      });
+      };
+      const openedTasks = streams
+        ? streams.subscribeTasks(onTaskEvent)
+        : client.stream('scheduledTasks.subscribe', {}, onTaskEvent);
+      taskStream = openedTasks;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      try { await Promise.race([first, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Routine subscription timed out')), timeoutMs); })]); }
-      catch (error) { cancel(taskStream); taskStream = null; throw error; }
-      finally { clearTimeout(timer); }
-      shellStream = client.stream('orchestration.subscribeShell', { omitIdleSubagents: true }, (event: ShellEvent) => {
+      try {
+        await Promise.race([
+          first,
+          openedTasks.done.then(
+            () => { throw new Error('Routine task stream ended'); },
+            (error) => { throw error; },
+          ),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Routine subscription timed out')), timeoutMs); }),
+        ]);
+      } catch (error) {
+        cancel(openedTasks);
+        if (taskStream === openedTasks) taskStream = null;
+        if (connection === client) connection = null;
+        healthy = false;
+        throw error;
+      } finally { clearTimeout(timer); }
+      if (closeToken !== closeCount || session !== startSession || connection !== client) {
+        cancel(openedTasks);
+        if (taskStream === openedTasks) taskStream = null;
+        throw new Error('Routine history closed');
+      }
+      const onShellEvent = (event: ShellEvent) => {
+        if (session !== startSession) return;
         // A project-only enrichment snapshot (no threads) is not the roster: it must not reset it.
-        if (event.kind === 'snapshot' && event.resolvedRepositoryIdentityRoots !== undefined && !event.snapshot?.threads?.length) return;
+        if (isProjectEnrichmentSnapshot(event)) return;
         if (event.kind === 'thread.removed' && typeof event.threadId === 'string') {
           threads.delete(event.threadId);
           stamps.delete(event.threadId);
@@ -293,15 +343,20 @@ export function createRoutineHistoryRoutes({ rpc, file, timeoutMs = 15000, db, m
           threads.set(event.thread.id, event.thread);
           enqueue(event.thread);
         }
-      });
+      };
+      const openedShell = streams
+        ? streams.subscribeShell(onShellEvent)
+        : client.stream('orchestration.subscribeShell', { omitIdleSubagents: true }, onShellEvent);
+      shellStream = openedShell;
       const stopped = () => {
-        if (connection !== client) return;
+        if (session !== startSession || connection !== client) return;
         connection = null; healthy = false;
         const oldTasks = taskStream; const oldShell = shellStream;
         taskStream = null; shellStream = null;
         cancel(oldTasks); cancel(oldShell);
       };
-      taskStream.done.then(stopped, stopped); shellStream.done.then(stopped, stopped);
+      openedTasks.done.then(stopped, stopped);
+      openedShell.done.then(stopped, stopped);
     })().finally(() => { starting = null; });
     return starting;
   };
@@ -333,6 +388,18 @@ export function createRoutineHistoryRoutes({ rpc, file, timeoutMs = 15000, db, m
       } catch { res.writeHead(503); res.end(JSON.stringify({ error: 'Routine history is temporarily unavailable' })); }
       return true;
     },
-    close() { cancel(taskStream); cancel(shellStream); taskStream = null; shellStream = null; },
+    close() {
+      closeCount += 1;
+      session += 1;
+      connection = null;
+      healthy = false;
+      const oldTasks = taskStream;
+      const oldShell = shellStream;
+      taskStream = null;
+      shellStream = null;
+      work.clear();
+      cancel(oldTasks);
+      cancel(oldShell);
+    },
   };
 }

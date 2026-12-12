@@ -12,7 +12,7 @@ import "./ImageViewer.css";
 /** Message scope for an immutable workspace snapshot. Absent for Library and file browser (live files). */
 export type ViewerImageSnapshot = { workspaceRoot: string; threadId: string; itemId: string };
 /** One image the viewer can show: a signed T3 resource (or message-scoped snapshot) or a remote https URL. */
-export type ViewerImage = { key: string; alt: string; resource?: LibraryResource; download?: LibraryResource; src?: string; name?: string; snapshot?: ViewerImageSnapshot };
+export type ViewerImage = { scopeThreadId?: string; key: string; alt: string; resource?: LibraryResource; download?: LibraryResource; src?: string; name?: string; snapshot?: ViewerImageSnapshot };
 
 type Gallery = { register: (element: HTMLElement, image: ViewerImage) => () => void; open: (element: HTMLElement) => void };
 const MessageImagesContext = createContext<Gallery | null>(null);
@@ -84,9 +84,10 @@ async function resourceUrl(image: ViewerImage, resource: LibraryResource, scopeT
  * Full-screen image viewer. Zoom by pinch, double-tap, wheel or trackpad; pan by dragging; swipe or arrow keys
  * between images; close with Esc, ✕, a backdrop tap or Back (it owns one history entry while open).
  */
-export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = null }: { images: ViewerImage[]; initialIndex: number; onClose: () => void; scopeThreadId?: string | null }) {
+export function ImageViewer({ images, initialIndex, onClose, scopeThreadId: galleryThreadId = null }: { images: ViewerImage[]; initialIndex: number; onClose: () => void; scopeThreadId?: string | null }) {
   const [index, setIndex] = useState(() => Math.min(Math.max(initialIndex, 0), images.length - 1));
   const image = images[index];
+  const scopeThreadId = image.scopeThreadId ?? galleryThreadId;
   const [state, setState] = useState<{ kind: "loading" } | { kind: "error" } | { kind: "unavailable" } | { kind: "ready"; url: string }>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<View>(REST);

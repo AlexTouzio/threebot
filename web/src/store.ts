@@ -88,6 +88,7 @@ export {
   loadThreadFamily,
   uploadAttachment,
   sendMessage,
+  flushPendingOutbox,
   interrupt,
   canStartFresh,
   forceStopThread,

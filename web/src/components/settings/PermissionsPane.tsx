@@ -1,7 +1,6 @@
 import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Trash2 } from "lucide-react";
 import { useT } from "../../i18n";
-import { useGrokBotUi } from "../../lib/useUiStyle";
 import { Group, Row, Select } from "../SettingsParts";
 import { IconButton, Pill, Switch } from "../ui";
 import { SettingsSave } from "./SettingsContext";
@@ -9,58 +8,9 @@ import type { Settings } from "../../lib/types";
 
 export function PermissionsPane({ s }: { s: Settings }) {
   const t = useT();
-  const grokBotUi = useGrokBotUi();
   const save = useContext(SettingsSave);
   const rules = s.rules ?? { alwaysAsk: [], allowWithoutAsking: [] };
   const autoReview = s.autoReview !== false;
-
-  if (grokBotUi) {
-    return (
-      <>
-        <Group title={t("settings.permissions.approvalsTitle")}>
-          <Row
-            title="Review mode"
-            desc={autoReview ? "Bots pause and ask before sensitive actions" : "Bots run actions without checking them"}
-          >
-            <Select
-              label={t("settings.permissions.approvalsTitle")}
-              value={autoReview ? "auto" : "full"}
-              onChange={(v) => void save({ autoReview: v === "auto" })}
-              options={[
-                ["auto", t("settings.permissions.autoReview")],
-                ["full", "Run Everything"],
-              ]}
-            />
-          </Row>
-          {!autoReview && (
-            <div className="grok-permissions-note border-t border-line px-4 py-2.5 text-[12.5px] text-attention">
-              Rules only apply with Auto-review
-            </div>
-          )}
-          <Row title={t("settings.permissions.chatPermissionsTitle")} desc={t("settings.permissions.chatPermissionsDesc")}>
-            <Switch checked={s.chatPermissions !== false} onChange={(v) => void save({ chatPermissions: v })} label={t("settings.permissions.chatPermissionsTitle")} />
-          </Row>
-        </Group>
-
-        <div className="mb-2 pl-0.5 text-[12px] text-muted">Exceptions</div>
-        <GrokRuleCard
-          title="Ask first"
-          tone="amber"
-          placeholder="Purchases over $50"
-          rules={rules.alwaysAsk}
-          onChange={(r) => save({ rules: { ...rules, alwaysAsk: r } })}
-        />
-        <GrokRuleCard
-          title="Never ask"
-          tone="green"
-          placeholder="Emails to my team at acme.com"
-          rules={rules.allowWithoutAsking}
-          onChange={(r) => save({ rules: { ...rules, allowWithoutAsking: r } })}
-        />
-        <p className="permissions-boundary">{t("settings.permissions.boundary")}</p>
-      </>
-    );
-  }
 
   return (
     <>
@@ -72,90 +22,12 @@ export function PermissionsPane({ s }: { s: Settings }) {
           <Switch checked={s.chatPermissions !== false} onChange={(v) => save({ chatPermissions: v })} label={t("settings.permissions.chatPermissionsTitle")} />
         </Row>
       </Group>
+      {/* Rules are enforced by the reviewer, so say so when it is off rather than letting them look active. */}
+      {!autoReview && <p className="permissions-rules-note mb-4 pl-3.5 text-[13px] text-attention">{t("settings.permissions.rulesInactive")}</p>}
       <RuleList title={t("settings.permissions.alwaysAskTitle")} desc={t("settings.permissions.alwaysAskDesc")} rules={rules.alwaysAsk} onChange={(r) => save({ rules: { ...rules, alwaysAsk: r } })} />
       <RuleList title={t("settings.permissions.allowWithoutAskingTitle")} desc={t("settings.permissions.allowWithoutAskingDesc")} rules={rules.allowWithoutAsking} onChange={(r) => save({ rules: { ...rules, allowWithoutAsking: r } })} />
       <p className="permissions-boundary">{t("settings.permissions.boundary")}</p>
     </>
-  );
-}
-
-function GrokRuleCard({
-  title,
-  tone,
-  placeholder,
-  rules,
-  onChange,
-}: {
-  title: string;
-  tone: "amber" | "green";
-  placeholder: string;
-  rules: string[];
-  onChange: (r: string[]) => Promise<boolean>;
-}) {
-  const t = useT();
-  const [editor, setEditor] = useState<"add" | number | null>(null);
-  const [draft, setDraft] = useState("");
-  const opener = useRef<HTMLButtonElement | null>(null);
-
-  const open = (button: HTMLButtonElement, index: "add" | number) => {
-    opener.current = button;
-    setDraft(index === "add" ? "" : rules[index]);
-    setEditor(index);
-  };
-  const cancel = () => setEditor(null);
-
-  useLayoutEffect(() => {
-    if (editor !== null || !opener.current) return;
-    opener.current.focus({ preventScroll: true });
-    opener.current = null;
-  }, [editor]);
-
-  const commit = async () => {
-    const value = draft.trim();
-    if (editor === null || !value) return;
-    const next = editor === "add" ? [...rules, value] : rules.map((rule, index) => (index === editor ? value : rule));
-    if (await onChange(next)) setEditor(null);
-  };
-
-  return (
-    <div className="settings-card grok-rule-card mb-3.5 overflow-hidden rounded-[14px]">
-      <div className="flex items-center gap-2 px-4 py-3 text-[13.5px] font-medium text-fg">
-        <span
-          aria-hidden="true"
-          className={tone === "amber" ? "size-2.5 shrink-0 rounded-full bg-attention" : "size-2.5 shrink-0 rounded-full bg-success"}
-        />
-        <span>{title}</span>
-      </div>
-      {rules.map((rule, index) => (
-        <div key={index} className="border-t border-line">
-          <div hidden={editor === index} className="group flex items-center gap-2 px-4 py-2.5 text-[13.5px]">
-            <span className="settings-rule-text min-w-0 flex-1 whitespace-pre-wrap text-fg/90">{rule}</span>
-            <IconButton className="settings-rule-actions size-7 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" disabled={editor !== null} onClick={(event) => open(event.currentTarget, index)} aria-label="Edit rule">
-              <Pencil size={13} />
-            </IconButton>
-            <IconButton className="settings-rule-actions size-7 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" disabled={editor !== null} onClick={() => void onChange(rules.filter((_, i) => i !== index))} aria-label="Delete rule">
-              <Trash2 size={13} />
-            </IconButton>
-          </div>
-          {editor === index && <RuleEditor draft={draft} setDraft={setDraft} commit={commit} cancel={cancel} placeholder={placeholder} saveLabel={t("common.save")} />}
-        </div>
-      ))}
-      {editor === "add" ? (
-        <div className="border-t border-line">
-          <RuleEditor draft={draft} setDraft={setDraft} commit={commit} cancel={cancel} placeholder={placeholder} saveLabel="Add rule" />
-        </div>
-      ) : (
-        <button
-          type="button"
-          disabled={editor !== null || rules.length >= 20}
-          onClick={(event) => open(event.currentTarget, "add")}
-          className="flex w-full items-center gap-1.5 border-t border-line px-4 py-2.5 text-left text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-40"
-        >
-          <Plus size={13} aria-hidden="true" />
-          <span>Add rule</span>
-        </button>
-      )}
-    </div>
   );
 }
 

@@ -9,17 +9,17 @@ import { ActivityAvatar } from "./ActivityAvatar";
 import { RichMarkdown } from "./RichMarkdown";
 import { Menu, Modal, Pill, Spinner, type MenuItem } from "./ui";
 import { openProjects, select, selectThread, toast, useApp } from "../store";
-import { chatDraft } from "../lib/chatDrafts";
+import { appendPrompt } from "../lib/chatDrafts";
 import { parseThreadLink } from "../lib/botMessages";
 import {
-  PRIORITIES, STATUSES, areasOf, askAboutText, childrenOf, deleteItems, followBoard,
-  inArea, isOpenTask, itemUrl, matchesSearch, saveItems, setupRequestText, sortItems, sortTasks, today, useBoard,
-  type Activity, type Actor, type BoardItem, type BoardLink, type ItemInput, type Kind,
+  KIND_KEYS, PRIORITIES, STATUSES, activityText, actorName, dueLabel, areasOf, askAboutText, childrenOf, deleteItems, followBoard,
+  inArea, isOpenTask, itemUrl, matchesSearch, saveItems, setupRequestText, sortItems, sortTasks, timeAgo, useBoard,
+  type BoardItem, type BoardLink, type ItemInput, type Kind,
 } from "../lib/projects";
 import type { Bot, RunStatus, ThreadShell } from "../lib/types";
 import { isWorkflowStep } from "../lib/workflowSteps";
 import { KIND_ICON } from "./BoardItemChip";
-import { useFormat, useT, type Formatters, type MessageKey, type TranslateFn } from "../i18n";
+import { useFormat, useT, type MessageKey, type TranslateFn } from "../i18n";
 import "./projects.css";
 
 // The Projects page: everything the user is working on, kept by them and their Bots together.
@@ -27,16 +27,6 @@ import "./projects.css";
 // right now and who changed what. Any item opens in a panel where every property is editable.
 
 const ACTIVE_RUN: RunStatus[] = ["preparing", "queued", "starting", "running", "waiting"];
-
-const KIND_KEYS: Record<Kind, MessageKey> = {
-  project: "projects.kind.project",
-  task: "projects.kind.task",
-  machine: "projects.kind.machine",
-  service: "projects.kind.service",
-  repo: "projects.kind.repo",
-  note: "projects.kind.note",
-  link: "projects.kind.link",
-};
 
 const NEW_TITLE_KEYS: Record<Kind, MessageKey> = {
   project: "projects.newTitle.project",
@@ -81,15 +71,6 @@ const PRIORITY_KEYS: Record<(typeof PRIORITIES)[number], MessageKey> = {
   low: "projects.priority.low",
 };
 
-const ACTIVITY_KEYS: Record<Activity["action"], MessageKey> = {
-  created: "projects.activity.created",
-  updated: "projects.activity.updated",
-  completed: "projects.activity.completed",
-  archived: "projects.activity.archived",
-  restored: "projects.activity.restored",
-  deleted: "projects.activity.deleted",
-};
-
 function localizedStatus(status: string, t: TranslateFn): string {
   const key = STATUS_KEYS[status];
   return key ? t(key) : status;
@@ -103,51 +84,6 @@ function searchTermsFor(item: BoardItem, t: TranslateFn): string[] {
     if (key) terms.push(t(key));
   }
   return terms;
-}
-
-function localizedActor(actor: Actor | undefined, t: TranslateFn): string {
-  if (!actor || actor.type === "user") return t("common.you");
-  return actor.name || actor.slug || t("projects.aBot");
-}
-
-function localizedDueLabel(due: string | undefined, t: TranslateFn, format: Formatters) {
-  if (!due) return null;
-  const now = new Date();
-  const tDay = today(now);
-  const days = Math.round((Date.parse(`${due}T00:00:00`) - Date.parse(`${tDay}T00:00:00`)) / 86_400_000);
-  const tone = days < 0 ? "late" : days <= 1 ? "soon" : "later";
-  const text = days === 0
-    ? t("common.today")
-    : days === 1
-      ? t("projects.due.tomorrow")
-      : days === -1
-        ? t("common.yesterday")
-        : days < 0
-          ? t("projects.due.daysLate", { count: -days })
-          : days < 7
-            ? format.formatDate(`${due}T00:00:00`, { weekday: "long" })
-            : format.formatDate(`${due}T00:00:00`, { month: "short", day: "numeric" });
-  return { text, tone } as const;
-}
-
-function localizedTimeAgo(iso: string, now: number, t: TranslateFn, format: Formatters): string {
-  const seconds = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
-  if (seconds < 45) return t("projects.timeAgo.justNow");
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return t("projects.timeAgo.minutes", { count: minutes });
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return t("projects.timeAgo.hours", { count: hours });
-  const days = Math.round(hours / 24);
-  if (days < 7) return t("projects.timeAgo.days", { count: days });
-  return format.formatDate(iso, { month: "short", day: "numeric" });
-}
-
-function localizedActivityText(entry: Activity, t: TranslateFn): string {
-  return t(ACTIVITY_KEYS[entry.action], {
-    actor: localizedActor(entry.actor, t),
-    kind: t(KIND_KEYS[entry.kind]).toLowerCase(),
-    title: entry.title,
-  });
 }
 
 const report = (promise: Promise<unknown>, t: TranslateFn) => promise.catch((error: unknown) => toast(error instanceof Error ? error.message : t("projects.saveError")));
@@ -331,7 +267,7 @@ function TaskRow({ item, itemsById, showProject = false }: { item: BoardItem; it
   const t = useT();
   const format = useFormat();
   const flashing = useFlash(item.id);
-  const due = localizedDueLabel(item.fields.due, t, format);
+  const due = dueLabel(item.fields.due, new Date(), t, format);
   const parent = showProject && item.parentId ? itemsById[item.parentId] : undefined;
   const running = useLinkedActivity(item);
   return (
@@ -387,7 +323,7 @@ function ProjectRow({ item, items }: { item: BoardItem; items: BoardItem[] }) {
           {running && <RunBadge state={running} />}
         </span>
         <span className="truncate text-[12px] text-muted">
-          {[item.area, taskSummary, `${localizedActor(item.updatedBy, t)} · ${localizedTimeAgo(item.updatedAt, Date.now(), t, format)}`].filter(Boolean).join(" · ")}
+          {[item.area, taskSummary, `${actorName(item.updatedBy, t)} · ${timeAgo(item.updatedAt, Date.now(), t, format)}`].filter(Boolean).join(" · ")}
         </span>
       </button>
       <FlashTag id={item.id} />
@@ -509,7 +445,7 @@ function RunningNow({ items }: { items: BoardItem[] }) {
               {owner ? <ActivityAvatar threadId={thread.id} status={state === "waiting" ? "waiting" : "running"} shape={owner.shape} color={owner.color} picture={owner.avatarImage} petdex={owner.avatarPetdex} size={20} /> : <span className={clsx("projects-dot", state === "waiting" ? "projects-dot-wait" : "projects-dot-ok", "projects-live-dot")} aria-hidden="true" />}
               <button className="flex min-w-0 flex-1 flex-col text-left" disabled={!owner} onClick={() => owner && selectThread(owner, thread.id)}>
                 <span className="min-w-0 truncate text-[13.5px]">{thread.title || t("projects.untitledThread")}</span>
-                <span className="truncate text-[12px] text-muted">{[owner?.name ?? projects[thread.projectId]?.title, extra ? t("projects.helperCount", { count: extra }) : null, thread.latestRunStartedAt ? t("projects.startedAgo", { when: localizedTimeAgo(thread.latestRunStartedAt, now, t, format) }) : null].filter(Boolean).join(" · ")}</span>
+                <span className="truncate text-[12px] text-muted">{[owner?.name ?? projects[thread.projectId]?.title, extra ? t("projects.helperCount", { count: extra }) : null, thread.latestRunStartedAt ? t("projects.startedAgo", { when: timeAgo(thread.latestRunStartedAt, now, t, format) }) : null].filter(Boolean).join(" · ")}</span>
               </button>
               {linked[0] && <button className="projects-meta-link hidden max-w-[160px] truncate text-[12px] text-muted sm:inline" onClick={() => openProjects(linked[0].id)}>{linked[0].title}</button>}
               <RunBadge state={state} />
@@ -536,9 +472,9 @@ function ActivityPanel() {
         <li key={entry.seq} className="flex items-baseline gap-2 px-1 py-1.5 text-[12.5px]">
           {entry.actor.type === "bot" ? <BotIcon size={12} className="shrink-0 translate-y-[1px] text-muted" /> : <Circle size={8} className="mx-[2px] shrink-0 text-faint" />}
           {items[entry.itemId] && entry.action !== "deleted"
-            ? <button className="min-w-0 flex-1 truncate text-left text-muted hover:text-fg" onClick={() => openProjects(entry.itemId)}>{localizedActivityText(entry, t)}</button>
-            : <span className="min-w-0 flex-1 truncate text-muted">{localizedActivityText(entry, t)}</span>}
-          <span className="shrink-0 text-[11.5px] text-faint">{localizedTimeAgo(entry.at, now, t, format)}</span>
+            ? <button className="min-w-0 flex-1 truncate text-left text-muted hover:text-fg" onClick={() => openProjects(entry.itemId)}>{activityText(entry, t)}</button>
+            : <span className="min-w-0 flex-1 truncate text-muted">{activityText(entry, t)}</span>}
+          <span className="shrink-0 text-[11.5px] text-faint">{timeAgo(entry.at, now, t, format)}</span>
         </li>
       ))}</ul>
     </Panel>
@@ -645,7 +581,7 @@ function EmptyBoard({ onAdd }: { onAdd: (kind: Kind) => void }) {
 
 /** Put a message in a Bot's composer and open its chat, so the user can send or edit it. */
 function askBot(bot: Bot, text: string) {
-  chatDraft(bot, bot.mainThreadId).setText(text);
+  appendPrompt(bot, text);
   select(bot.slug);
 }
 
@@ -755,14 +691,14 @@ function ItemPanel({ item, itemsById, narrow }: { item: BoardItem; itemsById: Re
         <p className="mt-8 px-1 text-[11.5px] text-faint">
           {item.updatedAt !== item.createdAt
             ? t("projects.item.auditCreatedUpdated", {
-              creator: localizedActor(item.createdBy, t),
-              created: localizedTimeAgo(item.createdAt, now, t, format),
-              updater: localizedActor(item.updatedBy, t),
-              updated: localizedTimeAgo(item.updatedAt, now, t, format),
+              creator: actorName(item.createdBy, t),
+              created: timeAgo(item.createdAt, now, t, format),
+              updater: actorName(item.updatedBy, t),
+              updated: timeAgo(item.updatedAt, now, t, format),
             })
             : t("projects.item.auditCreated", {
-              creator: localizedActor(item.createdBy, t),
-              created: localizedTimeAgo(item.createdAt, now, t, format),
+              creator: actorName(item.createdBy, t),
+              created: timeAgo(item.createdAt, now, t, format),
             })}
         </p>
       </div>
@@ -907,7 +843,7 @@ function Body({ item }: { item: BoardItem }) {
       <h3 className="mb-1 flex items-center px-1 text-[12.5px] font-semibold text-muted">{t("projects.notes.title")}{!editing && <button className="ml-auto text-[12px] font-normal hover:text-fg" onClick={() => { startedFrom.current = item.body ?? ""; setEditing(true); }}>{item.body ? t("common.edit") : t("projects.notes.add")}</button>}</h3>
       {editing ? <>
         <textarea ref={ref} autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={finish} onKeyDown={(e) => { if (e.key === "Escape") { setDraft(item.body ?? ""); setEditing(false); } if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.blur(); }} placeholder={t("projects.notes.placeholder")} className="w-full resize-none rounded-xl border border-line bg-transparent p-3 text-[13.5px] leading-[21px] outline-none focus:border-line-strong" />
-        {changedMeanwhile && <p role="status" className="mt-1 px-1 text-[12px] text-attention">{t("projects.notes.conflict", { name: localizedActor(item.updatedBy, t) })}</p>}
+        {changedMeanwhile && <p role="status" className="mt-1 px-1 text-[12px] text-attention">{t("projects.notes.conflict", { name: actorName(item.updatedBy, t) })}</p>}
       </> : item.body ? <div className="md projects-body cursor-text rounded-xl px-1 text-[13.5px] leading-[21px]" onDoubleClick={() => { startedFrom.current = item.body ?? ""; setEditing(true); }}>
         <RichMarkdown bots={Object.values(bots).map((b) => ({ slug: b.slug, name: b.name }))} components={{ a: BoardMarkdownLink }}>{item.body}</RichMarkdown>
       </div> : null}

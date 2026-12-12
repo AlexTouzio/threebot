@@ -20,7 +20,6 @@ import { WorkspaceResourceViewer } from "./WorkspaceResource";
 import type { Bot, DetailsTab, ModelSelection, Provider } from "../lib/types";
 import type { RoomSummary } from "../lib/rooms";
 import { useT, type MessageKey } from "../i18n";
-import { useGrokBotUi } from "../lib/useUiStyle";
 
 type Filter = SearchFilter;
 const FILTERS: Filter[] = ["All", "Actions", "Bots", "Rooms", "Messages", "Routines", "Files", "Apps"];
@@ -80,7 +79,6 @@ function sectionsOf(entries: Entry[], ranked: boolean): Section[] {
 
 export function SearchDialog() {
   const t = useT();
-  const grokBotUi = useGrokBotUi();
   const shortcutsActive = useGlobalShortcutsActive();
   const bots = useApp((s) => s.bots);
   const rooms = useApp((s) => s.rooms);
@@ -245,10 +243,10 @@ export function SearchDialog() {
     // An empty query is a launcher: what is waiting, who was active, and the actions people reach for.
     if (view === "All" && !needle) {
       const activity = (bot: Bot) => { const key = botMainThreadKey(bot); return Date.parse((bot.mainThreadId ? previews[bot.mainThreadId]?.at : null) ?? (key ? threads[key]?.updatedAt : null) ?? "") || 0; };
-      const recent = Object.values(bots).filter((bot) => !bot.hidden).sort((a, b) => activity(b) - activity(a)).slice(0, grokBotUi ? 12 : CURATED);
+      const recent = Object.values(bots).filter((bot) => !bot.hidden).sort((a, b) => activity(b) - activity(a)).slice(0, CURATED);
       return [
         { label: t("nav.commandPalette.sectionNeedsYou"), items: needs.slice(0, CURATED) },
-        { label: grokBotUi ? t("nav.commandPalette.filterBots") : t("nav.commandPalette.sectionRecentBots"), items: recent.map(botResult) },
+        { label: t("nav.commandPalette.sectionRecentBots"), items: recent.map(botResult) },
         { label: t("nav.commandPalette.sectionQuickActions"), items: actions.filter((action) => action.quick) },
       ].filter((section) => section.items.length > 0);
     }
@@ -268,7 +266,7 @@ export function SearchDialog() {
     }
     if (view === "All" || view === "Files") for (const file of files) entries.push({ label: t("nav.commandPalette.filterFiles"), item: file, score: -1 });
     return sectionsOf(entries.filter((entry) => entry !== null), !!needle);
-  }, [t, grokBotUi, models, providers, preferences, currentModel, bots, rooms, historicalBots, previews, threads, tasks, matches, files, apps, view, needle, actions, needs, bot]);
+  }, [t, models, providers, preferences, currentModel, bots, rooms, historicalBots, previews, threads, tasks, matches, files, apps, view, needle, actions, needs, bot]);
   const flat = useMemo(() => sections.flatMap((section) => section.items), [sections]);
   const active = Math.min(i, Math.max(flat.length - 1, 0));
 
@@ -327,7 +325,7 @@ export function SearchDialog() {
   const optionId = (index: number) => `${listId}-${index}`;
   let index = 0;
   return (
-    <Modal onClose={() => openDialog(null)} className={grokBotUi ? "search-dialog search-dialog-grokbot mt-[-16vh] w-[480px]" : "search-dialog mt-[-20vh] w-[560px]"}>
+    <Modal onClose={() => openDialog(null)} className="search-dialog mt-[-20vh] w-[560px]">
       <div className="search-field flex items-center gap-2.5 border-b border-line px-4">
         <span className="search-input flex min-w-0 flex-1 items-center gap-2.5">
           <Search size={16} className="shrink-0 text-muted" />
@@ -337,7 +335,7 @@ export function SearchDialog() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder={models ? t("nav.commandPalette.modelPlaceholder", { bot: bot?.name ?? "this Bot" }) : view === "Actions" ? t("nav.commandPalette.commandPlaceholder") : grokBotUi ? "Search Bots, chats, settings..." : t("nav.commandPalette.placeholder")}
+            placeholder={models ? t("nav.commandPalette.modelPlaceholder", { bot: bot?.name ?? "this Bot" }) : view === "Actions" ? t("nav.commandPalette.commandPlaceholder") : t("nav.commandPalette.placeholder")}
             role="combobox"
             aria-expanded="true"
             aria-controls={listId}
@@ -353,13 +351,11 @@ export function SearchDialog() {
         </span>
         <button type="button" className="search-close hidden" aria-label={t("nav.commandPalette.closeAria")} onClick={() => openDialog(null)}><X size={20} aria-hidden="true" /></button>
       </div>
-      {(!grokBotUi || models || view !== "All") && (
-        <div style={{ order: 1 }} className="search-filters flex gap-1.5 overflow-x-auto px-3 py-2" role="group" aria-label={models ? t("settings.pane.models") : t("nav.commandPalette.filterAria")}>
-          {models
-            ? <button type="button" onClick={leaveModels} className="flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-3 py-1 text-[13px] text-muted"><ChevronLeft size={14} aria-hidden="true" />{t("common.back")}</button>
-            : filters.map((name) => <button key={name} type="button" aria-pressed={view === name} onClick={() => changeFilter(name)} className={clsx("shrink-0 rounded-full px-3 py-1 text-[13px]", view === name ? "bg-pill text-pill-fg" : "bg-hover text-muted")}>{t(FILTER_LABEL_KEY[name])}</button>)}
-        </div>
-      )}
+      <div style={{ order: 1 }} className="search-filters flex gap-1.5 overflow-x-auto px-3 py-2" role="group" aria-label={models ? t("settings.pane.models") : t("nav.commandPalette.filterAria")}>
+        {models
+          ? <button type="button" onClick={leaveModels} className="flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-3 py-1 text-[13px] text-muted"><ChevronLeft size={14} aria-hidden="true" />{t("common.back")}</button>
+          : filters.map((name) => <button key={name} type="button" aria-pressed={view === name} onClick={() => changeFilter(name)} className={clsx("shrink-0 rounded-full px-3 py-1 text-[13px]", view === name ? "bg-pill text-pill-fg" : "bg-hover text-muted")}>{t(FILTER_LABEL_KEY[name])}</button>)}
+      </div>
       <div ref={resultsRef} id={listId} onScroll={(event) => { if (!models) useApp.setState({ searchSession: { ...useApp.getState().searchSession, scrollTop: event.currentTarget.scrollTop } }); }} style={{ order: 2 }} role="listbox" aria-label={models ? t("settings.pane.models") : t("nav.commandPalette.resultsAria")} className="search-results scroll-thin max-h-[380px] overflow-y-auto p-1.5">
         {loading && <p role="status" className="px-3 py-2 text-[13px] text-muted">{t("nav.commandPalette.searching")}</p>}
         {errors.length > 0 && <p role="alert" className="px-3 py-2 text-[12px] text-muted">{errors.slice(0, 3).join(" ")}</p>}

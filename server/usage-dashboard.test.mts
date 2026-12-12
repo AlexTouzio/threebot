@@ -482,4 +482,204 @@ test("createUsageDashboardRoutes serves GET /api/usage/dashboard, caches T3 RPC 
   assert.equal(degradedPayload.view.hasLimit, false);
   assert.equal(degradedPayload.view.totalTokens, 60_000);
   assert.equal(degradedPayload.view.groups.source.slices[0]!.sharePercent, 100);
+  assert.equal(degradedPayload.accounts.available, false);
+  assert.equal(degradedPayload.accounts.botTokens, 60_000);
+});
+
+test("groups usage by model, preserves cache/in-out breakdown, folds tail models into Other, and aligns 30-day rolling mode", () => {
+  const rows: UsageRow[] = [
+    row({ day: "2026-12-08", bot: "scout", source: "you", model: "claude-opus-5-5", input: 100_000, cached: 300_000, cacheWrite: 50_000, output: 50_000, turns: 3 }),
+    row({ day: "2026-12-09", bot: "scout", source: "routine", model: "claude-sonnet-4-5", input: 80_000, cached: 100_000, cacheWrite: 0, output: 20_000, turns: 2 }),
+    row({ day: "2026-12-10", bot: "ops", source: "you", model: "gpt-6.1-sol", input: 90_000, cached: 0, cacheWrite: 0, output: 10_000, turns: 1 }),
+    row({ day: "2026-12-10", bot: "ops", source: "you", model: "gemini-4-neon", input: 40_000, output: 10_000 }),
+    row({ day: "2026-12-10", bot: "ops", source: "you", model: "grok-4.7", input: 30_000, output: 10_000 }),
+    row({ day: "2026-12-10", bot: "ops", source: "you", model: "deepseek-r1", input: 20_000, output: 5_000 }),
+    row({ day: "2026-12-10", bot: "ops", source: "you", model: "llama-3.3-70b", input: 10_000, output: 2_000 }),
+    row({ day: "2026-11-25", bot: "scout", source: "you", model: "claude-opus-5-5", input: 200_000, cached: 100_000, output: 50_000, turns: 4 }),
+  ];
+
+  const weekly = buildUsageDashboard({
+    rows,
+    providerUsageLimits: {
+      providers: [
+        {
+          instanceId: "claude-main",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          usageLimits: {
+            windows: [
+              { id: "weekly", label: "Weekly", usedPercent: 84, resetsAt: "2026-12-15T00:00:00Z" },
+              { id: "5h", label: "Session", usedPercent: 40, resetsAt: "2026-12-11T16:00:00Z" },
+            ],
+          },
+        },
+      ],
+    },
+    accounts: [
+      { account: "Claude", input: 180_000, cached: 400_000, cacheWrite: 50_000, output: 70_000, costUsd: 4.5, unpricedRecords: 1 },
+      { account: "Codex", input: 90_000, cached: 0, cacheWrite: 0, output: 10_000, costUsd: 0.75, unpricedRecords: 0 },
+    ],
+    days: 7,
+    timeZone: "UTC",
+    now: NOW,
+  });
+
+  // Model grouping keeps top 6 models and folds the 7th into "Other" with exact in/out & cache arrays.
+  const models = weekly.view.groups.model!;
+  assert.equal(models.slices.length, 7);
+  assert.equal(models.slices[0]!.id, "claude-opus-5-5");
+  assert.equal(models.slices[0]!.inputTokens, 450_000);
+  assert.equal(models.slices[0]!.uncachedInputTokens, 100_000);
+  assert.equal(models.slices[0]!.cachedTokens, 300_000);
+  assert.equal(models.slices[0]!.cacheWriteTokens, 50_000);
+  assert.equal(models.slices[0]!.outputTokens, 50_000);
+  assert.equal(models.slices[0]!.dailyInputTokens![0], 450_000);
+  assert.equal(models.slices[0]!.dailyOutputTokens![0], 50_000);
+  assert.equal(models.slices[6]!.id, "other");
+  assert.equal(models.slices[6]!.tokens, 12_000);
+
+  // Anthropic view filters models to Claude models only and reports consistent >=80% warning.
+  const claude = weekly.views.anthropic!;
+  assert.deepEqual(claude.groups.model!.slices.map((s) => s.id), ["claude-opus-5-5", "claude-sonnet-4-5"]);
+  assert.equal(claude.cachePercent, Math.round((400_000 / 700_000) * 100));
+  assert.equal(claude.limitBars.find((b) => b.windowId === "weekly")?.warning, true);
+  assert.equal(claude.limitBars.find((b) => b.windowId === "5h")?.warning, false);
+
+  // Normalized accounts comparison included directly in dashboard response.
+  assert.equal(weekly.accounts.available, true);
+  assert.equal(weekly.accounts.accounts.length, 2);
+  assert.equal(weekly.accounts.totalTokens, 800_000);
+  assert.equal(weekly.accounts.unpricedRecords, 1);
+
+  // 30-day range switches to rolling token mode (not scaled to a 7-day weekly limit) while preserving live provider limits.
+  const monthly = buildUsageDashboard({
+    rows,
+    providerUsageLimits: {
+      providers: [
+        {
+          instanceId: "claude-main",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          usageLimits: {
+            windows: [{ id: "weekly", label: "Weekly", usedPercent: 84, resetsAt: "2026-12-15T00:00:00Z" }],
+          },
+        },
+      ],
+    },
+    days: 30,
+    timeZone: "UTC",
+    now: NOW,
+  });
+  assert.equal(monthly.view.windowMode, "rolling");
+  assert.equal(monthly.view.days.length, 30);
+  assert.equal(monthly.view.hasLimit, false);
+  assert.equal(monthly.view.limitPercent, null);
+  assert.ok(monthly.view.totalTokens > weekly.view.totalTokens, "30-day range includes Nov 25 turns");
+  assert.equal(monthly.providers.length, 1);
+  assert.equal(monthly.providers[0]!.windows[0]!.usedPercent, 84);
+});
+
+test("merges newer T3 flat providerUsageLimits with server.getConfig metadata and supports route refresh=1 cache invalidation", async () => {
+  let limitsCalls = 0;
+  let configCalls = 0;
+  let summaryCalls = 0;
+  let usedFrac = 0.82;
+  let credits = 2;
+
+  const routes = createUsageDashboardRoutes({
+    now: () => NOW,
+    cacheTtlMs: 30_000,
+    getTimeZone: async () => "UTC",
+    readUsageRows: async () => ({
+      since: "2026-11-12",
+      until: "2026-12-11",
+      timeZone: "UTC",
+      ledgerSince: "2026-11-12T00:00:00Z",
+      days: ["2026-12-10"],
+      rows: [row({ day: "2026-12-10", bot: "scout", source: "you", model: "claude-opus-5-5", input: 100_000, output: 25_000 })],
+    }),
+    readProviderUsageLimits: async () => {
+      limitsCalls++;
+      return [
+        { instanceId: "claude-work", label: "Claude", window: "weekly", used: Math.round(usedFrac * 100), limit: 100, fraction: usedFrac, resetsAt: "2026-12-15T00:00:00Z", resetCredits: credits },
+        { instanceId: "disabled-codex", label: "Codex", window: "weekly", fraction: 0.99, resetsAt: "2026-12-16T00:00:00Z", resetCredits: 0 },
+      ];
+    },
+    readProviderConfig: async () => {
+      configCalls++;
+      return {
+        providers: [
+          {
+            instanceId: "claude-work",
+            driver: "claudeAgent",
+            displayName: "Claude (work)",
+            enabled: true,
+            usageLimits: {
+              checkedAt: "2026-12-11T11:55:00Z",
+              windows: [
+                { id: "5h", label: "Session", usedPercent: 18, resetsAt: "2026-12-11T16:00:00Z" },
+                { id: "weekly", label: "Weekly", usedPercent: 50, resetsAt: "2026-12-15T00:00:00Z" },
+              ],
+              externalUsage: { url: "https://claude.ai/settings/usage" },
+            },
+          },
+          {
+            instanceId: "disabled-codex",
+            driver: "codex",
+            displayName: "Codex",
+            enabled: false,
+          },
+          {
+            instanceId: "local-ollama",
+            driver: "opencode",
+            displayName: "Local Ollama",
+            enabled: true,
+            usageLimits: { unavailable: { reason: "unsupported" }, windows: [] },
+          },
+        ],
+      };
+    },
+    readUsageSummary: async () => {
+      summaryCalls++;
+      return { buckets: [{ provider: "claudeAgent", totals: { uncachedInputTokens: 100_000, outputTokens: 25_000 }, costUsd: 1.25 }] };
+    },
+    send: (res, status, body, headers = {}) => {
+      Object.assign(res, { status, body, headers });
+    },
+  });
+
+  const r1 = makeReq("GET", "/api/usage/dashboard?lab=all&days=7");
+  assert.equal(await routes.handle(r1.req, r1.res, r1.url), true);
+  assert.equal(r1.res.status, 200);
+  const p1 = r1.res.body as UsageDashboardResponse;
+  assert.deepEqual(p1.providers.map((p) => p.id), ["claude-work", "local-ollama"]);
+  const claude = p1.providers[0]!;
+  assert.equal(claude.name, "Claude (work)");
+  assert.equal(claude.driver, "claudeAgent");
+  assert.equal(claude.externalUrl, "https://claude.ai/settings/usage");
+  assert.equal(claude.checkedAt, "2026-12-11T11:55:00Z");
+  assert.equal(claude.resetCredits, 2);
+  // Fresh weekly percent (82%) wins over stale config weekly (50%), while Session (18%) from config is retained.
+  assert.equal(claude.windows.find((w) => w.kind === "weekly")?.usedPercent, 82);
+  assert.equal(claude.windows.find((w) => w.kind === "session")?.usedPercent, 18);
+  assert.equal(p1.providers[1]!.unavailable, true);
+  assert.equal(p1.providers[1]!.unavailableReason, "unsupported");
+  assert.equal(p1.accounts.available, true);
+
+  // Subsequent normal read hits cache (no extra RPC calls).
+  const r2 = makeReq("GET", "/api/usage/dashboard?lab=all&days=7");
+  await routes.handle(r2.req, r2.res, r2.url);
+  assert.deepEqual([limitsCalls, configCalls, summaryCalls], [1, 1, 1]);
+
+  // After a reset credit, `?refresh=1` bypasses and clears caches immediately.
+  usedFrac = 0;
+  credits = 1;
+  const r3 = makeReq("GET", "/api/usage/dashboard?lab=all&days=7&refresh=1");
+  await routes.handle(r3.req, r3.res, r3.url);
+  assert.deepEqual([limitsCalls, configCalls, summaryCalls], [2, 2, 2]);
+  const p3 = r3.res.body as UsageDashboardResponse;
+  assert.equal(p3.providers[0]!.windows.find((w) => w.kind === "weekly")?.usedPercent, 0);
+  assert.equal(p3.providers[0]!.resetCredits, 1);
 });

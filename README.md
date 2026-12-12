@@ -82,7 +82,7 @@ If T3 Code isn't on port 3773, set `T3_URL` in `.env`. A checkout updates with `
 
 ## Threebot vs Grok Bot & OpenClaw
 
-| | Threebot (`v0.1.43`) | Grok Bot | OpenClaw |
+| | Threebot | Grok Bot | OpenClaw |
 |---|---|---|---|
 | **Hosting & privacy** | Self-hosted on Mac, Linux, or Windows; plain Bot folders, Markdown memory, AES-256-GCM Vault & SQLite in `~/.threebot` | Cloud-hosted by xAI | Self-hosted on your machine or server |
 | **Install** | One command or a Windows `.exe`; Node & T3 Code set up for you, then a 1–3 step first run | Sign up for xAI's hosted service | Its own installer & onboarding |
@@ -96,7 +96,13 @@ If T3 Code isn't on port 3773, set `T3_URL` in `.env`. A checkout updates with `
 
 Full side-by-sides: [vs Grok Bot](https://threebot.dev/vs/grok-bot/) · [vs OpenClaw](https://threebot.dev/vs/openclaw/) · Running Hermes Agent? [threebot.dev/hermes](https://threebot.dev/hermes/) (standalone GUI) · [migration guide](https://threebot.dev/docs/migrate-from-hermes/).
 
-## What's in it (`v0.1.43`)
+## What's in it
+
+**Sending a message**
+
+- Chat and Rooms show progress for each file. You can remove a file to cancel its upload or retry a failed upload. After a reload, Threebot restores completed uploads and tells you if any files need attaching again.
+- When offline, choose **Send when online** in Chat. Queued messages stay on this device. Open Threebot with a connection to deliver them. You can discard a waiting message or retry one whose delivery wasn't confirmed. A stalled chat won't hold up other conversations.
+- For linked machines, the conversation determines where files are uploaded, previewed, and downloaded. See the [conversation delivery audit](ARCHITECTURE-AUDIT.md) for the design and remaining work.
 
 **On top of T3 Code**
 
@@ -139,12 +145,13 @@ Everything stays a normal T3 thread, so you can open any of it in T3 Code at any
 The browser PWA talks only to a small modular Node gateway (`server/gateway.mts` + `server/routes/*`), and the gateway talks to T3 Code. Each Bot is a plain folder with its config, Markdown memory, standing instructions, skills, and library, paired with a T3 project and thread. Projects, Rooms, Routine History, and the Audit Log use Node's built-in SQLite (`node:sqlite`, WAL mode, zero native dependencies), streaming state updates over Server-Sent Events and proxying T3 Code threads over WebSockets. See [docs/architecture.md](docs/architecture.md) and [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ```sh
-npm run check   # web tests, build, server tests, fixture, telemetry, docs sync & asset checks
+npm run check   # web tests, build, server tests, fixture, telemetry, release and asset checks
+npm run check:t3  # from a source checkout, exercise the installed T3 CLI in a temporary profile
 ```
 
 ## Status
 
-Active MIT open-source project (`v0.1.43`, works standalone via auto-installed T3 Code or with any existing T3 Code 0.1.6+). T3's API evolves fast, and Threebot feature-detects newer RPCs gracefully so older T3 versions keep working cleanly. See [ROADMAP.md](ROADMAP.md) for what's next and [CONTRIBUTING.md](CONTRIBUTING.md) to get involved — issues and pull requests are welcome.
+Active MIT open-source project. Threebot can install T3 Code automatically or use an existing T3 Code 0.1.6+ installation. Threebot checks which newer RPCs your runtime supports. See [ROADMAP.md](ROADMAP.md) for what's next and [CONTRIBUTING.md](CONTRIBUTING.md) to get involved — issues and pull requests are welcome.
 
 ## Credits
 

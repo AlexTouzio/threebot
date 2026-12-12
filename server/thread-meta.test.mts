@@ -49,6 +49,16 @@ test("only the newest run's scheduledTaskId is routine evidence; an older routin
   assert.equal(latestPreview({ turnItems: projection.turnItems })!.routine, undefined);
 });
 
+test("any conversation's preview says whether it holds work delegated to another machine", () => {
+  const manual = { turnItems: [message(1, "assistant_message", { text: "Sent it over" })], runs: [{ id: "run", requestedAt: "2026-10-30T10:00:00.000Z" }] };
+  assert.equal(latestPreview(manual)!.routineOrigin, undefined);
+  assert.equal(latestPreview(manual)!.remoteWork, undefined, "no delegation, nothing to watch");
+  assert.deepEqual(latestPreview({ ...manual, subagents: [{ status: "running", remoteChild: {} }] })!.remoteWork, { kind: "active" });
+  assert.equal(latestPreview({ ...manual, subagents: [{ status: "running" }] })!.remoteWork, undefined, "a native subagent is not a delegation");
+  const at = "2026-10-30T11:00:00.000Z";
+  assert.deepEqual(latestPreview({ ...manual, subagents: [{ status: "failed", completedAt: at, remoteChild: {} }] })!.remoteWork, { kind: "done", at });
+});
+
 test("previews reload only moved threads and never pass an older stamp off as a fresh notification body", async () => {
   const calls: string[] = [];
   let failing = false;

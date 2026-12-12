@@ -181,3 +181,10 @@ test('replacing a kept picture whose owner has expired drops the old copy too', 
     assert.equal(await readAsset(key, storedBytes), null, 'neither the new nor the old copy outlives its owner');
   } finally { Date.now = real; }
 });
+
+test("the same attachment id on two machines keeps separate offline pictures", () => {
+  const attachment = { _tag: "attachment", attachmentId: "duplicate" };
+  assert.equal(assetKey(attachment, "main"), "attachment:duplicate");
+  assert.notEqual(assetKey(attachment, "environment:a:main"), assetKey(attachment, "main"));
+  assert.notEqual(assetKey(attachment, "environment:a:main"), assetKey(attachment, "environment:b:main"));
+});

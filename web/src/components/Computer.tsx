@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { Monitor } from "lucide-react";
 import { Spinner } from "./ui";
-import { openDialog, useApp } from "../store";
+import { botMainThreadKey, openDialog, useApp } from "../store";
 import { browserStreamUrl, watchBrowser, type BrowserState } from "../lib/previewApi";
 import type { Bot } from "../lib/types";
 
@@ -317,9 +317,10 @@ export function ComputerThumbnail({ bot }: { bot: Bot }) {
 }
 
 function BrowserThumbnail({ bot }: { bot: Bot }) {
-  const { state } = useBrowser(bot.mainThreadId);
+  const threadId = botMainThreadKey(bot);
+  const { state } = useBrowser(threadId);
   const tab = state.kind === "loading" ? null : state.index?.tabs.findLast(tab => tab.runtime === "server");
   return <button type="button" onClick={() => openDialog({ kind: "computer", slug: bot.slug })} className="block w-full overflow-hidden rounded-2xl border border-line bg-card text-left" aria-label={`Open ${bot.name}’s browser`}>
-    {tab && bot.mainThreadId ? <ComputerScreen threadId={bot.mainThreadId} tabId={tab.tabId} interactive={false} className="pointer-events-none aspect-[16/10] w-full" /> : <div className="grid aspect-[16/10] place-items-center p-4 text-center text-[13px] text-muted"><div><Monitor size={22} className="mx-auto mb-2 opacity-60" />{state.kind === "loading" ? "Checking browser…" : state.kind === "error" ? "Browser unavailable" : "No browser tabs open"}</div></div>}
+    {tab && threadId ? <ComputerScreen threadId={threadId} tabId={tab.tabId} interactive={false} className="pointer-events-none aspect-[16/10] w-full" /> : <div className="grid aspect-[16/10] place-items-center p-4 text-center text-[13px] text-muted"><div><Monitor size={22} className="mx-auto mb-2 opacity-60" />{state.kind === "loading" ? "Checking browser…" : state.kind === "error" ? "Browser unavailable" : "No browser tabs open"}</div></div>}
   </button>;
 }

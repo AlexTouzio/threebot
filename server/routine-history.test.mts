@@ -10,7 +10,12 @@ import { consecutiveObservedFailures, createRoutineHistory, createRoutineHistory
 import { createDatabase } from './db.mts';
 const task = { id: 'task-1', projectId: 'project', threadId: 'thread', lastRunAt: '2026-10-31T12:00:00Z', lastRunStatus: 'succeeded', runCount: 12 };
 const projection = (status = 'completed') => ({ messages: [{ id: 'scheduled-task-message:task-1:123:manual', scheduledTaskId: 'task-1', text: 'PRIVATE PROMPT AND TOKEN' }], runs: [{ id: 'run-1', threadId: 'thread', userMessageId: 'scheduled-task-message:task-1:123:manual', requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }] });
-async function fixture(t: TestContext, options: { now?: () => string; limit?: number } = {}) { const root = await mkdtemp(join(tmpdir(), 'routine-history-test-')); t.after(() => rm(root, { recursive: true, force: true })); const file = join(root, 'history.json'); return { file, history: createRoutineHistory({ file, ...options }) }; }
+async function fixture(t: TestContext, options: { now?: () => string; limit?: number } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'routine-history-test-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const file = join(root, 'history.json');
+  return { file, history: createRoutineHistory({ file, ...options }) };
+}
 test('initial summary is not fabricated history; subsequent dispatch differs from execution', async (t) => {
   const { history, file } = await fixture(t);
   await history.consumeTasks([task]); assert.deepEqual((await history.get(task.id)).rows, []);
@@ -90,7 +95,7 @@ test('a T3 disconnect with projection reads still queued does not throw from the
   const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => { server.closeAllConnections(); server.close(); });
   assert.equal((await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/routine-history?task=task-1`)).status, 200);
-  while (reads.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+  await t.waitFor(() => assert.equal(reads.length, 2));
   dropShell(); await new Promise((resolve) => setTimeout(resolve, 10)); // T3 goes away
   reads.shift()!(); await new Promise((resolve) => setTimeout(resolve, 50)); // a read finishes after that
   assert.deepEqual(unhandled, []);
@@ -224,9 +229,12 @@ test('removed threads and authoritative snapshots evict stale thread caches, que
 
   // Adding a task for project-b enqueues every retained thread in project-b.
   emitTasks({ tasks: [task, { ...task, id: 'task-b', projectId: 'project-b' }] });
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  await t.waitFor(() => assert.ok(reads.includes('surviving'), 'enrichment snapshot must preserve surviving thread'));
+  // Yield to the mock projection, then wait behind its serialized file write
+  // before the fixture attempts to remove the directory.
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await routes.history.get(task.id);
 
-  assert.ok(reads.includes('surviving'), 'enrichment snapshot must preserve surviving thread');
   assert.ok(!reads.includes('removed-event'), 'thread.removed must evict thread from cache');
   assert.ok(!reads.includes('removed-snapshot'), 'authoritative snapshot must evict absent threads');
 });

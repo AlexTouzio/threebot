@@ -10,7 +10,7 @@ const bundle = await buildOnce({
     name: 'main-bot-test-entry',
     resolveId: (id) => id.endsWith('virtual:main-bot-test') ? '\0main-bot-test' : undefined,
     load: (id) => id === '\0main-bot-test'
-      ? `export { setMainBot, updateBot, deleteBot, refreshBots, saveSettings, useApp } from ${JSON.stringify(source('store.ts'))}; export { api } from ${JSON.stringify(source('lib/api.ts'))}; export { t3 } from ${JSON.stringify(source('lib/t3.ts'))};`
+      ? `export { setMainBot, updateBot, deleteBot, refreshBots, saveSettings, useApp, unarchiveBotProject, botProject, mainThread, setBotModel, archivedInT3 } from ${JSON.stringify(source('store.ts'))}; export { api } from ${JSON.stringify(source('lib/api.ts'))}; export { t3, environmentT3, T3Client } from ${JSON.stringify(source('lib/t3.ts'))};`
       : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: 'virtual:main-bot-test', write: false },
@@ -18,7 +18,7 @@ const bundle = await buildOnce({
 const entry = entryChunk(bundle);
 assert.ok(entry);
 globalThis.localStorage = { getItem: () => null } as unknown as Storage;
-const { setMainBot, updateBot, deleteBot, refreshBots, saveSettings, useApp, api, t3 } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
+const { setMainBot, updateBot, deleteBot, refreshBots, saveSettings, useApp, unarchiveBotProject, botProject, mainThread, setBotModel, archivedInT3, api, t3, environmentT3, T3Client } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
 
 function bots(main = 'alpha') {
   return ['alpha', 'beta', 'gamma'].map((slug) => ({ slug, name: slug, primary: slug === main, hidden: false, pinned: false, mainThreadId: `thread-${slug}`, projectId: `project-${slug}` }));
@@ -149,4 +149,50 @@ test('failed PUT plus failed refetch retains last confirmed settings and still r
   mock.method(api, 'settings', async () => { throw new Error('offline'); });
   await assert.rejects(saveSettings({ userName: 'Unconfirmed' }), /offline/);
   assert.deepEqual(useApp.getState().settings, settings);
+});
+
+test("project mutations and device cleanup follow the active machine even when local IDs match", async () => {
+  mock.method(T3Client.prototype, "connect", () => {});
+  const peer = environmentT3("peer");
+  const calls = mock.method(peer, "call", async () => ({}));
+  const commands = mock.method(peer, "dispatch", async () => ({}));
+  const localCall = mock.method(t3, "call", async () => ({}));
+  const localDispatch = mock.method(t3, "dispatch", async () => ({}));
+  const bot = { ...bots()[1], environmentId: "local", activeEnvironmentId: "peer" };
+  const id = bot.mainThreadId, project = bot.projectId;
+  const remote = "environment:peer:" + id, remoteProject = "environment:peer:" + project;
+  const local = { id, projectId: project };
+  const stale = { stale: true, items: {} };
+  const localProject = { id: project, archivedAt: "yesterday" };
+  const remoteBots = [bots()[0], bot];
+  mock.method(api, "bots", async () => remoteBots);
+  mock.method(api, "saveBot", async () => bot);
+  mock.method(api, "deleteBot", async () => ({ bots: [bots()[0]] }));
+  useApp.setState({ bots: { alpha: remoteBots[0], beta: bot }, threads: { [id]: local }, projects: { [project]: localProject } });
+  assert.equal(mainThread(bot), undefined);
+  assert.equal(botProject(bot), undefined);
+  assert.equal(archivedInT3(bot, useApp.getState().projects), false);
+  useApp.setState({
+    threads: { [id]: local, [remote]: { ...local, environmentId: "peer" } },
+    threadData: { [id]: stale, [remote]: stale },
+    projects: { [project]: localProject, [remoteProject]: { id: project, archivedAt: "today" } },
+  });
+  assert.equal(archivedInT3(bot, useApp.getState().projects), true);
+  await unarchiveBotProject(bot);
+  assert.equal(botProject(bot).archivedAt, null);
+  assert.equal(useApp.getState().projects[project].archivedAt, "yesterday");
+  await updateBot(bot.slug, { name: "Beta" });
+  await setBotModel(bot.slug, { instanceId: "demo", model: "test" });
+  await deleteBot(bot.slug);
+  assert.deepEqual(calls.mock.calls.map(({ arguments: [tag, input] }) => [tag, input.type, input.projectId]), [
+    ["projects.mutate", "project.update", project], ["projects.mutate", "project.update", project],
+    ["projects.mutate", "project.update", project], ["projects.mutate", "project.delete", project],
+  ]);
+  assert.deepEqual(commands.mock.calls.map(({ arguments: [cmd] }) => [cmd.type, cmd.threadId]), [
+    ["thread.model-selection.set", id], ["thread.stop", id],
+  ]);
+  assert.equal(localCall.mock.callCount(), 0);
+  assert.equal(localDispatch.mock.callCount(), 0);
+  assert.equal(useApp.getState().threadData[remote], undefined);
+  assert.equal(useApp.getState().threadData[id], stale);
 });

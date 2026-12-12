@@ -8,7 +8,7 @@ Open **Settings → Appearance** on desktop or mobile to configure all visual op
 
 - **Theme:** One **System / Light / Dark** control. System follows your OS appearance automatically.
 - **Color theme:** One picker lists the built-in palettes (including **Grok Bot**, with adaptive Light and Dark modes) and every theme you've installed from Open VSX, imported from VS Code, or imported as a Threebot theme package.
-- **Interface style:** Choose **Match theme**, **Threebot**, or **Grok Bot** to switch between Threebot's default layout and Grok Bot's full structural UI — flat 3-column split, pinned 3-column sidebar, floating frosted header with **Share**, `Message <Bot>` capsule composer, **Activity / Library** right panel with **Manage** gear, frameless 6-tab Settings with expandable **More**, inline 13-shape / 12-color New Bot modal, and mobile Grok Bot layouts.
+- **Interface style** changes window borders, chat bubbles and spacing. Choose **Match theme**, **Threebot**, or **Grok Bot**. All three keep the same sidebar, Share menu, Settings, and five Details tabs. Find **Teach a task** in the composer menu and search from **Details → Library**.
 - **Match T3 Code theme:** Turn on **Match T3 Code theme** to mirror the theme, appearance, and fonts you already use in T3 Code, keeping side-by-side Bot chats and T3 threads visually seamless.
 
 ## Open VSX Theme Browser

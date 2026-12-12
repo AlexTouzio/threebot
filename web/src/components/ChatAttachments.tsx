@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { CloudDownload, Download, FileText, LoaderCircle, Pencil, X } from "lucide-react";
-import { assetUrl, type Attachment } from "../store";
+import { assetUrl, threadTarget, toast } from "../store";
 import { assetKey, assetSource, isAssetSource } from "../lib/assetCopies";
 import { fileGlyphKind, fileTypeLabel, formatSize } from "../lib/fileCards";
 import { FileCard } from "./FileCard";
 import { workspaceFileKind } from "../lib/workspaceLinks";
 import { WorkspaceResourceViewer } from "./WorkspaceResource";
 import { useOpenImage } from "./ImageViewer";
-import { FannedThumbnails } from "./FannedThumbnails";
-import { ImageAnnotatorModal } from "./ImageAnnotatorModal";
-import { Spinner } from "./ui";
+import type { PendingAttachment as PendingFile } from "../lib/pendingAttachments";
+import { optionalView } from "./optionalView";
+import { useT } from "../i18n";
+
+const ImageAnnotatorModal = optionalView(() => import("./ImageAnnotatorModal").then(module => module.ImageAnnotatorModal));
 
 type FileKind = ReturnType<typeof workspaceFileKind>;
 type ChatAttachment = { id: string; name: string; type: "image" | "file"; fileKind: FileKind; mimeType: string | null; sizeBytes: number | null; previewUrl?: string };
@@ -53,7 +55,7 @@ function attachmentsFrom(values: unknown[]): ChatAttachment[] {
 }
 
 /** `owner`: the conversation (`view:<thread>`) or room (`room:<id>`) showing these, so its deletion takes the kept pictures. */
-export function ChatAttachmentList({ attachments, align = "end", onAsk, owner }: { attachments: unknown[]; align?: "start" | "end"; onAsk?: (fileName: string, text: string) => Promise<void>; owner?: string }) {
+export function ChatAttachmentList({ attachments, align = "end", onAsk, owner, threadId }: { threadId?: string; attachments: unknown[]; align?: "start" | "end"; onAsk?: (fileName: string, text: string) => Promise<void>; owner?: string }) {
   const items = useMemo(() => attachmentsFrom(attachments), [attachments]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = items.find((item) => item.id === selectedId);
@@ -63,14 +65,15 @@ export function ChatAttachmentList({ attachments, align = "end", onAsk, owner }:
     : null;
   return <>
     <div className={clsx("chat-attachments mb-1 flex min-w-0 flex-wrap gap-1.5", align === "start" ? "justify-start" : "justify-end")}>
-      {items.map((attachment) => <Attachment key={attachment.id} attachment={attachment} owner={owner} onOpen={() => setSelectedId(attachment.id)} />)}
+      {items.map((attachment) => <Attachment threadId={threadId} key={JSON.stringify([threadId, attachment.id])} attachment={attachment} owner={owner} onOpen={() => setSelectedId(attachment.id)} />)}
     </div>
-    {selected && <WorkspaceResourceViewer key={selected.id} resource={resource} title={selected.name} fileKind={selected.fileKind} onClose={() => setSelectedId(null)}
+    {selected && <WorkspaceResourceViewer scopeThreadId={threadId} key={selected.id} resource={resource} title={selected.name} fileKind={selected.fileKind} onClose={() => setSelectedId(null)}
       onAsk={onAsk ? (text) => onAsk(selected.name, text) : undefined} />}
   </>;
 }
 
-function Attachment({ attachment, onOpen, owner }: { attachment: ChatAttachment; onOpen: () => void; owner?: string }) {
+function Attachment({ attachment, onOpen, owner, threadId }: { threadId?: string; attachment: ChatAttachment; onOpen: () => void; owner?: string }) {
+  const environmentId = threadId ? threadTarget(threadId).environmentId : undefined;
   const [thumbnail, setThumbnail] = useState<string | null>(attachment.previewUrl ?? null);
   const [downloadState, setDownloadState] = useState<"idle" | "preparing" | "started" | "error">("idle");
   const operation = useRef<symbol | null>(null);
@@ -79,8 +82,8 @@ function Attachment({ attachment, onOpen, owner }: { attachment: ChatAttachment;
     setThumbnail(attachment.previewUrl ?? null); setDownloadState("idle");
     if (attachment.type === "image" && !attachment.previewUrl) {
       assetSource(
-        () => assetUrl({ _tag: "attachment", attachmentId: attachment.id, disposition: "inline" }),
-        assetKey({ _tag: "attachment", attachmentId: attachment.id }),
+        () => assetUrl({ _tag: "attachment", attachmentId: attachment.id, disposition: "inline" }, environmentId),
+        assetKey({ _tag: "attachment", attachmentId: attachment.id }, threadId),
         { knownBytes: attachment.sizeBytes ?? undefined, owner },
       ).then((url) => {
         if (!isAssetSource(url)) throw new Error("Invalid asset response");
@@ -88,13 +91,13 @@ function Attachment({ attachment, onOpen, owner }: { attachment: ChatAttachment;
       }).catch(() => { if (live) setThumbnail(null); });
     }
     return () => { live = false; operation.current = null; };
-  }, [attachment.id, attachment.name, attachment.previewUrl, attachment.type]);
+  }, [attachment.id, attachment.name, attachment.previewUrl, attachment.type, environmentId, threadId, owner]);
   const download = async () => {
     if (operation.current) return;
     const token = Symbol(); operation.current = token; setDownloadState("preparing");
     try {
       // A download is the original, signed now: a kept copy is only ever drawn, never handed out.
-      const url = await assetUrl({ _tag: "attachment", attachmentId: attachment.id, disposition: "attachment" });
+      const url = await assetUrl({ _tag: "attachment", attachmentId: attachment.id, disposition: "attachment" }, environmentId);
       if (operation.current !== token) return;
       if (!url.startsWith("/t3/")) throw new Error("Invalid asset response");
       const link = document.createElement("a");
@@ -108,7 +111,7 @@ function Attachment({ attachment, onOpen, owner }: { attachment: ChatAttachment;
   };
   const image = attachment.type === "image" && thumbnail;
   // Image attachments join their message's gallery; other files open in the resource sheet.
-  const { ref, open, viewer } = useOpenImage(attachment.fileKind === "image" ? { key: `attachment:${attachment.id}`, alt: attachment.name, name: attachment.name,
+  const { ref, open, viewer } = useOpenImage(attachment.fileKind === "image" ? { scopeThreadId: threadId, key: `attachment:${attachment.id}`, alt: attachment.name, name: attachment.name,
     resource: { _tag: "attachment", attachmentId: attachment.id, disposition: "inline" }, download: { _tag: "attachment", attachmentId: attachment.id, disposition: "attachment" } } : null);
   const { name, detail } = presentation(attachment);
   return <div className="min-w-0 max-w-full">
@@ -133,50 +136,23 @@ function Attachment({ attachment, onOpen, owner }: { attachment: ChatAttachment;
   </div>;
 }
 
-/**
- * The files chosen in a composer, before the message is sent. One place for the chip, the spinner
- * and the remove button, shared by a Bot's composer and a room's.
- */
-export function PendingAttachments({ items, onRemove, onAnnotate }: {
-  items: { attachment: Attachment; state: "uploading" | "ready" }[];
+type AttachmentActions = {
   onRemove: (id: string) => void;
+  onRetry: (id: string) => void;
   onAnnotate?: (id: string, file: File) => void | Promise<void>;
-}) {
-  // The strip is part of the composer only while it has something to show. An empty wrapper
-  // still carried its top padding and left a blank band over the text field.
+};
+
+export function PendingAttachments({ items, ...actions }: { items: PendingFile[] } & AttachmentActions) {
   if (items.length === 0) return null;
   return (
-    <div className="composer-pending flex flex-wrap items-center gap-2 px-3 pt-3">
-      {items.length > 1 && (
-        <FannedThumbnails
-          size="sm"
-          items={items.map(({ attachment: a, state }) => ({
-            id: a.id,
-            name: a.name,
-            mimeType: a.mimeType,
-            previewUrl: a.previewUrl ?? null,
-            status: state === "uploading" ? "uploading" : "completed",
-          }))}
-        />
-      )}
-      {items.map(({ attachment: a, state }) => (
-        <PendingAttachment key={a.id} attachment={a} state={state} onRemove={onRemove} onAnnotate={onAnnotate} />
-      ))}
+    <div className="composer-pending scroll-thin flex max-h-40 flex-wrap items-center gap-3 overflow-y-auto px-3 pt-3 pb-2">
+      {items.map(item => <PendingAttachment key={item.attachment.id} {...item} {...actions} />)}
     </div>
   );
 }
 
-function PendingAttachment({
-  attachment: a,
-  state,
-  onRemove,
-  onAnnotate,
-}: {
-  attachment: Attachment;
-  state: "uploading" | "ready";
-  onRemove: (id: string) => void;
-  onAnnotate?: (id: string, file: File) => void | Promise<void>;
-}) {
+function PendingAttachment({ attachment: a, state, progress = 0, onRemove, onRetry, onAnnotate }: PendingFile & AttachmentActions) {
+  const t = useT();
   // A draft restored after a reload or a room switch keeps only metadata: sign the uploaded picture again.
   const restored = a.type === "image" && !a.previewUrl && state === "ready";
   const [signed, setSigned] = useState<string | null>(null);
@@ -191,20 +167,32 @@ function PendingAttachment({
   const preview = a.previewUrl ?? signed ?? undefined;
   const canAnnotate = a.type === "image" && state === "ready" && Boolean(preview) && Boolean(onAnnotate);
   return (
-    <div className="chat-pending-attachment group relative">
-      {preview ? (
-        <img src={preview} alt={a.name} onError={() => setSigned(null)} className={clsx("size-14 rounded-xl object-cover", state === "uploading" && "opacity-50")} />
-      ) : (
-        <div className="flex h-14 items-center gap-2 rounded-xl bg-card px-3 text-[12.5px]">
-          <FileText size={14} /> <span className="max-w-[140px] truncate">{a.name}</span>
+    <div className="chat-pending-attachment group relative flex max-w-full items-center gap-2 rounded-xl bg-card">
+      {preview && <img src={preview} alt={a.name} onError={() => setSigned(null)} className="size-14 shrink-0 rounded-xl object-cover" />}
+      {(!preview || state !== "ready") && (
+        <div className="flex h-14 min-w-0 flex-col justify-center gap-1 pr-6 pl-2 text-[12px]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {!preview && <FileText size={14} className="shrink-0" />}
+            <span className="max-w-[140px] truncate" title={a.name}>{a.name}</span>
+          </div>
+          {state === "uploading" && (
+            <div className="flex items-center gap-2 text-[11px] text-muted tabular-nums">
+              <progress max={100} value={progress} aria-label={t("chat.attachments.uploading") + " " + a.name} className="h-1 w-20 max-w-full accent-current" />
+              {progress}%
+            </div>
+          )}
+          {state === "failed" && (
+            <div role="alert" className="flex items-center gap-2 text-danger">
+              <span>{t("chat.attachments.failed")}</span>
+              <button type="button" className="font-medium underline" aria-label={t("common.retry") + " " + a.name} onClick={() => onRetry(a.id)}>{t("common.retry")}</button>
+            </div>
+          )}
+          {(state === "queued" || state === "offline" || state === "waiting-retry") && (
+            <span role="status" className="text-muted">{state === "queued" ? t("common.waiting") : state === "offline" ? t("common.offline") : t("chat.emptyTurn.retrying")}</span>
+          )}
         </div>
       )}
-      {state === "uploading" && (
-        <span className="absolute inset-0 grid place-items-center">
-          <Spinner />
-        </span>
-      )}
-      <button type="button" onClick={() => onRemove(a.id)} className="composer-remove-attachment absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-pill text-pill-fg" aria-label={`Remove ${a.name}`} title={`Remove ${a.name}`}>
+      <button type="button" onClick={() => onRemove(a.id)} className="composer-remove-attachment absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-pill text-pill-fg" aria-label={t("chat.attachments.remove", { name: a.name })} title={t("chat.attachments.remove", { name: a.name })}>
         <X size={11} />
       </button>
       {canAnnotate && (
@@ -220,6 +208,7 @@ function PendingAttachment({
       )}
       {annotating && preview && onAnnotate && (
         <ImageAnnotatorModal
+          onFail={() => { setAnnotating(false); toast(t("chat.needsConnection")); }}
           open
           image={preview}
           fileName={a.name}

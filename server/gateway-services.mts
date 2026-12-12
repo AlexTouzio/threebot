@@ -197,7 +197,7 @@ export function createGatewayMonitors({
     usageRoutines,
     rooms,
     timeZone: async () => (await settingsStore.settingsOrDefaults()).timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone,
-    projection: (env, threadId) => environmentPool.call(env, "orchestration.getThreadProjection", { threadId }),
+    projection: (env, threadId) => environmentPool.observeThreadProjection(env, threadId),
   });
 
   const watchdogNotices = new Map<string, WatchdogSignal>();
@@ -214,8 +214,7 @@ export function createGatewayMonitors({
       for (const id of watchdogNotices.keys()) if (!ids.has(id)) watchdogNotices.delete(id);
       for (const thread of active) {
         try {
-          const client = await withTimeout(t3rpc(), 10_000, "T3 timed out");
-          const projection = await withTimeout(client.call("orchestration.getThreadProjection", { threadId: thread.id }), 15_000, "T3 timed out");
+          const projection = await environmentPool.observeThreadProjection("local", thread.id);
           const notice = detectStuckThread(projection as Parameters<typeof detectStuckThread>[0]);
           if (notice) watchdogNotices.set(thread.id, notice); else watchdogNotices.delete(thread.id);
         } catch { watchdogNotices.delete(thread.id); }
@@ -245,7 +244,7 @@ export function createGatewayMonitors({
         const deadline = Date.now() + 60_000;
         for (const thread of botThreads(recent, await usageBotRoster(bots, tasks, rooms)).slice(0, 200)) {
           if (Date.now() > deadline) break;
-          const projection = await quietly(withTimeout(t3rpc(), 10000, "T3 timed out").then((client) => withTimeout(client.call("orchestration.getThreadProjection", { threadId: thread.id }), 15000, "T3 timed out")));
+          const projection = await quietly(environmentPool.observeThreadProjection("local", thread.id));
           if (projection) projections.push(projection);
         }
         const usage = aggregateTurnUsage(projections as Parameters<typeof aggregateTurnUsage>[0], { since, until });
@@ -267,12 +266,21 @@ export function createGatewayMonitors({
     },
   });
 
+  let timers: ReturnType<typeof setTimeout>[] = [];
   function startTimers() {
-    setTimeout(() => void usagePass.refresh(), 30_000).unref();
-    setInterval(() => void usagePass.refresh(), 15 * 60_000).unref();
-    setTimeout(() => void scanWatchdog(), 5_000).unref();
-    setInterval(() => void scanWatchdog(), 60_000).unref();
+    if (timers.length) return;
+    timers = [
+      setTimeout(() => void usagePass.refresh(), 30_000),
+      setInterval(() => void usagePass.refresh(), 15 * 60_000),
+      setTimeout(() => void scanWatchdog(), 5_000),
+      setInterval(() => void scanWatchdog(), 60_000),
+    ];
+    for (const timer of timers) timer.unref();
+  }
+  function stopTimers() {
+    for (const timer of timers) clearTimeout(timer);
+    timers = [];
   }
 
-  return { botMap, usagePass, watchdogNotices, scanWatchdog, telemetry, startTimers };
+  return { botMap, usagePass, watchdogNotices, scanWatchdog, telemetry, startTimers, stopTimers };
 }

@@ -191,7 +191,7 @@ test('over-limit text stays complete until edited within the server limit, inclu
   await render(); await control(); const oversized = `${'a'.repeat(9999)}👋`;
   await editText(oversized); await submitText();
   assert.equal(inputs().length, 0); assert.equal(editor().value, oversized);
-  assert.equal(editor().getAttribute('aria-invalid'), 'true'); assert.match(host.textContent, /10,001.*10,000/);
+  assert.equal(editor().getAttribute('aria-invalid'), 'true'); assert.ok(host.textContent.includes(`${(10_001).toLocaleString()} / ${(10_000).toLocaleString()}`));
   const send = [...host.querySelectorAll('button')].find(button => button.textContent === 'Send'); assert.equal(send.disabled, true);
   const valid = `${'a'.repeat(9998)}👋`; await editText(valid); await submitText();
   assert.deepEqual(inputs(), [{ type: 'text', text: valid }]); assert.equal(editor().value, '');

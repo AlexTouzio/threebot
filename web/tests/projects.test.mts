@@ -69,6 +69,8 @@ function serve(items = board(), version = 3) {
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); });
 beforeEach(() => {
   calls = []; sources.length = 0;
+  // The composer also keeps a live draft independently of localStorage.
+  b.chatDraft({ slug: 'ops', mainThreadId: 'thread-ops' }, 'thread-ops').setText('');
   useBoard.setState({ status: 'idle', error: null, version: 0, items: {}, activity: [], live: false, flashes: {} });
   useApp.setState({ bots: { ops: { slug: 'ops', name: 'Ops', shape: 'sphere', color: 'teal', primary: true, hidden: false, projectId: 'p-ops', mainThreadId: 'thread-ops', createdAt: stamp } }, threads: {}, projects: {}, page: 'projects', projectItemId: null, selected: null });
   host = document.createElement('main'); document.body.append(host); root = createRoot(host);
@@ -201,6 +203,16 @@ test('an empty board offers to have the main Bot set it up', async () => {
   await act(async () => ask.click());
   assert.equal(useApp.getState().selected, 'ops');
   assert.match(b.chatDraft({ slug: 'ops', mainThreadId: 'thread-ops' }, 'thread-ops').snapshot.text, /^Set up my Projects board/);
+});
+
+test('asking the main Bot to set up Projects preserves an unfinished message', async () => {
+  const draft = b.chatDraft({ slug: 'ops', mainThreadId: 'thread-ops' }, 'thread-ops');
+  draft.setText('Keep my notes');
+  serve([], 0);
+  await act(async () => root.render(h(b.ProjectsPage, { narrow: false })));
+  await settle();
+  await act(async () => button('Ask Ops to set it up').click());
+  assert.match(draft.getSnapshot().text, /^Keep my notes\n\nSet up my Projects board/);
 });
 
 test('a snapshot older than a change already seen is fetched again instead of erasing it', async () => {

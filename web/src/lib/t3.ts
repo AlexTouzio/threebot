@@ -1,5 +1,5 @@
 // Browser client for T3 Code's WebSocket RPC (Effect RPC, JSON, protocol 2),
-// reached through the gateway at /t3/ws. See docs/t3-api.md.
+// reached through the gateway at /t3/ws. See scripts/check-t3.mts for the live protocol check.
 
 type Pending = {
   resolve: (v: unknown) => void;
@@ -302,6 +302,11 @@ export function threadTarget(key: string): ThreadTarget {
   return environmentId === localEnvironmentId ? { threadId } : { environmentId, threadId };
 }
 export function threadClient(key: string) { return environmentT3(threadTarget(key).environmentId); }
+/** UI commands carry the scoped store key. Only the owning T3 sees the raw thread id. */
+export function dispatchThread(command: Record<string, unknown> & { threadId: string }, options?: { timeoutMs?: number }) {
+  const { threadId, environmentId } = threadTarget(command.threadId);
+  return environmentT3(environmentId).dispatch({ ...command, threadId }, options);
+}
 export async function environmentHttp<T = unknown>(environmentId: string | undefined, path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(environmentPrefix(environmentId) + path, { ...init, headers: { "x-t3-orchestration-protocol": "2", ...init.headers } });
   if (!res.ok) {

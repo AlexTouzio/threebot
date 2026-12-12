@@ -1,7 +1,8 @@
-/* Grok Bot ("Sand") 1-to-1 structural & visual UI skin for Threebot.
- * Loaded after threebot.css so it maps every desktop & mobile surface when
- * `html[data-ui-style="grokbot"]` is active (via built-in Grok Bot theme,
- * custom theme package, or explicit Interface Style selection).
+/* Grok Bot ("Sand") visual skin for Threebot.
+ * Loaded after threebot.css and active when `html[data-ui-style="grokbot"]` is set (built-in Grok Bot
+ * theme, custom theme package, or explicit Interface Style selection).
+ * Presentation only: colors, type, spacing, radii and surfaces. Every theme renders the same components,
+ * navigation and controls, so nothing here may hide, move or replace a control or a feature.
  * Never uses `!important` on border-radius so Settings → Square corners stays intact. */
 
 /* ---------- Typography, tracking, selection & focus (exact Sand metrics) ---------- */
@@ -122,6 +123,17 @@ html[data-ui-style="grokbot"] .bot-row-preview {
   color: var(--fg-muted);
 }
 
+/* Main surface sits flush against the sidebar instead of the inset rounded card. */
+html[data-ui-style="grokbot"] .app-main {
+  border: 0;
+  border-radius: 0;
+}
+
+html[data-ui-style="grokbot"] .sidebar-account-avatar {
+  background: var(--pill);
+  color: var(--pill-fg);
+}
+
 html[data-ui-style="grokbot"] .sidebar-account-footer {
   height: 52px;
   padding-inline: 10px;
@@ -173,22 +185,8 @@ html[data-ui-style="grokbot"] .chat-title-name {
   font-weight: var(--sand-font-weight-medium);
 }
 
-html[data-ui-style="grokbot"] .chat-share-pill {
-  height: 30px;
-  padding-inline: 12px;
-  border: 0.5px solid var(--sand-border-tertiary, var(--border));
-  background: color-mix(in srgb, var(--bg-elevated) 72%, transparent);
-  backdrop-filter: blur(var(--sand-blur));
-  -webkit-backdrop-filter: blur(var(--sand-blur));
-  color: var(--fg);
-}
-
-html[data-ui-style="grokbot"] .chat-share-pill:hover {
-  background: var(--bg-hover);
-  border-color: var(--sand-border-secondary, var(--border-strong));
-}
-
 html[data-ui-style="grokbot"] .chat-header .chat-back,
+html[data-ui-style="grokbot"] .chat-header .chat-share,
 html[data-ui-style="grokbot"] .chat-header .chat-computer,
 html[data-ui-style="grokbot"] .chat-header [data-details-toggle] {
   border: 0.5px solid var(--sand-border-tertiary, var(--border));
@@ -430,38 +428,12 @@ html[data-ui-style="grokbot"] .bot-details {
   border-left: 0.5px solid var(--sand-border-tertiary, var(--border));
 }
 
-html[data-ui-style="grokbot"] .grok-panel-card {
-  background: var(--sand-bg-elevated, #ffffff);
-  border: 0.5px solid var(--sand-border-tertiary, var(--border));
-  box-shadow: 0 1px 2px var(--sand-shadow-card, rgba(0, 0, 0, 0.04));
-}
-
-html[data-ui-style="grokbot"].dark .grok-panel-card {
-  background: var(--sand-bg-secondary, #f5f5f50a);
-  border-color: var(--sand-border-tertiary, #f5f5f50f);
-  box-shadow: none;
-}
-
-html[data-ui-style="grokbot"] .grok-routine-row + .grok-routine-row {
-  border-top: 0.5px solid var(--sand-border-tertiary, var(--border));
-}
-
-html[data-ui-style="grokbot"] .grok-computer-thumb {
-  background: linear-gradient(135deg, #e7e7e7, #d7d7d7);
-  border: 0.5px solid var(--sand-border-secondary, var(--border-strong));
-}
-
-html[data-ui-style="grokbot"].dark .grok-computer-thumb {
-  background: linear-gradient(135deg, #2d2d2d, #1e1e1e);
-  border-color: var(--sand-border-secondary, #f5f5f51a);
-}
-
-html[data-ui-style="grokbot"] .grok-library-search {
+html[data-ui-style="grokbot"] .library-search {
   background: var(--bg-card);
   border: 0.5px solid var(--sand-border-tertiary, var(--border));
 }
 
-html[data-ui-style="grokbot"] .grok-library-search:focus-within {
+html[data-ui-style="grokbot"] .library-search:focus-within {
   border-color: var(--sand-border-secondary, var(--border-strong));
 }
 
@@ -550,26 +522,18 @@ html[data-ui-style="grokbot"].dark [data-bot-modal] {
 
 /* Frameless Grok Bot Settings split modal on desktop */
 @media (min-width: 640px) {
-  html[data-ui-style="grokbot"] .settings-modal-grokbot {
+  html[data-ui-style="grokbot"] .settings-modal {
     overflow: hidden;
   }
 
-  html[data-ui-style="grokbot"] .settings-modal-grokbot > .bot-mobile-only-header {
-    display: none;
-  }
-
-  html[data-ui-style="grokbot"] .search-dialog-grokbot > .bot-mobile-only-header {
-    display: none;
-  }
-
   /* Keep Settings rows cleanly horizontal (label left, control right) like Grok Bot. */
-  html[data-ui-style="grokbot"] .settings-modal-grokbot .settings-content .settings-row {
+  html[data-ui-style="grokbot"] .settings-modal .settings-content .settings-row {
     flex-flow: row nowrap;
     align-items: center;
     justify-content: space-between;
   }
 
-  html[data-ui-style="grokbot"] .settings-modal-grokbot .settings-content .settings-row > :first-child {
+  html[data-ui-style="grokbot"] .settings-modal .settings-content .settings-row > :first-child {
     flex: 1 1 auto;
   }
 }
@@ -606,16 +570,6 @@ html[data-ui-style="grokbot"] .settings-modal .settings-search {
 html[data-ui-style="grokbot"] .settings-modal .settings-search:focus-within {
   border-color: var(--sand-border-focus, var(--accent));
   box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--sand-border-focus, var(--accent)) 22%, transparent);
-}
-
-html[data-ui-style="grokbot"] .grok-permissions-note {
-  border-top-width: 0.5px;
-  border-top-color: var(--sand-border-tertiary, var(--border));
-}
-
-html[data-ui-style="grokbot"] .grok-rule-card > * + * {
-  border-top-width: 0.5px;
-  border-top-color: var(--sand-border-tertiary, var(--border));
 }
 
 html[data-ui-style="grokbot"] .settings-modal .settings-nav button:hover {
@@ -707,22 +661,22 @@ html[data-ui-style="grokbot"] :where(.settings-modal, .vault-sheet) [data-pill="
 }
 
 /* Create new Bot modal (title on left, × on right, frameless divider) */
-html[data-ui-style="grokbot"] .new-bot-sheet-grokbot .bot-modal-header {
+html[data-ui-style="grokbot"] .new-bot-sheet .bot-modal-header {
   border-bottom: 0;
   padding: 12px 12px 0 18px;
 }
 
-html[data-ui-style="grokbot"] .new-bot-sheet-grokbot .bot-modal-title {
+html[data-ui-style="grokbot"] .new-bot-sheet .bot-modal-title {
   order: 1;
   font-size: 15px;
   font-weight: var(--sand-font-weight-medium);
 }
 
-html[data-ui-style="grokbot"] .new-bot-sheet-grokbot .bot-modal-dismiss {
+html[data-ui-style="grokbot"] .new-bot-sheet .bot-modal-dismiss {
   order: 2;
 }
 
-html[data-ui-style="grokbot"] .new-bot-sheet-grokbot .dialog-footer {
+html[data-ui-style="grokbot"] .new-bot-sheet .dialog-footer {
   border-top: 0;
   padding: 12px 18px 16px;
 }
@@ -758,11 +712,11 @@ html[data-ui-style="grokbot"] .search-dialog {
   box-shadow: var(--sand-shadow-modal, var(--shadow-pop));
 }
 
-html[data-ui-style="grokbot"] .search-dialog-grokbot .search-field {
+html[data-ui-style="grokbot"] .search-dialog .search-field {
   border-bottom: 0.5px solid var(--sand-border-tertiary, var(--border));
 }
 
-html[data-ui-style="grokbot"] .search-dialog-grokbot .search-results > button[role="option"] {
+html[data-ui-style="grokbot"] .search-dialog .search-results > button[role="option"] {
   border-radius: 10px;
   padding: 6px 10px;
   gap: 10px;
@@ -914,14 +868,6 @@ html[data-ui-style="grokbot"] .update-button {
 
   html[data-ui-style="grokbot"] .chat-header .chat-header-actions {
     margin-left: 0;
-  }
-
-  html[data-ui-style="grokbot"] .grok-details-mobile-back {
-    display: grid;
-  }
-
-  html[data-ui-style="grokbot"] .grok-details-close {
-    display: none;
   }
 
   html[data-ui-style="grokbot"] .chat-view .bubble {

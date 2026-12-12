@@ -58,7 +58,7 @@ test("a symlinked .bot folder cannot lead the icon outside the Bot's folder", as
   await mkdir(path.join(outside, "avatar-images"), { recursive: true });
   await writeFile(path.join(outside, `avatar-images/${hash}.png`), await sharp({ create: { width: 8, height: 8, channels: 4, background: "#000" } }).png().toBuffer());
   const workspaceRoot = await mkdtemp(path.join(tmpdir(), "threebot-icons-"));
-  await symlink(outside, path.join(workspaceRoot, ".bot"));
+  await symlink(outside, path.join(workspaceRoot, ".bot"), process.platform === "win32" ? "junction" : "dir");
   const bot = { slug: "linked", workspaceRoot, shape: "sphere", color: "teal", avatarImage: `/api/bots/linked/avatar/${hash}.png` };
   const icon = await botAvatarPng(bot);
   const drawn = await botAvatarPng({ ...bot, slug: "drawn", avatarImage: null });

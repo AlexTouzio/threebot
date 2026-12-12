@@ -7,6 +7,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { after, before, test } from "node:test";
 import { build } from "vite";
+import { gzipSync } from "node:zlib";
 import { pwaPrecache } from "../plugins/pwaPrecache.ts";
 import { isShareId, readShare, shareBase, shareMessage } from "../src/lib/shareTarget.ts";
 import { fileURLToPath } from "node:url";
@@ -240,8 +241,12 @@ test("actual app build precaches core shell on install and caches optional asset
   const cssOf = (entry) => app.files.get(decodeURIComponent(entry.url.slice(1))).toString();
   assert.equal(core.filter((entry) => entry.url.endsWith(".css")).some((entry) => cssOf(entry).includes("KaTeX_Main")), false, "the core stylesheets leave KaTeX's out");
   assert.ok(optional.some((entry) => entry.url.endsWith(".css") && cssOf(entry).includes("KaTeX_Main")), "KaTeX's stylesheet is an optional asset");
+  // Count each static dependency once, compressed as its own response.
+  const js = core.filter(entry => entry.url.endsWith(".js"));
+  const bytes = js.reduce((sum, entry) => sum + gzipSync(app.files.get(decodeURIComponent(entry.url.slice(1)))).length, 0);
+  assert.ok(bytes <= 512 * 1024, `Core JavaScript is ${bytes} gzip bytes. Keep it within 512 KiB.`);
   // Views most sessions never open stay out of the core shell and load on first use.
-  for (const view of ["Details", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane"]) {
+  for (const view of ["Details", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog"]) {
     const chunks = app.manifest.entries.filter((entry) => new RegExp(`/${view}-[^/]+\\.js$`).test(entry.url));
     assert.equal(chunks.length, 1, `${view} has its own chunk`);
     assert.equal(chunks[0].optional, true, `${view} is optional`);

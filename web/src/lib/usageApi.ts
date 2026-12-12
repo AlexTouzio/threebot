@@ -1,101 +1,157 @@
-import { isRecord, providerRecords } from "./providerData";
+import {
+  parseProviderUsageLimits, totalInputTokens,
+  type ParsedProviderLimit, type UsageDashboardResponse, type UsageLabFilter, type UsageRow,
+} from "../../../shared/usage.mts";
 import { apiRequest } from "./api";
+import { providerRecords } from "./providerData";
 
-export type UsageWindow = { id: string; label: string; percent: number; resetsAt: string | null };
-export type ProviderUsage = { id: string; name: string; kind: string; windows: UsageWindow[]; checkedAt: string | null; unavailable: boolean; resetCredits: number | null; externalUrl: string | null };
-export function parseProviderUsage(value: unknown): ProviderUsage[] {
-  return providerRecords(value).flatMap((provider) => {
-    // A disabled provider can still carry a stale limits record.
-    if (provider.enabled === false || typeof provider.instanceId !== "string" || typeof provider.displayName !== "string" || !isRecord(provider.usageLimits)) return [];
-    const limits = provider.usageLimits;
-    const windows = (Array.isArray(limits.windows) ? limits.windows : []).flatMap((window): UsageWindow[] => {
-      if (!isRecord(window) || typeof window.id !== "string" || typeof window.label !== "string" || typeof window.usedPercent !== "number" || !Number.isFinite(window.usedPercent) || window.usedPercent < 0 || window.usedPercent > 100) return [];
-      return [{ id: window.id, label: window.label, percent: window.usedPercent, resetsAt: typeof window.resetsAt === "string" && Number.isFinite(Date.parse(window.resetsAt)) ? window.resetsAt : null }];
-    });
-    const external = isRecord(limits.externalUsage) && typeof limits.externalUsage.url === "string" && /^https:\/\//.test(limits.externalUsage.url) ? limits.externalUsage.url : null;
-    const kind = typeof provider.driver === "string" ? provider.driver : "";
-    return [{ id: provider.instanceId, name: provider.displayName, kind, windows, checkedAt: typeof limits.checkedAt === "string" ? limits.checkedAt : null, unavailable: !!limits.unavailable, resetCredits: isRecord(limits.resetCredits) && typeof limits.resetCredits.availableCount === "number" ? limits.resetCredits.availableCount : null, externalUrl: external }];
-  });
+export * from "../../../shared/usage.mts";
+
+// ---------- Shared provider-peak & DetailsOverviewTab helpers ----------
+
+export function parseProviderUsage(value: unknown): ParsedProviderLimit[] {
+  return parseProviderUsageLimits({ providers: providerRecords(value) });
 }
 
-/** The native reset wording: the time left, in its largest whole unit. */
-export function resetsIn(iso: string, now = Date.now()) {
-  const minutes = Math.ceil((Date.parse(iso) - now) / 60_000);
-  if (minutes <= 0) return "Resets soon";
-  const [count, unit] = minutes >= 2880 ? [Math.round(minutes / 1440), "day"] : minutes >= 90 ? [Math.round(minutes / 60), "hour"] : [minutes, "minute"];
-  return `Resets in ${count} ${unit}${count === 1 ? "" : "s"}`;
-}
-
-export const peakUsage = (providers: ProviderUsage[]) => {
-  const percents = providers.flatMap((provider) => provider.windows.map((window) => window.percent));
+export function peakUsage(providers: readonly ParsedProviderLimit[]): number | null {
+  const percents = providers.flatMap(p => p.unavailable ? [] : p.windows.map(window => window.usedPercent));
   return percents.length ? Math.round(Math.max(...percents)) : null;
-};
+}
 
-/** One aggregated ledger row, as the gateway's /api/usage/bots returns it. */
-export type UsageRow = { day: string; bot: string; source: "you" | "routine" | "bot"; model: string; input: number; cached: number; cacheWrite: number; output: number; turns: number };
 export type BotUsage = { since: string; until: string; timeZone: string; ledgerSince: string; days: string[]; rows: UsageRow[] };
-export type UsageAccount = { account: string; input: number; cached: number; cacheWrite: number; output: number; costUsd: number; unpricedRecords: number };
-export type UsageAccounts = { since: string; until: string; timeZone: string; accounts: UsageAccount[] };
-export const readBotUsage = (days: 7 | 30) => apiRequest<BotUsage>(`/api/usage/bots?days=${days}`);
-export const readUsageAccounts = (days: 7 | 30) => apiRequest<UsageAccounts>(`/api/usage/accounts?days=${days}`);
+export const readBotUsage = (days: 7 | 30) => apiRequest<BotUsage>(`/api/usage/bots?days=${days}`, { cache: "no-store" });
 
 /** Everything charged as input, cache reads and writes included (output never is). */
-export const totalIn = (row: Pick<UsageRow, "input" | "cached" | "cacheWrite">) => row.input + row.cached + row.cacheWrite;
+export const totalIn = (row: Pick<UsageRow, "input" | "cached" | "cacheWrite">) => totalInputTokens(row);
 
-/** 1.2M / 340k / 980 */
-export const formatTokens = (n: number) => {
-  if (n >= 1e9) { const b = n / 1e9; return `${b >= 10 ? Math.round(b) : b.toFixed(1)}B`; }
-  if (n >= 1e6) { const m = n / 1e6; return `${m >= 10 ? Math.round(m) : m.toFixed(1)}M`; }
-  if (n >= 1e3) { const k = n / 1e3; return `${k >= 100 ? Math.round(k) : k.toFixed(1)}k`; }
-  return `${Math.round(n)}`;
+// ---------- Consolidated Dashboard Client & Shared Cache ----------
+
+const CLIENT_CACHE_TTL_MS = 15_000;
+
+type DashboardCacheEntry = {
+  at: number;
+  data: UsageDashboardResponse;
 };
 
-export type UsageSeries = { key: string; name: string; inp: number[]; out: number[]; totalIn: number; totalOut: number; color?: string };
+const dashboardCacheByDays = new Map<number, DashboardCacheEntry>();
+const dashboardInflightByKey = new Map<number, Promise<UsageDashboardResponse>>();
+const invalidationListeners = new Set<() => void>();
 
-/** Rows as at most four series (largest first by in+out, the rest folded into "Other"), with per-day arrays aligned to `days`. */
-export function groupUsage(rows: readonly UsageRow[], by: "bot" | "source" | "model", names: Record<string, string> = {}, days: readonly string[] = []): UsageSeries[] {
-  const empty = () => Array.from({ length: days.length }, () => 0);
-  const buckets = new Map<string, UsageSeries>();
-  for (const row of rows) {
-    const key = row[by];
-    let series = buckets.get(key);
-    if (!series) { series = { key, name: names[key] ?? key, inp: empty(), out: empty(), totalIn: 0, totalOut: 0 }; buckets.set(key, series); }
-    const at = days.indexOf(row.day);
-    // Cache reads are input the model processed; leaving them out makes cache-heavy Bots look idle.
-    const inp = totalIn(row);
-    if (at >= 0) { series.inp[at] += inp; series.out[at] += row.output; }
-    series.totalIn += inp; series.totalOut += row.output;
+/** Clear the client-side usage dashboard cache and optionally notify mounted usage views. */
+export function clearUsageDashboardCache(notify = false): void {
+  dashboardCacheByDays.clear();
+  dashboardInflightByKey.clear();
+  if (notify) {
+    for (const listener of invalidationListeners) listener();
   }
-  const sorted = [...buckets.values()].sort((a, b) => b.totalIn + b.totalOut - (a.totalIn + a.totalOut));
-  const top = sorted.slice(0, 4), rest = sorted.slice(4);
-  if (!rest.length) return top;
-  const other: UsageSeries = { key: "other", name: "Other", inp: empty(), out: empty(), totalIn: 0, totalOut: 0 };
-  for (const series of rest) {
-    series.inp.forEach((value, at) => { other.inp[at] += value; });
-    series.out.forEach((value, at) => { other.out[at] += value; });
-    other.totalIn += series.totalIn; other.totalOut += series.totalOut;
-  }
-  return [...top, other];
 }
 
-export type UsageLimitRow = { provider: string; kind: string; percent: number; resetsAt: string | null };
-export type UsageLimitCard = { title: string; rows: UsageLimitRow[] };
+/** Subscribe to cache invalidations (e.g., after a reset credit is consumed in another Settings pane). */
+export function subscribeUsageDashboardInvalidation(listener: () => void): () => void {
+  invalidationListeners.add(listener);
+  return () => { invalidationListeners.delete(listener); };
+}
 
-/** Provider windows as cards: session and weekly together, every other window under its provider. */
-export function limitGroups(providers: readonly ProviderUsage[]): UsageLimitCard[] {
-  const session: UsageLimitRow[] = [], weekly: UsageLimitRow[] = [], others = new Map<string, UsageLimitRow[]>();
-  for (const provider of providers) for (const window of provider.windows) {
-    // "Weekly · Fable" or "Go · Session" keep their extra words, so two windows of one provider stay apart.
-    const extra = window.label.split("·").map((part) => part.replace(/\b(this|current|rolling|session|weekly|week|monthly|month|daily|day|hourly|hour|\d+-hour|\d+h)\b/gi, "").trim()).filter(Boolean).join(" · ");
-    const row: UsageLimitRow = { provider: extra ? `${provider.name} · ${extra}` : provider.name, kind: provider.kind, percent: window.percent, resetsAt: window.resetsAt };
-    const text = `${window.label} ${window.id}`.toLowerCase();
-    if (/session|5h|hour/.test(text)) session.push(row);
-    else if (text.includes("week")) weekly.push(row);
-    else { const rows = others.get(provider.name) ?? []; rows.push(row); others.set(provider.name, rows); }
+function selectLabFromCached(cached: UsageDashboardResponse, lab: UsageLabFilter): UsageDashboardResponse | null {
+  if (cached.activeLab === lab) return cached;
+  const targetView = cached.views?.[lab];
+  if (!targetView) return null;
+  return { ...cached, activeLab: lab, view: targetView };
+}
+
+/**
+ * Fetch the consolidated Usage Dashboard payload from `GET /api/usage/dashboard`.
+ * Deduplicates concurrent requests and briefly caches responses per `days` window so switching
+ * lab tabs or navigating between Settings → Usage and Settings → Models avoids redundant fetches.
+ */
+export function fetchUsageDashboard({
+  lab = "all",
+  days = 7,
+  refresh = false,
+}: { lab?: UsageLabFilter; days?: number; refresh?: boolean } = {}): Promise<UsageDashboardResponse> {
+  const safeDays = Math.max(1, Math.min(90, Math.round(days) || 7));
+  const now = Date.now();
+
+  if (!refresh) {
+    const cached = dashboardCacheByDays.get(safeDays);
+    if (cached && now - cached.at < CLIENT_CACHE_TTL_MS) {
+      const hit = selectLabFromCached(cached.data, lab);
+      if (hit) return Promise.resolve(hit);
+    }
+  } else {
+    dashboardCacheByDays.delete(safeDays);
   }
-  const cards: UsageLimitCard[] = [];
-  if (session.length) cards.push({ title: "Session limits", rows: session });
-  if (weekly.length) cards.push({ title: "Weekly limits", rows: weekly });
-  for (const [provider, rows] of others) cards.push({ title: `${provider} limits`, rows });
-  return cards;
+
+  const inflightKey = safeDays;
+  const existing = !refresh ? dashboardInflightByKey.get(inflightKey) : undefined;
+  if (existing) return existing.then(data => selectLabFromCached(data, lab) ?? data);
+
+  const params = new URLSearchParams({ lab, days: String(safeDays) });
+  if (refresh) params.set("refresh", "1");
+
+  const task = apiRequest<UsageDashboardResponse>(`/api/usage/dashboard?${params.toString()}`, { cache: "no-store" })
+    .then((res) => {
+      if (dashboardInflightByKey.get(inflightKey) === task) dashboardCacheByDays.set(safeDays, { at: Date.now(), data: res });
+      return res;
+    })
+    .finally(() => {
+      if (dashboardInflightByKey.get(inflightKey) === task) {
+        dashboardInflightByKey.delete(inflightKey);
+      }
+    });
+
+  dashboardInflightByKey.set(inflightKey, task);
+  return task;
+}
+
+/**
+ * Load normalized provider limits for compact surfaces (such as Settings → Models) from the
+ * single server dashboard endpoint without duplicate `/api/t3/usage-limits` fetches or client parsing.
+ */
+export async function loadNormalizedProviderLimits({
+  refresh = false,
+}: { refresh?: boolean } = {}): Promise<{ supported: boolean; providers: ParsedProviderLimit[] }> {
+  const dashboard = await fetchUsageDashboard({ lab: "all", days: 7, refresh });
+  return {
+    supported: true,
+    providers: dashboard.providers ?? [],
+  };
+}
+
+export type ResetCreditResult = {
+  consumed: boolean;
+  unsupported?: boolean;
+  message: string;
+};
+
+/**
+ * Consume a provider reset credit via T3 Code (`POST /api/t3/usage-limits/:id/reset-credit`),
+ * invalidating cached usage snapshots so all Settings panes reflect the reset immediately.
+ */
+export async function consumeProviderResetCredit(instanceId: string): Promise<ResetCreditResult> {
+  const res = await fetch(`/api/t3/usage-limits/${encodeURIComponent(instanceId)}/reset-credit`, {
+    method: "POST",
+    cache: "no-store",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  const body: unknown = await res.json().catch(() => ({}));
+  const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  if (!res.ok) {
+    const errorMessage = typeof record.error === "string" ? record.error : `HTTP ${res.status}`;
+    if (res.status === 501 || record.unsupported === true) {
+      return {
+        consumed: false,
+        unsupported: true,
+        message: errorMessage,
+      };
+    }
+    throw new Error(errorMessage);
+  }
+  const consumed = record.consumed === true;
+  clearUsageDashboardCache(true);
+  return {
+    consumed,
+    message: consumed ? "Limit reset." : "T3 Code didn't use the credit.",
+  };
 }

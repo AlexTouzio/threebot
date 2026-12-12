@@ -1,12 +1,11 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FolderGit2, Laptop, Pencil, Server, Sparkles } from "lucide-react";
 import { Avatar, useLegacyValidatorRevision } from "./Avatar";
 import { AvatarEditorDialog, AvatarPicker, type AvatarDraft } from "./AvatarEditor";
 import { TemplateStoreDialog } from "./TemplateStore";
 import { Modal, Pill, Spinner } from "./ui";
 import { createBot, defaultModel, deleteBot, ensureBotSection, openDialog, releaseBot, toast, updateBot, useApp } from "../store";
-import { avatarShape, botColor, DEFAULT_AVATAR, PICKER_COLORS, PICKER_SHAPES } from "../lib/character";
-import { useGrokBotUi } from "../lib/useUiStyle";
+import { DEFAULT_AVATAR } from "../lib/character";
 import { sharedObjects } from "../lib/objectAvatars";
 import type { Bot, Machine } from "../lib/types";
 import { useAvatarDrawing } from "./useAvatarDrawing";
@@ -27,7 +26,6 @@ export function botHostMachines(machines: Machine[] | null | undefined): Machine
 
 export function NewBotDialog() {
   const t = useT();
-  const grokBotUi = useGrokBotUi();
   const bots = useApp((s) => s.bots);
   const rooms = useApp((s) => s.rooms);
   const providers = useApp((s) => s.providers);
@@ -50,8 +48,7 @@ export function NewBotDialog() {
   const [does, setDoes] = useState("");
   const [doesNot, setDoesNot] = useState("");
   const [style, setStyle] = useState("");
-  const [avatar, setAvatar] = useState<AvatarDraft>(() => grokBotUi ? { shape: "ball", color: "blue" } : { ...DEFAULT_AVATAR });
-  const nameInputRef = useRef<HTMLInputElement>(null);
+  const [avatar, setAvatar] = useState<AvatarDraft>(() => ({ ...DEFAULT_AVATAR }));
   const [picker, setPicker] = useState(false);
   const [importing, setImporting] = useState(false);
   const [browsingTemplates, setBrowsingTemplates] = useState(false);
@@ -99,18 +96,8 @@ export function NewBotDialog() {
     }
   };
 
-  const grokShapes = useMemo(() => PICKER_SHAPES.filter((s) => s !== "t3"), []);
-  const grokColors = useMemo(
-    () => [
-      ...PICKER_COLORS.slice(0, 4),
-      { id: "amber", name: "amber", value: "#FFAF38" },
-      ...PICKER_COLORS.slice(4),
-    ].slice(0, 12),
-    [],
-  );
-
   return (
-    <Modal onClose={close} title={grokBotUi ? "Create new Bot" : t("bots.create.title")} initialFocus={grokBotUi ? nameInputRef : undefined} className={grokBotUi ? "new-bot-sheet new-bot-sheet-grokbot w-[396px]" : "new-bot-sheet w-[440px]"}>
+    <Modal onClose={close} title={t("bots.create.title")} className="new-bot-sheet w-[440px]">
       <div className="dialog-body">
         {(needsT3Setup || (providersLoaded && providers.length === 0)) && (
           <div className="mx-5 mt-3 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[12.5px]">
@@ -126,102 +113,37 @@ export function NewBotDialog() {
             )}
           </div>
         )}
-        {!grokBotUi && (
-          <div className="flex flex-wrap items-center gap-2 px-5 pt-3">
-            <button type="button" className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-3.5 text-[13px] hover:bg-hover" onClick={() => setBrowsingTemplates(true)}>
-              <Sparkles size={14} aria-hidden="true" /> Browse Templates
-            </button>
-            <button type="button" className="min-h-11 rounded-xl border border-line px-4 text-[13px] hover:bg-hover" onClick={() => setImporting(true)}>{t("bots.archive.importButton")}</button>
-          </div>
-        )}
-        <div className={grokBotUi ? "new-bot-preview flex flex-col items-center px-5 pt-4" : "new-bot-preview flex flex-col items-center px-5 pt-5"}>
-          <button type="button" aria-label={t("bots.avatar.editAria")} onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} definition={avatar.avatarDefinition} size={grokBotUi ? 92 : 184} state="idle" /></button>
+        <div className="flex flex-wrap items-center gap-2 px-5 pt-3">
+          <button type="button" className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-3.5 text-[13px] hover:bg-hover" onClick={() => setBrowsingTemplates(true)}>
+            <Sparkles size={14} aria-hidden="true" /> Browse Templates
+          </button>
+          <button type="button" className="min-h-11 rounded-xl border border-line px-4 text-[13px] hover:bg-hover" onClick={() => setImporting(true)}>{t("bots.archive.importButton")}</button>
+        </div>
+        <div className="new-bot-preview flex flex-col items-center px-5 pt-5">
+          <button type="button" aria-label={t("bots.avatar.editAria")} onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} definition={avatar.avatarDefinition} size={184} state="idle" /></button>
           <input
-            ref={nameInputRef}
             aria-label={t("bots.create.namePlaceholder")}
             value={name}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && create()}
-            placeholder={grokBotUi ? "Name your Bot" : t("bots.create.namePlaceholder")}
+            placeholder={t("bots.create.namePlaceholder")}
             className="new-bot-name mt-4 h-10 w-full rounded-xl border border-line bg-transparent text-center text-[14px] outline-none placeholder:text-faint focus:border-line-strong"
           />
-          {!grokBotUi && (
-            <input
-              aria-label="What is it for?"
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && create()}
-              placeholder={t("bots.create.rolePlaceholder")}
-              className="new-bot-role mt-1 h-8 w-full border-0 bg-transparent text-center text-[13px] text-muted outline-none placeholder:text-faint focus:text-fg"
-            />
-          )}
+          <input
+            aria-label="What is it for?"
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && create()}
+            placeholder={t("bots.create.rolePlaceholder")}
+            className="new-bot-role mt-1 h-8 w-full border-0 bg-transparent text-center text-[13px] text-muted outline-none placeholder:text-faint focus:text-fg"
+          />
         </div>
-        {grokBotUi && (
-          <div className="grok-new-bot-picker px-5 pt-4 pb-1">
-            <div className="grok-shape-grid mx-auto flex max-w-[264px] flex-wrap justify-center gap-2" role="group" aria-label="Shape">
-              {grokShapes.map((s) => {
-                const active = avatarShape(avatar.shape) === s && !avatar.avatarImage && !avatar.avatarPetdex;
-                return (
-                  <button
-                    key={s}
-                    type="button"
-                    disabled={busy}
-                    aria-label={`${s} shape`}
-                    aria-pressed={active}
-                    onClick={() => setAvatar({ ...avatar, shape: s, avatarImage: null, avatarPetdex: null, avatarDefinition: null })}
-                    className={`grok-shape-tile grid size-11 place-items-center rounded-[12px] transition-colors ${active ? "bg-active ring-1 ring-line-strong" : "hover:bg-hover"}`}
-                  >
-                    <Avatar shape={s} color={avatar.color} size={30} still />
-                  </button>
-                );
-              })}
-            </div>
-            <div className="grok-color-grid mx-auto mt-4 grid w-fit grid-cols-6 gap-2.5" role="group" aria-label="Color">
-              {grokColors.map((c) => {
-                const active = avatar.color === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    disabled={busy}
-                    aria-label={c.name}
-                    aria-pressed={active}
-                    onClick={() => setAvatar({ ...avatar, color: c.id })}
-                    style={{ background: botColor(c.id) }}
-                    className={`grok-color-dot size-[22px] rounded-full transition-transform hover:scale-110 ${active ? "ring-2 ring-fg ring-offset-2 ring-offset-[var(--bg-elevated)]" : ""}`}
-                  />
-                );
-              })}
-            </div>
-          </div>
-        )}
         <div className="new-bot-more mx-5 mt-2">
           <button type="button" aria-expanded={more} aria-controls="new-bot-more-panel" onClick={() => setMore(!more)} className="new-bot-more-toggle flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-left text-[13.5px] text-muted hover:bg-hover hover:text-fg">
             <ChevronRight size={14} aria-hidden="true" className={more ? "shrink-0 rotate-90 transition-transform" : "shrink-0 transition-transform"} /> <span className="shrink-0 whitespace-nowrap">{t("bots.create.moreOptions")}</span>
             <span className="ml-auto min-w-0 truncate text-[12px] font-normal text-faint">{moreSummary}</span>
           </button>
           {more && <div id="new-bot-more-panel" className="new-bot-more-panel space-y-3 px-1 pt-2 pb-1">
-            {grokBotUi && (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-3 text-[12.5px] hover:bg-hover" onClick={() => setBrowsingTemplates(true)}>
-                    <Sparkles size={13} aria-hidden="true" /> Browse Templates
-                  </button>
-                  <button type="button" className="h-8 rounded-lg border border-line px-3 text-[12.5px] hover:bg-hover" onClick={() => setImporting(true)}>{t("bots.archive.importButton")}</button>
-                  <button type="button" disabled={busy} onClick={() => openDialog("adopt-project")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-3 text-[12.5px] hover:bg-hover">
-                    <FolderGit2 size={13} aria-hidden="true" /> {t("bots.create.fromProject")}
-                  </button>
-                </div>
-                <input
-                  aria-label="What is it for?"
-                  value={label}
-                  onChange={(e) => setLabel(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && create()}
-                  placeholder={t("bots.create.rolePlaceholder")}
-                  className="h-9 w-full rounded-xl border border-line bg-transparent px-3 text-[13px] outline-none placeholder:text-faint focus:border-line-strong"
-                />
-              </>
-            )}
             {hosts.length > 0 && <span className="relative block w-full">
               <select aria-label={t("bots.create.hostMachine")} value={host?.environmentId ?? ""} disabled={busy} onChange={(e) => setHostChoice(e.target.value)} className="new-bot-host h-9 w-full rounded-xl border border-line px-9 text-[14px] outline-none focus:border-line-strong">
                 <option value="">{t("bots.create.thisMachine")}</option>
@@ -269,16 +191,13 @@ export function NewBotDialog() {
           {!more && newSection && !sectionName.trim() && <p role="alert" className="mt-2 text-[12px] text-danger">{t("bots.create.nameNewSectionError")}</p>}
         </div>
       </div>
-      <div className={grokBotUi ? "dialog-footer flex items-center justify-end gap-2 border-t border-line px-4 py-3" : "dialog-footer flex items-center gap-2 border-t border-line px-3 py-3"}>
-        {grokBotUi && <Pill variant="soft" disabled={busy} onClick={close}>{t("common.cancel")}</Pill>}
+      <div className="dialog-footer flex items-center gap-2 border-t border-line px-3 py-3">
         <Pill onClick={create} disabled={!canCreate}>
           {busy && <Spinner />} {t("common.create")}
         </Pill>
-        {!grokBotUi && (
-          <button type="button" disabled={busy} onClick={() => openDialog("adopt-project")} className="new-bot-from-project ml-auto flex h-9 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hover:bg-hover hover:text-fg">
-            <FolderGit2 size={14} aria-hidden="true" /> {t("bots.create.fromProject")}
-          </button>
-        )}
+        <button type="button" disabled={busy} onClick={() => openDialog("adopt-project")} className="new-bot-from-project ml-auto flex h-9 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hover:bg-hover hover:text-fg">
+          <FolderGit2 size={14} aria-hidden="true" /> {t("bots.create.fromProject")}
+        </button>
       </div>
       {browsingTemplates && (
         <TemplateStoreDialog

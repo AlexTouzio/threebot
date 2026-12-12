@@ -1,6 +1,12 @@
 // Protocol, security policy, width-breakpoint height resolver, LRU measured-height cache,
 // WCAG 3:1 contrast solver, and standalone HTML/PNG helpers for Threebot's `html_render` engine.
+import {
+  type Rgba as RgbaColor, parseHexColor, clampByte, formatHex as rgbaToHex,
+  compositeOver as compositeRgbaOver, mixRgba as mixRgbaColors,
+  relativeLuminance as relativeLuminanceRgba, contrastRatio as contrastRatioRgba,
+} from "./color";
 import { injectBotPageHead } from "./workspacePage";
+export { type RgbaColor, rgbaToHex, compositeRgbaOver, mixRgbaColors, relativeLuminanceRgba, contrastRatioRgba };
 
 export const HTML_RENDER_SANDBOX = "allow-scripts" as const;
 
@@ -24,8 +30,6 @@ export const HTML_RENDER_SHORTCUT_MESSAGE_TYPE = "t3-html-render-shortcut" as co
 export const HTML_RENDER_READY_MESSAGE_TYPE = "t3-html-render-ready" as const;
 
 export type WidthHeightBreakpoint = readonly [width: number, height: number];
-
-export type RgbaColor = readonly [r: number, g: number, b: number, a: number];
 
 export type HtmlRenderChartPalette = readonly [string, string, string, string, string, string];
 
@@ -99,10 +103,6 @@ export type HtmlRenderInboundMessage =
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
-}
-
-function clampByte(value: number): number {
-  return Math.round(Math.max(0, Math.min(255, value)));
 }
 
 function parseAlphaToken(raw: string | undefined): number | null {
@@ -208,26 +208,7 @@ export function parseCssColor(input: string | null | undefined): RgbaColor | nul
   if (trimmed === "black") return [0, 0, 0, 1];
   if (trimmed === "white") return [255, 255, 255, 1];
 
-  // #rgb, #rgba, #rrggbb, #rrggbbaa
-  if (trimmed.startsWith("#")) {
-    const hex = trimmed.slice(1);
-    if (!/^[0-9a-f]+$/.test(hex)) return null;
-    if (hex.length === 3 || hex.length === 4) {
-      const r = Number.parseInt(hex[0] + hex[0], 16);
-      const g = Number.parseInt(hex[1] + hex[1], 16);
-      const b = Number.parseInt(hex[2] + hex[2], 16);
-      const a = hex.length === 4 ? Number.parseInt(hex[3] + hex[3], 16) / 255 : 1;
-      return [r, g, b, a];
-    }
-    if (hex.length === 6 || hex.length === 8) {
-      const r = Number.parseInt(hex.slice(0, 2), 16);
-      const g = Number.parseInt(hex.slice(2, 4), 16);
-      const b = Number.parseInt(hex.slice(4, 6), 16);
-      const a = hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1;
-      return [r, g, b, a];
-    }
-    return null;
-  }
+  if (trimmed.startsWith("#")) return parseHexColor(trimmed);
 
   // rgb(...) / rgba(...)
   const rgbMatch = /^rgba?\(([^)]+)\)$/.exec(trimmed);
@@ -310,56 +291,6 @@ export function parseCssColor(input: string | null | undefined): RgbaColor | nul
   }
 
   return null;
-}
-
-export function rgbaToHex(rgba: RgbaColor, includeAlpha = false): string {
-  const r = clampByte(rgba[0]).toString(16).padStart(2, "0");
-  const g = clampByte(rgba[1]).toString(16).padStart(2, "0");
-  const b = clampByte(rgba[2]).toString(16).padStart(2, "0");
-  if (!includeAlpha && rgba[3] >= 0.996) return `#${r}${g}${b}`;
-  const a = clampByte(rgba[3] * 255).toString(16).padStart(2, "0");
-  return `#${r}${g}${b}${a}`;
-}
-
-export function compositeRgbaOver(fg: RgbaColor, bg: RgbaColor): RgbaColor {
-  const a = clamp01(fg[3]);
-  return [
-    fg[0] * a + bg[0] * (1 - a),
-    fg[1] * a + bg[1] * (1 - a),
-    fg[2] * a + bg[2] * (1 - a),
-    1,
-  ];
-}
-
-export function mixRgbaColors(a: RgbaColor, b: RgbaColor, t: number): RgbaColor {
-  const ratio = clamp01(t);
-  return [
-    a[0] + (b[0] - a[0]) * ratio,
-    a[1] + (b[1] - a[1]) * ratio,
-    a[2] + (b[2] - a[2]) * ratio,
-    a[3] + (b[3] - a[3]) * ratio,
-  ];
-}
-
-function srgbChannelLuminance(byte: number): number {
-  const s = clampByte(byte) / 255;
-  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-}
-
-export function relativeLuminanceRgba(color: RgbaColor): number {
-  return (
-    0.2126 * srgbChannelLuminance(color[0]) +
-    0.7152 * srgbChannelLuminance(color[1]) +
-    0.0722 * srgbChannelLuminance(color[2])
-  );
-}
-
-export function contrastRatioRgba(fg: RgbaColor, bg: RgbaColor): number {
-  const opaqueBg: RgbaColor = [bg[0], bg[1], bg[2], 1];
-  const resolvedFg = fg[3] < 1 ? compositeRgbaOver(fg, opaqueBg) : fg;
-  const l1 = relativeLuminanceRgba(resolvedFg);
-  const l2 = relativeLuminanceRgba(opaqueBg);
-  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
 export function contrastRatioCss(fg: string, bg: string): number | null {
