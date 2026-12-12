@@ -84,6 +84,7 @@ import {
 } from "./remote-bots.mts";
 import { executorProxyMcpDefinition } from "./routes/executor-proxy.mts";
 import type { EventStream } from "./routes/events.mts";
+import { stableNode } from "./service.mts";
 import type { T3Client } from "./t3rpc.mts";
 import type { BotThread } from "./auto-update.mts";
 import type { McpAuth } from "./vault-mcp.mts";
@@ -323,13 +324,14 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
 
   // Antigravity reads MCP servers only from its profile's mcp_config.json, so every T3 Antigravity
   // profile gets one token-free stdio bridge that serves the `.mcp.json` of the Bot it runs in.
+  const antigravityNode = stableNode();
   let antigravityBridge = Promise.resolve();
   function syncAntigravityBridge() {
     antigravityBridge = antigravityBridge.then(async () => {
       const { changed, failed } = await syncT3AntigravityBridge({
         t3StateDir: process.env.T3_STATE_DIR ?? path.join(homedir(), ".t3", "userdata"),
         bridgePath: path.join(here, "threebot-mcp-bridge.mts"),
-        command: process.execPath,
+        command: antigravityNode,
       });
       for (const file of changed) console.log(`[antigravity] Bot tools bridge set in ${file}`);
       for (const file of failed) console.warn(`[antigravity] Couldn't set the Bot tools bridge in ${file}`);
