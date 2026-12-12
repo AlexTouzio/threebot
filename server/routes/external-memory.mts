@@ -6,10 +6,11 @@ import { withFileLock } from "../file-lock.mts";
 import { writeJson } from "../gateway-http.mts";
 import type { Bot } from "../main-bot.mts";
 import {
-  RETAIN_NAMESPACE, botNamespace, externalMemoryBotConfig, externalMemorySettings, externalMemorySettingsPatch, namespaceConflict,
-  retainEnabled, type ExternalMemoryBotConfig,
+  RETAIN_NAMESPACE, botNamespace, endpointCarriesNamespace, externalMemoryBotConfig, externalMemorySettings, externalMemorySettingsPatch,
+  namespaceConflict, retainEnabled, retainEndpoint, type ExternalMemoryBotConfig,
 } from "../../shared/external-memory.mts";
 import { previewRetainCall, type RetainVault } from "../external-memory.mts";
+import { pinnedFetch } from "../external-fetch.mts";
 import { listRetainTools, McpRetainError, suggestRetainMapping } from "../mcp-retain.mts";
 import { createRouter, type RouteContext, type SendFn } from "./router.mts";
 
@@ -25,7 +26,7 @@ export function createExternalMemoryRoutes({
   listBots: () => Promise<Bot[]>;
   getBot: (slug: string) => Promise<Bot | null>;
   saveBot: (slug: string, patch: Record<string, unknown>) => Promise<Bot>;
-  vault: RetainVault & { list: () => Promise<{ id: string; type?: string; title?: string; username?: string; hasPassword?: boolean }[]> };
+  vault: RetainVault & { list: () => Promise<{ id: string; type?: string; title?: string; username?: string; hasPassword?: boolean; botCanRead?: boolean }[]> };
   worker: ExternalMemoryWorkerLink;
   fetchImpl?: typeof fetch;
   send: SendFn;
@@ -48,11 +49,13 @@ export function createExternalMemoryRoutes({
     return value as Record<string, unknown>;
   };
   const currentSettings = async () => externalMemorySettings((await settingsStore.settingsOrDefaults()).externalMemory);
+  // Only a Vault item marked "Bots can read" may be handed to a provider: a website password is not an API token.
   const credentials = async () => (await vault.list())
-    .filter((item) => (item.type ?? "login") === "login" && item.hasPassword !== false)
+    .filter((item) => (item.type ?? "login") === "login" && item.hasPassword !== false && item.botCanRead === true)
     .slice(0, 200)
     .map((item) => ({ id: item.id, title: item.title || item.username || "Login" }));
   const botConfig = (bot: Bot): ExternalMemoryBotConfig => externalMemoryBotConfig((bot as Record<string, unknown>).externalMemory);
+  const retainEndpointFor = (endpoint: string, slug: string) => retainEndpoint(endpoint, `bot:${slug}`);
   const tokenFor = async (credentialId: string | null) => {
     if (!credentialId) return null;
     try {
@@ -70,6 +73,8 @@ export function createExternalMemoryRoutes({
     const config = bot ? botConfig(bot) : {};
     return {
       settings,
+      /** The endpoint keeps each Bot apart in its own path (`/mcp/{namespace}/`), so no argument is needed. */
+      carriesNamespace: endpointCarriesNamespace(settings.endpoint),
       credentials: await credentials(),
       bot: bot ? {
         slug: bot.slug, name: bot.name, enabled: config.enabled === true, autoRetain: config.autoRetain !== false,
@@ -108,18 +113,16 @@ export function createExternalMemoryRoutes({
     return { preview };
   }));
 
-  router.get("/api/memory/external/tools", safe(async ({ url }) => {
+  // Discovery reads the server named in the saved settings and nothing else: a Vault token is never
+  // sent to a URL that came in with the request.
+  router.get("/api/memory/external/tools", safe(async () => {
     const settings = await currentSettings();
-    const endpoint = (url.searchParams.get("endpoint") ?? settings.endpoint).trim();
-    const credentialId = url.searchParams.get("credentialId") ?? settings.credentialId;
-    let parsed: URL;
-    try { parsed = new URL(endpoint); } catch { throw bad("Enter the MCP server's http:// or https:// URL first."); }
-    if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) throw bad("Enter the MCP server's http:// or https:// URL first.");
-    const token = await tokenFor(credentialId || null);
+    if (settings.provider !== "mcp" || !settings.endpoint) throw bad("Save an MCP server first.", 409);
+    const token = await tokenFor(settings.credentialId);
     try {
       const tools = await listRetainTools({
-        endpoint: parsed.toString(), headers: token ? { authorization: `Bearer ${token}` } : {},
-        timeoutMs: settings.timeoutMs, fetchImpl: fetchImpl ?? fetch,
+        endpoint: retainEndpointFor(settings.endpoint, "bot"), headers: token ? { authorization: `Bearer ${token}` } : {},
+        timeoutMs: settings.timeoutMs, fetchImpl: fetchImpl ?? pinnedFetch,
       });
       return { tools, suggestion: suggestRetainMapping(tools) };
     } catch (error) {
@@ -147,8 +150,9 @@ export function createExternalMemoryRoutes({
     }
     const settings = await currentSettings();
     if (settings.provider === "none") throw bad("Choose a provider first.", 409);
-    if (body.confirm !== true) throw bad("Show the outgoing call first, then enable retain.", 409);
-    if (settings.provider === "mcp" && !settings.namespaceArgument) {
+    // Turning retain on needs the preview behind it; editing the namespace of a Bot that already retains does not.
+    if (existing.enabled !== true && body.confirm !== true) throw bad("Show the outgoing call first, then enable retain.", 409);
+    if (settings.provider === "mcp" && !settings.namespaceArgument && !endpointCarriesNamespace(settings.endpoint)) {
       const other = (await listBots()).find((entry) => entry.slug !== slug && retainEnabled(botConfig(entry)));
       if (other) throw bad(`${other.name} already retains with this server, and no namespace argument is set: two Bots would share one namespace.`, 409);
     }

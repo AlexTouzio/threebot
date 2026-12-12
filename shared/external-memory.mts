@@ -131,12 +131,37 @@ export function namespaceConflict(bots: readonly { slug: string; externalMemory?
   return null;
 }
 
-const httpUrl = (value: string): string | null => {
-  try {
-    const url = new URL(value);
-    return /^https?:$/.test(url.protocol) ? url.toString() : null;
-  } catch { return null; }
-};
+/** Cloud metadata endpoints and the link-local range they live in are never a memory service. */
+const BLOCKED_HOST = /^(?:metadata\.google\.internal|metadata\.goog|100\.100\.100\.200|169\.254\.170\.2|fd00:ec2::254)$/;
+const LINK_LOCAL = /^(?:169\.254\.|::ffff:169\.254\.|fe80:|ff02::1$)/;
+const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1)$/;
+/** A namespace in the server's own URL path, for servers that keep one bank per path (e.g. `/mcp/{namespace}/`). */
+export const NAMESPACE_TOKEN = "{namespace}";
+
+const hostOf = (url: URL) => url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+
+/** Why an endpoint may not be used, or null when it may. `{namespace}` is filled in before checking. */
+export function endpointProblem(value: string): string | null {
+  let url: URL;
+  try { url = new URL(value.split(NAMESPACE_TOKEN).join("ns")); } catch { return "endpoint must be an http:// or https:// URL"; }
+  if (!/^https?:$/.test(url.protocol)) return "endpoint must be an http:// or https:// URL";
+  if (url.username || url.password) return "Put credentials in the Vault, not in the URL";
+  const host = hostOf(url);
+  if (BLOCKED_HOST.test(host) || LINK_LOCAL.test(host)) return "That address is a link-local or metadata endpoint, which external memory never calls.";
+  // Plain http only on this machine: anywhere else the text would travel in the clear.
+  if (url.protocol === "http:" && !LOOPBACK.test(url.hostname.toLowerCase())) return "Use https:// for any endpoint that is not on this machine.";
+  return null;
+}
+
+/** The URL a Bot's turns are actually sent to, with its namespace filled into a `{namespace}` template. */
+export function retainEndpoint(endpoint: string, namespace: string): string {
+  return endpoint.split(NAMESPACE_TOKEN).join(encodeURIComponent(namespace));
+}
+
+/** Whether the endpoint keeps each Bot apart on its own (a namespace in the path), so no argument is needed. */
+export function endpointCarriesNamespace(endpoint: string): boolean {
+  return endpoint.includes(NAMESPACE_TOKEN);
+}
 
 export type SettingsProblem = { message: string };
 
@@ -162,9 +187,10 @@ export function externalMemorySettingsPatch(patch: unknown): { settings: Externa
       return { message: `timeoutMs must be a whole number between ${RETAIN_TIMEOUT_MS.min} and ${RETAIN_TIMEOUT_MS.max}` };
     }
     if (provider !== "none") {
-      const endpoint = httpUrl(endpointRaw);
-      if (!endpoint) return { message: "endpoint must be an http:// or https:// URL" };
-      if (new URL(endpoint).username || new URL(endpoint).password) return { message: "Put credentials in the Vault, not in the URL" };
+      const problem = endpointProblem(endpointRaw);
+      if (problem) return { message: problem };
+      // Stored as typed, so a `{namespace}` template still applies per Bot at send time.
+      const endpoint = endpointRaw;
       if (provider === "mcp" && (!tool || !/^[\w.:/-]{1,128}$/.test(tool))) return { message: "Pick the MCP tool that saves text" };
       if (provider === "mcp" && !/^[\w.:/-]{1,128}$/.test(textArgument)) return { message: "The text argument must be an argument name" };
       if (namespaceRaw && !/^[\w.:/-]{1,128}$/.test(namespaceRaw)) return { message: "The namespace argument must be an argument name" };

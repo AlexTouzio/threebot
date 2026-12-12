@@ -99,17 +99,31 @@ async function readReply(response: Response, id: number): Promise<unknown> {
   const events = (final = false): { found: true; value: unknown } | { found: false } => {
     for (;;) {
       const index = buffer.search(/[\r\n]/);
-      if (index < 0 || (!final && buffer[index] === "\r" && index === buffer.length - 1)) return { found: false };
-      const line = buffer.slice(0, index), length = buffer[index] === "\r" && buffer[index + 1] === "\n" ? 2 : 1;
-      buffer = buffer.slice(index + length);
+      let line: string;
+      if (index < 0) {
+        // A stream may close without the blank line that ends its last event.
+        if (!final) return { found: false };
+        line = buffer;
+        buffer = "";
+      } else {
+        const length = buffer[index] === "\r" && buffer[index + 1] === "\n" ? 2 : 1;
+        line = buffer.slice(0, index);
+        buffer = buffer.slice(index + length);
+      }
       if (!line) {
-        if (!event.length) continue;
+        if (!event.length) {
+          if (final && !buffer) return { found: false };
+          continue;
+        }
         let payload: unknown;
         try { payload = JSON.parse(event.join("\n")); } catch { throw new McpRetainError("protocol", "The MCP server sent an answer that isn't MCP JSON-RPC."); }
         const result = pick(payload);
         event = [];
         if (result.found) return result;
-      } else if (line === "data" || line.startsWith("data:")) event.push(line === "data" ? "" : line.slice(5).replace(/^ /, ""));
+        if (final && !buffer) return { found: false };
+        continue;
+      }
+      if (line === "data" || line.startsWith("data:")) event.push(line === "data" ? "" : line.slice(5).replace(/^ /, ""));
     }
   };
   try {
@@ -117,9 +131,14 @@ async function readReply(response: Response, id: number): Promise<unknown> {
       const { value, done } = await reader.read();
       if (done) {
         buffer += decoder.decode();
+        if (type === "text/event-stream") {
+          const result = events(true);
+          if (result.found) return result.value;
+          throw new McpRetainError("protocol", "The MCP server didn't answer the request.");
+        }
         let payload: unknown;
         try { payload = JSON.parse(buffer); } catch { throw new McpRetainError("protocol", "The MCP server sent an answer that isn't MCP JSON-RPC."); }
-        const result = type === "application/json" ? pick(payload) : events(true);
+        const result = pick(payload);
         if (result.found) return result.value;
         throw new McpRetainError("protocol", "The MCP server didn't answer the request.");
       }

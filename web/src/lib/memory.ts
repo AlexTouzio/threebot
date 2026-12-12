@@ -54,6 +54,8 @@ export type ExternalMemoryPreview = {
 export type ExternalMemoryBotState = { slug: string; name: string; enabled: boolean; autoRetain: boolean; namespace: string };
 export type ExternalMemoryState = {
   settings: ExternalMemorySettings;
+  /** The endpoint keeps each Bot apart in its own path, so no namespace argument is needed. */
+  carriesNamespace?: boolean;
   credentials: { id: string; title: string }[];
   bot: ExternalMemoryBotState | null;
   enabledBots: { slug: string; namespace: string }[];
@@ -72,10 +74,8 @@ export const externalMemoryApi = {
   save: (settings: ExternalMemorySettings) =>
     externalMemoryRequest<{ settings: ExternalMemorySettings }>("/api/memory/external", { method: "PUT", body: JSON.stringify({ settings }) }).then((body) => body.settings),
   preview: (slug: string) => externalMemoryRequest<{ preview: ExternalMemoryPreview }>("/api/memory/external/preview", { method: "POST", body: JSON.stringify({ slug }) }).then((body) => body.preview),
-  tools: (endpoint: string, credentialId: string | null) =>
-    externalMemoryRequest<{ tools: RetainTool[]; suggestion: { tool: string; textArgument: string } | null }>(
-      `/api/memory/external/tools?endpoint=${encodeURIComponent(endpoint)}${credentialId ? `&credentialId=${encodeURIComponent(credentialId)}` : ""}`,
-    ),
+  /** Discovery reads the endpoint named in the saved settings: a token never goes to a URL from the page. */
+  tools: () => externalMemoryRequest<{ tools: RetainTool[]; suggestion: { tool: string; textArgument: string } | null }>("/api/memory/external/tools"),
   setBot: (slug: string, input: { enabled: boolean; namespace?: string; autoRetain?: boolean; confirm?: boolean }) =>
     externalMemoryRequest<{ bot: ExternalMemoryBotState }>(`/api/bots/${encodeURIComponent(slug)}/external-memory`, { method: "PUT", body: JSON.stringify(input) }).then((body) => body.bot),
 };

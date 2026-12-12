@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, Plug } from "lucide-react";
 import { Pill, Spinner, Switch } from "./ui";
 import { toast } from "../store";
+import { useT } from "../i18n";
 import { externalMemoryApi, type ExternalMemoryPreview, type ExternalMemorySettings, type ExternalMemoryState, type RetainTool } from "../lib/memory";
 
 const PROVIDERS = [
-  { value: "none", label: "Off", hint: "Nothing is read or sent." },
-  { value: "http-webhook", label: "HTTP webhook", hint: "Post each completed turn to your own endpoint." },
-  { value: "mcp", label: "MCP server", hint: "Call a save tool on a memory server you run." },
+  { value: "none", label: "bots.details.externalMemoryProviderNone", hint: "bots.details.externalMemoryProviderNoneHint" },
+  { value: "http-webhook", label: "bots.details.externalMemoryProviderWebhook", hint: "bots.details.externalMemoryProviderWebhookHint" },
+  { value: "mcp", label: "bots.details.externalMemoryProviderMcp", hint: "bots.details.externalMemoryProviderMcpHint" },
 ] as const;
 
 /**
@@ -16,6 +17,7 @@ const PROVIDERS = [
  * the call, so nothing leaves the machine by accident.
  */
 export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string } }) {
+  const t = useT();
   const [state, setState] = useState<ExternalMemoryState | null>(null);
   const [draft, setDraft] = useState<ExternalMemorySettings | null>(null);
   const [namespace, setNamespace] = useState("");
@@ -39,15 +41,15 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
       setPreview(null);
       setTools(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Couldn't load external memory settings");
+      setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryLoadFailed"));
     } finally { setBusy(null); }
-  }, [apply, bot.slug]);
+  }, [apply, bot.slug, t]);
 
   useEffect(() => { setState(null); setDraft(null); setPreview(null); void load(); }, [load]);
 
   if (!state || !draft) {
     return <div className="mt-1 rounded-xl border border-line bg-card p-3 text-[12.5px] text-muted">
-      {error ? <>Couldn't load external memory: {error} <button className="underline" onClick={() => void load()}>Retry</button></> : <span className="inline-flex items-center gap-2"><Spinner /> Loading external memory…</span>}
+      {error ? <>{t("bots.details.externalMemoryLoadError", { error })} <button className="underline" onClick={() => void load()}>{t("common.retry")}</button></> : <span className="inline-flex items-center gap-2"><Spinner /> {t("bots.details.externalMemoryLoading")}</span>}
     </div>;
   }
 
@@ -66,9 +68,9 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
       const settings = await externalMemoryApi.save(draft);
       apply({ ...state, settings });
       setPreview(null);
-      toast(settings.provider === "none" ? "External memory is off" : "External memory settings saved");
+      toast(settings.provider === "none" ? t("bots.details.externalMemoryOffSaved") : t("bots.details.externalMemorySettingsSaved"));
       setError("");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't save external memory settings"); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemorySaveFailed")); }
     finally { setBusy(null); }
   };
 
@@ -77,19 +79,19 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
     try {
       setPreview(await externalMemoryApi.preview(bot.slug));
       setError("");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't build the preview"); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryPreviewFailed")); }
     finally { setBusy(null); }
   };
 
   const readTools = async () => {
     setBusy("tools");
     try {
-      const result = await externalMemoryApi.tools(draft.endpoint, draft.credentialId);
+      const result = await externalMemoryApi.tools();
       setTools(result.tools);
       if (result.suggestion) update({ tool: result.suggestion.tool, textArgument: result.suggestion.textArgument });
       else if (result.tools.length) update({ tool: result.tools[0].name, textArgument: result.tools[0].arguments.find((argument) => argument.required)?.name ?? result.tools[0].arguments[0]?.name ?? "content" });
-      toast(result.tools.length ? `${result.tools.length} tool${result.tools.length === 1 ? "" : "s"} found` : "That server listed no tools");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't read the server's tools"); }
+      toast(result.tools.length ? t("bots.details.externalMemoryToolsFound", { count: result.tools.length }) : t("bots.details.externalMemoryToolsEmpty"));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryToolsFailed")); }
     finally { setBusy(null); }
   };
 
@@ -98,118 +100,123 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
     try {
       const next = await externalMemoryApi.setBot(bot.slug, { enabled, namespace, confirm: enabled });
       apply({ ...state, bot: next });
-      toast(enabled ? `${bot.name} now stores completed turns externally` : `External retain off for ${bot.name}`);
+      toast(enabled ? t("bots.details.externalMemoryEnabled", { bot: bot.name }) : t("bots.details.externalMemoryDisabled", { bot: bot.name }));
       setError("");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't change this Bot's external memory"); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryBotFailed")); }
     finally { setBusy(null); }
   };
 
   const saveNamespace = async () => {
     setBusy("bot");
     try {
-      const next = await externalMemoryApi.setBot(bot.slug, { enabled: state.bot?.enabled === true, namespace });
+      const next = await externalMemoryApi.setBot(bot.slug, { enabled: state.bot?.enabled === true, namespace, confirm: state.bot?.enabled === true });
       apply({ ...state, bot: next });
-      toast("Namespace saved");
+      toast(t("bots.details.externalMemoryNamespaceSaved"));
       setError("");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't save the namespace"); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryNamespaceFailed")); }
     finally { setBusy(null); }
   };
 
   const pickedTool = tools?.find((tool) => tool.name === draft.tool);
   const textArguments = pickedTool?.arguments ?? [{ name: draft.textArgument, type: "string", required: true }];
+  const otherNamespaces = state.enabledBots.filter((entry) => entry.slug !== bot.slug).map((entry) => entry.namespace);
 
-  return <section aria-label="External memory" className="memory-external mt-2 rounded-xl border border-line bg-card p-3">
+  return <section aria-label={t("bots.details.externalMemoryTitle")} className="memory-external mt-2 rounded-xl border border-line bg-card p-3">
     <div className="flex flex-wrap items-center gap-2">
       <div className="min-w-0 flex-1">
-        <div className="text-[13px]">External memory <span className="ml-1 rounded-full bg-pill-soft px-1.5 py-0.5 text-[10.5px] uppercase tracking-wide text-muted">Beta</span></div>
-        <div className="text-[12px] text-muted">Off by default. When on, finished turns are copied to a memory service you run. Nothing is read from this Bot until you enable it below.</div>
+        <div className="text-[13px]">{t("bots.details.externalMemoryTitle")} <span className="ml-1 rounded-full bg-pill-soft px-1.5 py-0.5 text-[10.5px] uppercase tracking-wide text-muted">{t("bots.details.externalMemoryBadge")}</span></div>
+        <div className="text-[12px] text-muted">{t("bots.details.externalMemoryIntro")}</div>
       </div>
     </div>
 
     {error && <div role="alert" className="mt-3 rounded-lg border border-line p-2 text-[12.5px] text-danger">{error}</div>}
 
-    <div role="radiogroup" aria-label="Memory provider" className="mt-3 flex flex-wrap items-center gap-1.5">
-      {PROVIDERS.map((option) => <Pill key={option.value} role="radio" aria-checked={provider === option.value} variant={provider === option.value ? "primary" : "soft"} title={option.hint} disabled={Boolean(busy)} onClick={() => update({ provider: option.value })}>
-        {option.label}
+    <div role="radiogroup" aria-label={t("bots.details.externalMemoryProvider")} className="mt-3 flex flex-wrap items-center gap-1.5">
+      {PROVIDERS.map((option) => <Pill key={option.value} role="radio" aria-checked={provider === option.value} variant={provider === option.value ? "primary" : "soft"} title={t(option.hint)} disabled={Boolean(busy)} onClick={() => update({ provider: option.value })}>
+        {t(option.label)}
       </Pill>)}
     </div>
 
     {provider !== "none" && <div className="mt-3 space-y-2.5 border-t border-line pt-3">
-      <label className="block text-[12px] text-muted">{provider === "mcp" ? "MCP server URL" : "Webhook URL"}
-        <input aria-label={provider === "mcp" ? "MCP server URL" : "Webhook URL"} value={draft.endpoint} onChange={(event) => update({ endpoint: event.target.value })} placeholder={provider === "mcp" ? "http://127.0.0.1:8765/mcp" : "http://127.0.0.1:8765/remember"} inputMode="url" autoCapitalize="off" spellCheck={false} className="settings-input mt-1 w-full" />
+      <label className="block text-[12px] text-muted">{provider === "mcp" ? t("bots.details.externalMemoryMcpUrl") : t("bots.details.externalMemoryWebhookUrl")}
+        <input aria-label={provider === "mcp" ? t("bots.details.externalMemoryMcpUrl") : t("bots.details.externalMemoryWebhookUrl")} value={draft.endpoint} onChange={(event) => update({ endpoint: event.target.value })} placeholder={provider === "mcp" ? "https://memory.example.com/mcp" : "http://127.0.0.1:8765/remember"} inputMode="url" autoCapitalize="off" spellCheck={false} className="settings-input mt-1 w-full" />
+        <span className="mt-1 block text-[11.5px] text-muted">{t("bots.details.externalMemoryEndpointHint")}</span>
       </label>
       <div className="flex flex-wrap items-end gap-2">
-        <label className="min-w-0 flex-1 text-[12px] text-muted">Token from the Vault
-          <select aria-label="Vault login for the token" value={draft.credentialId ?? ""} onChange={(event) => update({ credentialId: event.target.value || null })} className="settings-select mt-1 w-full">
-            <option value="">No token</option>
+        <label className="min-w-0 flex-1 text-[12px] text-muted">{t("bots.details.externalMemoryCredential")}
+          <select aria-label={t("bots.details.externalMemoryCredential")} value={draft.credentialId ?? ""} onChange={(event) => update({ credentialId: event.target.value || null })} className="settings-select mt-1 w-full">
+            <option value="">{t("bots.details.externalMemoryCredentialNone")}</option>
             {state.credentials.map((credential) => <option key={credential.id} value={credential.id}>{credential.title}</option>)}
           </select>
         </label>
-        <label className="text-[12px] text-muted">Timeout (ms)
-          <input aria-label="Timeout in milliseconds" type="number" min={500} max={30000} step={500} value={draft.timeoutMs} onChange={(event) => update({ timeoutMs: Number(event.target.value) || 5000 })} className="settings-input mt-1 w-28" />
+        <label className="text-[12px] text-muted">{t("bots.details.externalMemoryTimeout")}
+          <input aria-label={t("bots.details.externalMemoryTimeout")} type="number" min={500} max={30000} step={500} value={draft.timeoutMs} onChange={(event) => update({ timeoutMs: Number(event.target.value) || 5000 })} className="settings-input mt-1 w-28" />
         </label>
       </div>
+      <p className="text-[11.5px] text-muted">{t("bots.details.externalMemoryCredentialHint")}</p>
 
       {provider === "mcp" && <div className="rounded-lg border border-line p-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="min-w-0 flex-1 text-[12px] text-muted">Pick the tool that saves text, and the argument that receives it.</div>
-          <Pill variant="soft" onClick={() => void readTools()} disabled={Boolean(busy) || !draft.endpoint}><Plug size={13} aria-hidden="true" /> {busy === "tools" ? "Reading…" : "Read tools"}</Pill>
+          <div className="min-w-0 flex-1 text-[12px] text-muted">{dirty ? t("bots.details.externalMemorySaveFirst") : t("bots.details.externalMemoryToolsHint")}</div>
+          <Pill variant="soft" onClick={() => void readTools()} disabled={Boolean(busy) || dirty || !draft.endpoint}>{busy === "tools" ? t("bots.details.externalMemoryReading") : <><Plug size={13} aria-hidden="true" /> {t("bots.details.externalMemoryReadTools")}</>}</Pill>
         </div>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
-          <label className="text-[12px] text-muted">Save tool
-            {tools ? <select aria-label="Save tool" value={draft.tool} onChange={(event) => { const tool = tools.find((entry) => entry.name === event.target.value); update({ tool: event.target.value, textArgument: tool?.arguments.find((argument) => argument.required && (argument.type === "string" || argument.type === "object"))?.name ?? draft.textArgument }); }} className="settings-select mt-1 w-full">
-              {!draft.tool && <option value="">Pick a tool</option>}
+          <label className="text-[12px] text-muted">{t("bots.details.externalMemorySaveTool")}
+            {tools ? <select aria-label={t("bots.details.externalMemorySaveTool")} value={draft.tool} onChange={(event) => { const tool = tools.find((entry) => entry.name === event.target.value); update({ tool: event.target.value, textArgument: tool?.arguments.find((argument) => argument.required && (argument.type === "string" || argument.type === "object"))?.name ?? draft.textArgument }); }} className="settings-select mt-1 w-full">
+              {!draft.tool && <option value="">{t("bots.details.externalMemoryPickTool")}</option>}
               {tools.map((tool) => <option key={tool.name} value={tool.name}>{tool.name}</option>)}
-            </select> : <input aria-label="Save tool" value={draft.tool} onChange={(event) => update({ tool: event.target.value })} placeholder="retain" autoCapitalize="off" spellCheck={false} className="settings-input mt-1 w-full font-mono text-[13px]" />}
+            </select> : <input aria-label={t("bots.details.externalMemorySaveTool")} value={draft.tool} onChange={(event) => update({ tool: event.target.value })} placeholder="retain" autoCapitalize="off" spellCheck={false} className="settings-input mt-1 w-full font-mono text-[13px]" />}
           </label>
-          <label className="text-[12px] text-muted">Text argument
-            <select aria-label="Text argument" value={draft.textArgument} onChange={(event) => update({ textArgument: event.target.value })} className="settings-select mt-1 w-full">
+          <label className="text-[12px] text-muted">{t("bots.details.externalMemoryTextArgument")}
+            <select aria-label={t("bots.details.externalMemoryTextArgument")} value={draft.textArgument} onChange={(event) => update({ textArgument: event.target.value })} className="settings-select mt-1 w-full">
               {!textArguments.some((argument) => argument.name === draft.textArgument) && <option value={draft.textArgument}>{draft.textArgument}</option>}
               {textArguments.map((argument) => <option key={argument.name} value={argument.name}>{argument.name}{argument.required ? " *" : ""}</option>)}
             </select>
           </label>
-          <label className="text-[12px] text-muted sm:col-span-2">Namespace argument <span className="text-muted">(optional)</span>
-            <input aria-label="Namespace argument" value={draft.namespaceArgument ?? ""} onChange={(event) => update({ namespaceArgument: event.target.value.trim() || null })} placeholder="collection" autoCapitalize="off" spellCheck={false} className="settings-input mt-1 w-full font-mono text-[13px]" />
-            <span className="mt-1 block text-[11.5px] text-muted">The argument that receives this Bot's namespace. Leave empty when the server keeps namespaces itself.</span>
-          </label>
+          {state.carriesNamespace
+            ? <p className="text-[11.5px] text-muted sm:col-span-2">{t("bots.details.externalMemoryNamespacePathHint")}</p>
+            : <label className="text-[12px] text-muted sm:col-span-2">{t("bots.details.externalMemoryNamespaceArgument")}
+              <input aria-label={t("bots.details.externalMemoryNamespaceArgument")} value={draft.namespaceArgument ?? ""} onChange={(event) => update({ namespaceArgument: event.target.value.trim() || null })} placeholder="collection" autoCapitalize="off" spellCheck={false} className="settings-input mt-1 w-full font-mono text-[13px]" />
+              <span className="mt-1 block text-[11.5px] text-muted">{t("bots.details.externalMemoryNamespaceArgumentHint")}</span>
+            </label>}
         </div>
       </div>}
 
       <div className="flex flex-wrap items-center gap-2">
-        <Pill variant="primary" onClick={() => void save()} disabled={Boolean(busy) || !dirty}>{busy === "save" ? "Saving…" : dirty ? "Save provider" : "Saved"}</Pill>
-        <Pill variant="soft" onClick={() => void showPreview()} disabled={Boolean(busy) || dirty || !configured}>{busy === "preview" ? "Building…" : "Preview the outgoing call"}</Pill>
-        {configured && <span className="inline-flex items-center gap-1 text-[11.5px] text-muted"><ArrowRight size={12} aria-hidden="true" /> {saved.provider === "mcp" ? `${saved.tool} · ${saved.textArgument}` : "POST body"}</span>}
+        <Pill variant="primary" onClick={() => void save()} disabled={Boolean(busy) || !dirty}>{busy === "save" ? t("common.saving") : dirty ? t("bots.details.externalMemorySaveProvider") : t("common.saved")}</Pill>
+        <Pill variant="soft" onClick={() => void showPreview()} disabled={Boolean(busy) || dirty || !configured}>{busy === "preview" ? t("bots.details.externalMemoryPreviewing") : t("bots.details.externalMemoryPreview")}</Pill>
+        {configured && <span className="inline-flex items-center gap-1 text-[11.5px] text-muted"><ArrowRight size={12} aria-hidden="true" /> {saved.provider === "mcp" ? `${saved.tool} · ${saved.textArgument}` : t("bots.details.externalMemoryPostBody")}</span>}
       </div>
     </div>}
 
     {preview && <div className="mt-3 rounded-lg border border-line p-2.5">
-      <div className="text-[12.5px]">This is exactly what leaves the machine</div>
+      <div className="text-[12.5px]">{t("bots.details.externalMemoryPreviewTitle")}</div>
       <dl className="mt-1.5 space-y-1 text-[11.5px]">
-        <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">Request</dt><dd className="min-w-0 break-all font-mono">{preview.method} {preview.url}</dd></div>
-        <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">Headers</dt><dd className="min-w-0 whitespace-pre-wrap break-all font-mono">{Object.entries(preview.headers).map(([name, value]) => `${name}: ${value}`).join("\n")}</dd></div>
-        {preview.tool && <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">Tool</dt><dd className="min-w-0 break-all font-mono">{preview.tool}</dd></div>}
-        {preview.arguments && <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">Arguments</dt><dd className="min-w-0 whitespace-pre-wrap break-all font-mono">{JSON.stringify(preview.arguments, null, 2)}</dd></div>}
-        {preview.body !== undefined && <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">Body</dt><dd className="min-w-0 whitespace-pre-wrap break-all font-mono">{JSON.stringify(preview.body, null, 2)}</dd></div>}
+        <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">{t("bots.details.externalMemoryRequest")}</dt><dd className="min-w-0 break-all font-mono">{preview.method} {preview.url}</dd></div>
+        <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">{t("bots.details.externalMemoryHeaders")}</dt><dd className="min-w-0 whitespace-pre-wrap break-all font-mono">{Object.entries(preview.headers).map(([name, value]) => `${name}: ${value}`).join("\n")}</dd></div>
+        {preview.tool && <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">{t("bots.details.externalMemoryTool")}</dt><dd className="min-w-0 break-all font-mono">{preview.tool}</dd></div>}
+        {preview.arguments && <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">{t("bots.details.externalMemoryArguments")}</dt><dd className="min-w-0 whitespace-pre-wrap break-all font-mono">{JSON.stringify(preview.arguments, null, 2)}</dd></div>}
+        {preview.body !== undefined && <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">{t("bots.details.externalMemoryBody")}</dt><dd className="min-w-0 whitespace-pre-wrap break-all font-mono">{JSON.stringify(preview.body, null, 2)}</dd></div>}
       </dl>
       <p className="mt-2 text-[11.5px] text-muted">{preview.note}</p>
     </div>}
 
-    {provider === "none" && state.bot?.enabled && <p className="mt-2 text-[11.5px] text-muted">Retain is paused for {bot.name} while the provider is off. Its namespace {state.bot.namespace} is kept.</p>}
+    {provider === "none" && state.bot?.enabled && <p className="mt-2 text-[11.5px] text-muted">{t("bots.details.externalMemoryPaused", { bot: bot.name, namespace: state.bot.namespace })}</p>}
 
     {provider !== "none" && <div className="mt-3 space-y-2 border-t border-line pt-3">
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1">
-          <div className="text-[13px]">Retain this Bot's completed turns</div>
-          <div className="text-[12px] text-muted">{state.bot?.enabled ? `On · writes to ${namespace}` : previewReady ? "Show the call above, then turn this on." : "Show the exact outgoing call first."}</div>
+          <div className="text-[13px]">{t("bots.details.externalMemoryRetainTitle")}</div>
+          <div className="text-[12px] text-muted">{state.bot?.enabled ? t("bots.details.externalMemoryRetainOn", { namespace }) : previewReady ? t("bots.details.externalMemoryRetainAfterPreview") : t("bots.details.externalMemoryRetainPreviewFirst")}</div>
         </div>
-        <Switch label={`Retain completed turns for ${bot.name}`} checked={state.bot?.enabled === true} disabled={Boolean(busy) || (!state.bot?.enabled && !previewReady)} busy={busy === "bot"} onChange={(next) => void toggleRetain(next)} />
+        <Switch label={t("bots.details.externalMemoryRetainTitle")} checked={state.bot?.enabled === true} disabled={Boolean(busy) || (!state.bot?.enabled && !previewReady)} busy={busy === "bot"} onChange={(next) => void toggleRetain(next)} />
       </div>
-      <label className="block text-[12px] text-muted">This Bot's namespace
+      <label className="block text-[12px] text-muted">{t("bots.details.externalMemoryNamespace")}
         <div className="mt-1 flex gap-2">
-          <input aria-label="Memory namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder={`bot:${bot.slug}`} autoCapitalize="off" spellCheck={false} className="settings-input min-w-0 flex-1 font-mono text-[13px]" />
-          <Pill variant="soft" disabled={Boolean(busy) || namespace === (state.bot?.namespace ?? "")} onClick={() => void saveNamespace()}>Save</Pill>
+          <input aria-label={t("bots.details.externalMemoryNamespace")} value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder={`bot:${bot.slug}`} autoCapitalize="off" spellCheck={false} className="settings-input min-w-0 flex-1 font-mono text-[13px]" />
+          <Pill variant="soft" disabled={Boolean(busy) || namespace === (state.bot?.namespace ?? "")} onClick={() => void saveNamespace()}>{t("common.save")}</Pill>
         </div>
-        <span className="mt-1 block text-[11.5px] text-muted">Every Bot keeps its own namespace, so two Bots never share one memory. {state.enabledBots.filter((entry) => entry.slug !== bot.slug).length > 0 ? "In use: " + state.enabledBots.filter((entry) => entry.slug !== bot.slug).map((entry) => entry.namespace).join(", ") : "No other Bot retains externally yet."}</span>
+        <span className="mt-1 block text-[11.5px] text-muted">{t("bots.details.externalMemoryNamespaceHint")} {otherNamespaces.length ? t("bots.details.externalMemoryNamespaceInUse", { namespaces: otherNamespaces.join(", ") }) : t("bots.details.externalMemoryNamespaceFree")}</span>
       </label>
     </div>}
   </section>;

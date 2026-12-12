@@ -7,12 +7,13 @@ import { join } from 'node:path';
 import http from 'node:http';
 import { once } from 'node:events';
 import {
-  botNamespace, buildRetainPayload, externalMemoryBotConfig, externalMemorySettings, externalMemorySettingsPatch, namespaceConflict, retainEnabled,
-  type ExternalMemorySettings, type RetainPayload,
+  botNamespace, buildRetainPayload, endpointCarriesNamespace, externalMemoryBotConfig, externalMemorySettings, externalMemorySettingsPatch,
+  namespaceConflict, retainEnabled, retainEndpoint, type ExternalMemorySettings, type RetainPayload,
 } from '../shared/external-memory.mts';
 import { collectRetainedTurns, createExternalMemoryWorker, deliverRetain, previewRetainCall, type RetainProjection } from './external-memory.mts';
 import { callRetainTool, listRetainTools, suggestRetainMapping } from './mcp-retain.mts';
 import { createExternalMemoryRoutes } from './routes/external-memory.mts';
+import { blockedAddress, pinnedFetch } from './external-fetch.mts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const webhook = (patch: Partial<ExternalMemorySettings> = {}): ExternalMemorySettings => externalMemorySettings({ provider: 'http-webhook', endpoint: 'http://127.0.0.1:9/remember', ...patch });
@@ -26,21 +27,24 @@ async function dir(t: TestContext) {
 }
 
 /** One completed run with a secret requested inside it, which must never be retained. */
-const projection = (): RetainProjection => ({
-  runs: [{ id: 'run-1', status: 'completed', startedAt: '2026-12-12T10:00:00.000Z', requestedAt: '2026-12-12T09:59:59.000Z' }],
+const SECRET_KEY = `sk-${'a'.repeat(24)}`;
+const projection = (runAt = '2026-12-12T10:00:00.000Z', runId = 'run-1'): RetainProjection => ({
+  runs: [{ id: runId, status: 'completed', startedAt: runAt, requestedAt: runAt }],
   turnItems: [
-    { type: 'user_message', runId: 'run-1', text: 'Deploy it; my key is sk-abcdefghijklmnopqrstuvwx.' },
-    { type: 'dynamic_tool', runId: 'run-1', toolName: 'request_secret', text: 'hunter2-should-never-travel' },
-    { type: 'assistant_message', runId: 'run-1', text: 'Deployed.\n\u0007 password: hunter2pass' },
+    { type: 'user_message', runId, text: `Deploy it; my key is ${SECRET_KEY}.` },
+    { type: 'dynamic_tool', runId, toolName: 'request_secret', text: 'hunter2-should-never-travel' },
+    { type: 'assistant_message', runId, text: 'Deployed.\n\u0007 password: hunter2pass' },
     { type: 'assistant_message', runId: 'other-run', text: 'not this turn' },
   ],
 });
 
 test('the payload carries the turn, and recognizable secrets and control characters never do', () => {
+  const apiKey = `sk-${'z'.repeat(24)}`;
+  const githubToken = `ghp_${'a'.repeat(36)}`;
   const payload = buildRetainPayload({
     bot: { slug: 'scout', name: 'Scout' }, namespace: 'bot:scout', threadId: 'thread-scout', runId: 'run-1', occurredAt: '2026-12-12T10:00:00Z',
     messages: [
-      { role: 'user', text: 'key sk-abcdefghijklmnopqrstuvwx and ghp_' + 'a'.repeat(36) },
+      { role: 'user', text: `key ${apiKey} and ${githubToken}` },
       { role: 'assistant', text: 'ok\u0007 password: hunter2pass\nAPI_KEY="abcdef123456"' },
       { role: 'assistant', text: '   ' },
     ],
@@ -49,7 +53,8 @@ test('the payload carries the turn, and recognizable secrets and control charact
   assert.equal(payload.turnId, 'thread-scout:run-1');
   assert.equal(payload.messages.length, 2, 'an empty message is dropped');
   const sent = JSON.stringify(payload);
-  for (const secret of ['sk-abcdefghijklmnopqrstuvwx', 'ghp_aaaa', 'hunter2pass', 'abcdef123456']) assert.ok(!sent.includes(secret), `${secret} is masked`);
+  for (const secret of [apiKey, githubToken, 'hunter2pass', 'abcdef123456']) assert.ok(!sent.includes(secret), `${secret} is masked`);
+  assert.ok(sent.includes('[REDACTED]'), 'a mask is what replaces it');
   assert.ok(!sent.includes('\u0007'));
   assert.match(payload.text, /^User: .+\n\nAssistant: /u);
 });
@@ -174,6 +179,98 @@ test('a history read before the worker started is never backfilled', async (t) =
   assert.equal(sent, 0, 'a turn that ended before retain started is left alone');
 });
 
+/** A worker over one fake T3 stream, so a test can drive the exact event the gateway sees. */
+function harness({ root, nowIso, bots, settings, runAt = '2026-12-12T10:00:00.000Z', runId = 'run-1', fetchImpl }: {
+  root: string; nowIso: () => string; bots: any[]; settings: ExternalMemorySettings; runAt?: string; runId?: string; fetchImpl?: typeof fetch;
+}) {
+  const sent: RetainPayload[] = [];
+  const reads: string[] = [];
+  let listener: ((event: unknown) => void) | null = null;
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listener = onItem;
+      queueMicrotask(() => onItem({ kind: 'snapshot', snapshot: { threads: [] } }));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call(_tag: string, payload: { threadId: string }) { reads.push(payload.threadId); return projection(runAt, runId); },
+  };
+  const worker = createExternalMemoryWorker({
+    rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
+    getSettings: async () => ({ externalMemory: settings }), listBots: async () => bots,
+    now: nowIso, retryMs: 5,
+    fetchImpl: fetchImpl ?? ((async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch),
+  });
+  return { worker, sent, reads, emit: (event: unknown) => listener!(event), update: (threadId: string, at: string) => listener!({ kind: 'thread.updated', thread: { id: threadId, projectId: 'project-alpha', updatedAt: at } }) };
+}
+
+test('eligibility uses the loaded start time, not the clock at the moment of the check', async (t) => {
+  const root = await dir(t);
+  // The worker starts at 09:00 and the turn completes at 10:00; by the time the check runs the clock
+  // has moved to 11:00. Reading `now()` there (the old bug) drops the turn and never writes the file.
+  let clock = '2026-12-12T09:00:00.000Z';
+  const h = harness({ root, nowIso: () => clock, bots: [bot('alpha', { enabled: true })], settings: webhook() });
+  t.after(() => h.worker.stop());
+  assert.equal(await h.worker.refresh(), true);
+  clock = '2026-12-12T11:00:00.000Z';
+  h.update('thread-alpha', 't1');
+  for (let i = 0; i < 50 && h.sent.length === 0; i++) await sleep(10);
+  assert.equal(h.sent.length, 1, 'a turn that finished after retain started goes out');
+  const persisted = JSON.parse(await readFile(join(root, 'state.json'), 'utf8'));
+  assert.equal(persisted.version, 2);
+  assert.equal(persisted.watermarks.alpha, '2026-12-12T10:00:00.000Z');
+});
+
+test('the per-Bot watermark keeps an evicted turn from being sent again', async (t) => {
+  const root = await dir(t);
+  // `retained` was trimmed: only the watermark remembers that this Bot is already up to 10:00.
+  await writeFile(join(root, 'state.json'), JSON.stringify({ version: 2, since: '2026-12-12T09:00:00.000Z', watermarks: { alpha: '2026-12-12T10:00:00.000Z' }, retained: [] }));
+  const old = harness({ root, runAt: '2026-12-12T09:30:00.000Z', nowIso: () => '2026-12-12T11:00:00.000Z', bots: [bot('alpha', { enabled: true })], settings: webhook() });
+  t.after(() => old.worker.stop());
+  assert.equal(await old.worker.refresh(), true);
+  old.update('thread-alpha', 't1');
+  await sleep(150);
+  assert.equal(old.sent.length, 0, 'a turn at or before the watermark is not sent again');
+
+  // A turn after the watermark still goes out.
+  const fresh = harness({ root, runId: 'run-2', runAt: '2026-12-12T10:30:00.000Z', nowIso: () => '2026-12-12T11:00:00.000Z', bots: [bot('alpha', { enabled: true })], settings: webhook() });
+  t.after(() => fresh.worker.stop());
+  assert.equal(await fresh.worker.refresh(), true);
+  fresh.update('thread-alpha', 't2');
+  for (let i = 0; i < 50 && fresh.sent.length === 0; i++) await sleep(10);
+  assert.equal(fresh.sent.length, 1);
+  assert.equal(fresh.sent[0].runId, 'run-2');
+});
+
+test('only the Bot main conversation is retained, not side chats or subagent threads', async (t) => {
+  const root = await dir(t);
+  const h = harness({ root, nowIso: () => '2026-12-12T09:00:00.000Z', bots: [bot('alpha', { enabled: true })], settings: webhook() });
+  t.after(() => h.worker.stop());
+  await h.worker.refresh();
+  h.update('thread-side-chat', 't1');
+  await sleep(120);
+  assert.deepEqual(h.reads, [], 'a thread in the same project that is not the main conversation is never read');
+  assert.equal(h.sent.length, 0);
+});
+
+test('endpoints refuse link-local and metadata addresses, and non-loopback plain http', () => {
+  for (const endpoint of ['http://169.254.169.254/latest', 'http://[::ffff:169.254.169.254]/', 'http://metadata.google.internal/', 'http://fd00:ec2::254/']) {
+    assert.ok('message' in externalMemorySettingsPatch({ provider: 'http-webhook', endpoint }), endpoint);
+    assert.equal(externalMemorySettings({ provider: 'http-webhook', endpoint }).provider, 'none', endpoint);
+  }
+  assert.ok('message' in externalMemorySettingsPatch({ provider: 'http-webhook', endpoint: 'http://192.168.1.20:8765/remember' }), 'plain http off this machine is refused');
+  assert.ok('settings' in externalMemorySettingsPatch({ provider: 'http-webhook', endpoint: 'https://memory.example.com/remember' }));
+  assert.ok('settings' in externalMemorySettingsPatch({ provider: 'mcp', endpoint: 'https://memory.example.com/mcp/{namespace}/', tool: 'retain', textArgument: 'content' }), 'a namespace in the path is allowed');
+});
+
+test('a namespace in the server URL fills per Bot and needs no argument', () => {
+  const settings = mcp({ endpoint: 'https://memory.example.com/banks/{namespace}/mcp' });
+  assert.equal(endpointCarriesNamespace(settings.endpoint), true);
+  assert.equal(retainEndpoint(settings.endpoint, 'bot:alpha'), 'https://memory.example.com/banks/bot%3Aalpha/mcp');
+  const shown = previewRetainCall({ settings, bot: { slug: 'alpha', name: 'Alpha' }, namespace: 'bot:alpha', hasCredential: false });
+  assert.equal(shown!.url, 'https://memory.example.com/banks/bot%3Aalpha/mcp');
+  assert.deepEqual(Object.keys(shown!.arguments!), ['content'], 'no namespace argument when the URL carries it');
+});
+
 test('a dead or slow provider never throws and never blocks a turn', async () => {
   const unreachable = await deliverRetain({ settings: webhook(), payload: buildRetainPayload({ bot: { slug: 'a', name: 'A' }, namespace: 'bot:a', threadId: 't', runId: 'r', occurredAt: '2026-12-12T10:00:00Z', messages: [{ role: 'user', text: 'hi' }] }), fetchImpl: (async () => { throw new Error('ECONNREFUSED'); }) as typeof fetch });
   assert.deepEqual(unreachable, { ok: false, error: 'ECONNREFUSED' });
@@ -263,7 +360,10 @@ test('the routes refuse to enable retain before a preview, and keep two Bots apa
       Object.assign(target, patch);
       return target;
     },
-    vault: { get: async () => ({ password: 'vault-secret-value' }), list: async () => [{ id: 'vault-1', type: 'login', title: 'Memory token', hasPassword: true }] },
+    vault: { get: async () => ({ password: 'vault-secret-value' }), list: async () => [
+      { id: 'vault-1', type: 'login', title: 'Memory token', hasPassword: true, botCanRead: true },
+      { id: 'vault-2', type: 'login', title: 'Bank password', hasPassword: true, botCanRead: false },
+    ] },
     worker: { refresh: async () => true },
     send: (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); },
     readBody: async (req: any) => JSON.parse(await new Promise<string>((resolve, reject) => { let data = ''; req.on('data', (chunk: Buffer) => { data += chunk; }); req.on('end', () => resolve(data || '{}')); req.on('error', reject); })),
@@ -282,7 +382,7 @@ test('the routes refuse to enable retain before a preview, and keep two Bots apa
   assert.equal(state.status, 200);
   assert.equal(state.body.settings.provider, 'http-webhook');
   assert.equal(state.body.bot.namespace, 'bot:alpha');
-  assert.deepEqual(state.body.credentials, [{ id: 'vault-1', title: 'Memory token' }], 'only the id and label leave, never the token');
+  assert.deepEqual(state.body.credentials, [{ id: 'vault-1', title: 'Memory token' }], 'only a Vault login the owner marked readable is offered, and only by id and label');
 
   const shown = await api('/api/memory/external/preview', { method: 'POST', body: JSON.stringify({ slug: 'alpha' }) });
   assert.equal(shown.status, 200);
@@ -303,4 +403,19 @@ test('the routes refuse to enable retain before a preview, and keep two Bots apa
   const off = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: false }) });
   assert.equal(off.status, 200);
   assert.equal(off.body.bot.enabled, false);
+});
+
+test('the pinned fetch refuses link-local and plain http off this machine, and works on loopback', async (t) => {
+  for (const address of ['169.254.169.254', '::ffff:169.254.169.254', 'fd00:ec2::254', 'fe80::1']) assert.equal(blockedAddress(address), true, address);
+  assert.equal(blockedAddress('10.0.0.5'), false);
+  await assert.rejects(() => pinnedFetch('http://169.254.169.254/latest'), /link-local|Plain http/u);
+  await assert.rejects(() => pinnedFetch('http://192.168.1.20:8765/x'), /Plain http/u);
+
+  const server = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ auth: req.headers.authorization ?? null })); });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const port = (server.address() as AddressInfo).port;
+  const response = await pinnedFetch(`http://localhost:${port}/remember`, { method: 'POST', headers: { authorization: 'Bearer token' }, body: '{}' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { auth: 'Bearer token' }, 'the header travels, and the host resolves through the pin');
 });

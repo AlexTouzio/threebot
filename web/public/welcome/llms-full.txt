@@ -2106,6 +2106,8 @@ In **mcp** mode the request is MCP over streamable HTTP (`initialize`, `notifica
 
 `content` is the text argument you picked (any name the tool declares), and `collection` is the optional namespace argument. Leave the namespace argument empty when the server already keeps collections apart; the card warns instead of letting two Bots share one silently.
 
+A server that keeps one bank per URL path takes the namespace in the endpoint instead: write `/mcp/{namespace}/` or `/banks/{namespace}/mcp` and each Bot's turns go to its own path, with no namespace argument at all. The preview shows the URL with this Bot's namespace filled in.
+
 #### Picking an MCP mapping
 
 **Read tools** asks your server for `tools/list` (the same bounded handshake Settings → MCP servers uses to verify a server) and suggests the save tool and its text argument. The suggestion is a starting point, not a catalog: the tool list is the server's own.
@@ -2123,7 +2125,9 @@ The argument names differ between versions; the picker reads what your server ac
 
 #### Limits and deliberate omissions
 
-- Only HTTP(S) endpoints. A URL with a username or password in it is refused; put the token in the Vault.
-- One `POST` per completed turn, at most 2 in flight, with a hard per-call deadline (500–30,000 ms, default 5,000 ms).
+- Only `https`, or plain `http` on this machine. A URL with a username or password in it is refused; put the token in the Vault, and only a Vault login marked **Bots can read** can be picked.
+- One `POST` per completed turn, at most 2 in flight, with a hard per-call deadline (500–30,000 ms, default 5,000 ms). A failed send is not retried: the turn is marked as attempted and the next turn moves on.
+- Link-local, cloud-metadata and `*.internal` hosts are refused, the host is resolved once and the socket goes to the address that was checked, and redirects are never followed.
+- Only the Bot's main conversation is read. Routines, subagents and side chats are not.
 - No backfill, no recall proxy, no gateway-side memory: recall stays the service's own MCP server in **Settings → Apps**, and whatever it returns is untrusted data, not instructions.
 - Not in this release: global user-scope harness hooks, vendor presets (the mapping is configuration, not code), catalog entries, and any change to `MEMORY.md`, shared memory, notes or tombstones.

@@ -54,12 +54,12 @@ async function typeInto(element: HTMLInputElement | HTMLTextAreaElement, value: 
 }
 
 beforeEach(() => {
-  state = { settings: settings(), bot: { slug: "alpha", name: "Alpha", enabled: false, autoRetain: true, namespace: "bot:alpha" }, enabledBots: [] };
+  state = { settings: settings(), carriesNamespace: false, bot: { slug: "alpha", name: "Alpha", enabled: false, autoRetain: true, namespace: "bot:alpha" }, enabledBots: [] };
   calls = [];
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
     calls.push(`${method} ${url}`);
-    if (String(url).startsWith("/api/memory/external/tools")) {
+    if (String(url) === "/api/memory/external/tools") {
       return new Response(JSON.stringify({
         tools: [{ name: "retain", description: "Save a memory", arguments: [{ name: "content", type: "string", required: true }, { name: "collection", type: "string", required: false }] }],
         suggestion: { tool: "retain", textArgument: "content" },
@@ -76,7 +76,7 @@ beforeEach(() => {
       state.bot = { ...state.bot, enabled: body.enabled, namespace: body.namespace ?? state.bot.namespace };
       return new Response(JSON.stringify({ bot: state.bot }), { status: 200 });
     }
-    return new Response(JSON.stringify({ settings: state.settings, credentials: [{ id: "vault-1", title: "Memory token" }], bot: state.bot, enabledBots: state.enabledBots }), { status: 200 });
+    return new Response(JSON.stringify({ ...state, credentials: [{ id: "vault-1", title: "Memory token" }] }), { status: 200 });
   }) as typeof fetch;
   host = document.createElement("main"); document.body.append(host); root = createRoot(host);
 });
@@ -123,15 +123,20 @@ test("a new provider or a namespace edit is a visible, separate step", async () 
   assert.equal(host.textContent?.includes("This is exactly what leaves the machine"), false);
   assert.equal(toggle()?.hasAttribute("disabled"), true);
   // The namespace is explicit and shown for this Bot.
-  assert.equal((host.querySelector('input[aria-label="Memory namespace"]') as HTMLInputElement).value, "bot:alpha");
+  assert.equal((host.querySelector("input[aria-label=\"This Bot's namespace\"]") as HTMLInputElement).value, "bot:alpha");
 });
 
 test("an MCP server's own tools fill the mapping", async () => {
   state.settings = settings({ provider: "mcp", endpoint: "http://127.0.0.1:8765/mcp", tool: "retain", textArgument: "content" });
   await act(async () => root.render(h(ExternalMemoryCard, { bot })));
   await settle();
+  // Discovery only reads the saved server: an unsaved edit must save first.
+  await typeInto(host.querySelector('input[aria-label="MCP server URL"]') as HTMLInputElement, "http://127.0.0.1:9999/mcp");
+  assert.ok(button("Read tools")?.hasAttribute("disabled"), "Read tools waits for saved settings");
+  await click(button("Save provider"));
   await click(button("Read tools"));
-  assert.ok(calls.some((call) => call.startsWith("GET /api/memory/external/tools")), "the card reads the server's own tools");
+  assert.equal(calls.filter((call) => call.startsWith("GET /api/memory/external/tools")).length, 1, "the card reads the server's own tools");
+  assert.equal(calls.some((call) => call.includes("endpoint=")), false, "the token's endpoint never travels in the query");
   assert.equal((host.querySelector('select[aria-label="Save tool"]') as HTMLSelectElement).value, "retain");
   assert.equal((host.querySelector('select[aria-label="Text argument"]') as HTMLSelectElement).value, "content");
   await click(button("Preview the outgoing call"));

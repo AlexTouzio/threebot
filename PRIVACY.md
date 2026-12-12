@@ -70,7 +70,7 @@ Icons T3 Code finds itself come from T3 Code, which asks the MCP server it alrea
 
 **Off by default.** Nothing here runs until you choose a provider in a Bot's **Memory → External memory (Beta)** card, save it, look at the exact outgoing call under **Preview the outgoing call**, and only then turn on **Retain this Bot's completed turns** for that Bot. With no provider (`none`), the gateway opens no turn subscription, reads no conversation, and makes no network call. Settings → Privacy's usage stats are unrelated and stay independent.
 
-When you turn it on for a Bot, the gateway sends that Bot's **completed** turns to the endpoint you configured, and to nothing else. It never sends a turn that was still running, never sends older history, and never sends the same turn twice.
+When you turn it on for a Bot, the gateway sends that Bot's **completed** turns to the endpoint you configured, and to nothing else. Only the conversation you have with the Bot is read: routines, subagents and side chats are never retained. It never sends a turn that was still running, never sends older history, and never sends the same turn twice — a per-Bot watermark remembers how far each Bot has been sent, even after the notebook of turn ids is trimmed.
 
 ### What a turn contains
 
@@ -124,7 +124,9 @@ This is pattern matching over text Threebot already has, not a guarantee. If a B
 
 ### Credentials
 
-A token is read from the Vault at send time (the login you pick in the card) and sent as `Authorization: Bearer …`. It is never written to `settings.json`, `bot.json`, a log or a page; the preview shows `Bearer [Vault token]`, never the value. Settings hold only the Vault item's id.
+A token is read from the Vault at send time (the login you pick in the card) and sent as `Authorization: Bearer …`. Only Vault logins marked **Bots can read** are offered, because that is the flag a login already carries for "a program may use this", and nothing else is. It is never written to `settings.json`, `bot.json`, a log or a page; the preview shows `Bearer [Vault token]`, never the value. Settings hold only the Vault item's id, so the settings file — which syncs between your machines — carries no secret.
+
+The endpoint must be `https`, or plain `http` on this machine only. Link-local, cloud-metadata and `*.internal` addresses are refused, the host is resolved once and the connection goes to the address that was checked, and redirects are refused, so a memory server cannot quietly become a request somewhere else.
 
 ### What happens after it leaves
 

@@ -13,9 +13,10 @@ import path from "node:path";
 import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 import {
   RETAIN_SAMPLE_MESSAGES, botNamespace, buildRetainPayload, externalMemoryBotConfig, externalMemorySettings, namespaceConflict,
-  retainEnabled, type ExternalMemoryBotConfig, type ExternalMemorySettings, type RetainMessage, type RetainPayload,
+  retainEnabled, retainEndpoint, type ExternalMemoryBotConfig, type ExternalMemorySettings, type RetainMessage, type RetainPayload,
 } from "../shared/external-memory.mts";
 import { callRetainTool } from "./mcp-retain.mts";
+import { pinnedFetch } from "./external-fetch.mts";
 
 /** A thread from T3's shell subscription. */
 type ShellThread = { id: string; projectId?: string | null; updatedAt?: string | null };
@@ -43,7 +44,11 @@ export type RetainProjection = {
   visibleTurnItems?: ProjectionItem[] | null;
 };
 
-export type RetainBot = { slug: string; name: string; projectId?: string | null; mainThreadId?: string | null; externalMemory?: ExternalMemoryBotConfig };
+export type RetainBot = {
+  slug: string; name: string; mainThreadId?: string | null; externalMemory?: ExternalMemoryBotConfig;
+  /** Where a placed or adopted Bot's conversation lives on another machine. */
+  placements?: Record<string, { mainThreadId?: string } | undefined>;
+};
 
 const TURN_ID = /^[\w:%.-]{1,300}$/;
 const TERMINAL_RUN = "completed";
@@ -121,9 +126,10 @@ export function previewRetainCall({ settings, bot, namespace, hasCredential }: {
   });
   const headers = { "content-type": "application/json", ...(settings.credentialId ? { authorization: hasCredential ? "Bearer [Vault token]" : "Bearer [missing Vault item]" } : {}) };
   const note = "Your memory service may run its own model over the text it receives and bill you for it. Text Threebot already recognizes as a secret is masked.";
-  if (settings.provider === "http-webhook") return { transport: "http-webhook", method: "POST", url: settings.endpoint, headers, body: payload, note };
+  const url = retainEndpoint(settings.endpoint, namespace);
+  if (settings.provider === "http-webhook") return { transport: "http-webhook", method: "POST", url, headers, body: payload, note };
   return {
-    transport: "mcp", method: "POST", url: settings.endpoint, headers, tool: settings.tool,
+    transport: "mcp", method: "POST", url, headers, tool: settings.tool,
     arguments: { [settings.textArgument]: payload.text, ...(settings.namespaceArgument ? { [settings.namespaceArgument]: namespace } : {}) },
     note,
   };
@@ -140,7 +146,7 @@ async function withDeadline<T>(timeoutMs: number, work: (signal: AbortSignal) =>
 }
 
 /** One delivery. Never throws: a provider that is down, slow, or wrong must not affect a turn. */
-export async function deliverRetain({ settings, payload, token, fetchImpl = fetch, logger = () => {} }: {
+export async function deliverRetain({ settings, payload, token, fetchImpl = pinnedFetch, logger = () => {} }: {
   settings: ExternalMemorySettings;
   payload: RetainPayload;
   token?: string | null;
@@ -149,15 +155,16 @@ export async function deliverRetain({ settings, payload, token, fetchImpl = fetc
 }): Promise<{ ok: boolean; error?: string }> {
   if (settings.provider === "none") return { ok: false, error: "off" };
   const headers: Record<string, string> = { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) };
+  const endpoint = retainEndpoint(settings.endpoint, payload.namespace);
   try {
     if (settings.provider === "http-webhook") {
-      const response = await withDeadline(settings.timeoutMs, (signal) => fetchImpl(settings.endpoint, { method: "POST", headers, body: JSON.stringify(payload), signal }));
+      const response = await withDeadline(settings.timeoutMs, (signal) => fetchImpl(endpoint, { method: "POST", headers, body: JSON.stringify(payload), signal, redirect: "error" }));
       await response.body?.cancel().catch(() => {});
       if (!response.ok) { logger(`external memory: webhook answered HTTP ${response.status}`); return { ok: false, error: `HTTP ${response.status}` }; }
       return { ok: true };
     }
     await withDeadline(settings.timeoutMs, () => callRetainTool(
-      { endpoint: settings.endpoint, headers, timeoutMs: settings.timeoutMs, fetchImpl },
+      { endpoint, headers, timeoutMs: settings.timeoutMs, fetchImpl },
       settings.tool,
       { [settings.textArgument]: payload.text, ...(settings.namespaceArgument ? { [settings.namespaceArgument]: payload.namespace } : {}) },
     ));
@@ -174,7 +181,11 @@ export async function deliverRetain({ settings, payload, token, fetchImpl = fetc
 /** The bearer token a provider is called with, read from the Vault when one is configured. */
 export type RetainVault = { get(id: string, options: { reveal: true }): Promise<{ password?: unknown } | null> };
 
-type RetainState = { version: 1; since: string; retained: string[] };
+/**
+ * What was already sent. `watermarks` is the newest turn time handled per Bot: trimming `retained`
+ * can then never re-send an evicted turn, because everything up to the watermark is done.
+ */
+type RetainState = { version: 2; since: string; watermarks: Record<string, string>; retained: string[] };
 
 export function createExternalMemoryWorker({
   rpc, getSettings, listBots, vault, file, timeoutMs = 15_000, now = () => new Date().toISOString(),
@@ -192,6 +203,8 @@ export function createExternalMemoryWorker({
   retryMs?: number;
 }) {
   let state: RetainState | null = null;
+  // When retain began on this gateway: a turn that ended before it is history, not a new memory.
+  const startedAt = now();
   let queue: Promise<unknown> = Promise.resolve();
   const retained = new Set<string>();
   let connection: RetainRpcClient | null | undefined;
@@ -212,15 +225,20 @@ export function createExternalMemoryWorker({
   };
   async function load(): Promise<void> {
     if (state) return;
+    const empty = (): RetainState => ({ version: 2, since: startedAt, watermarks: {}, retained: [] });
     // This file only remembers what was already sent: an unreadable one starts empty, never blocks a turn.
     try {
-      const value = JSON.parse(await fs.readFile(file, "utf8")) as RetainState;
-      state = value && value.version === 1 && Array.isArray(value.retained) ? value : { version: 1, since: now(), retained: [] };
+      const value = JSON.parse(await fs.readFile(file, "utf8")) as Partial<RetainState> & { version?: number };
+      state = value && Array.isArray(value.retained) && typeof value.since === "string"
+        ? { version: 2, since: value.since, watermarks: value.watermarks && typeof value.watermarks === "object" ? value.watermarks : {}, retained: value.retained }
+        : empty();
     } catch {
-      state = { version: 1, since: now(), retained: [] };
+      state = empty();
     }
     for (const id of state.retained) retained.add(id);
   }
+  /** Wait for the file before the first eligibility check: an unloaded state must never decide a turn. */
+  const ready = () => serial(async () => {});
   async function persist(): Promise<void> {
     if (!state) return;
     state.retained = [...retained].slice(-MAX_RETAINED_IDS);
@@ -244,26 +262,37 @@ export function createExternalMemoryWorker({
     } catch { return null; }
   }
 
+  /** The thread a Bot actually talks in. Side chats, routines and subagents are never retained. */
+  function ownsThread(bot: RetainBot, threadId: string): boolean {
+    if (bot.mainThreadId === threadId) return true;
+    return Object.values(bot.placements ?? {}).some((placement) => placement?.mainThreadId === threadId);
+  }
+
   /** One changed thread: find its Bot, read the projection, send the turns that are new. */
   async function retainThread(thread: ShellThread): Promise<void> {
-    const bot = (await listBots()).find((candidate) =>
-      retainEnabled(externalMemoryBotConfig(candidate.externalMemory)) &&
-      ((thread.projectId && candidate.projectId === thread.projectId) || candidate.mainThreadId === thread.id));
+    const bot = (await listBots()).find((candidate) => retainEnabled(externalMemoryBotConfig(candidate.externalMemory)) && ownsThread(candidate, thread.id));
     if (!bot) return;
     const settings_ = await settings();
     if (settings_.provider === "none") return;
     const active = connection;
     if (!active) return;
+    // The watermarks must be on hand before anything is judged new: load first, then read.
+    await ready();
     const projection = await bounded(active.call("orchestration.getThreadProjection", { threadId: thread.id }, timeoutMs)) as RetainProjection | null;
     const config = externalMemoryBotConfig(bot.externalMemory);
-    const since = state?.since ?? now();
+    const watermark = state!.watermarks[bot.slug] ?? state!.since;
     const token = await tokenFor(settings_);
     for (const payload of collectRetainedTurns({ projection, bot, config, threadId: thread.id, now })) {
-      if (retained.has(payload.turnId) || payload.occurredAt < since) continue;
+      if (retained.has(payload.turnId) || payload.occurredAt < watermark) continue;
       await deliverRetain({ settings: settings_, payload, token, fetchImpl, logger });
       // Marked whichever way it went: a dead provider is not hammered with the same turn, and the
       // next turn moves on. Fail-open means a lost memory write never blocks a conversation.
-      await serial(async () => { retained.add(payload.turnId); await persist(); });
+      await serial(async () => {
+        retained.add(payload.turnId);
+        const current = state!.watermarks[bot.slug];
+        if (!current || payload.occurredAt > current) state!.watermarks[bot.slug] = payload.occurredAt;
+        await persist();
+      });
     }
   }
 
@@ -358,6 +387,8 @@ export function createExternalMemoryWorker({
   return {
     refresh,
     start: refresh,
+    /** For tests: resolve once the id file has been read. */
+    ready,
     stop,
     close: stop,
     /** For tests and diagnostics: the ids already sent, and the bot that would own a thread. */
