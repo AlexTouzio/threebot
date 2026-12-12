@@ -142,6 +142,9 @@ export const IMPORT_LIMITS = {
   // A skill folder is read under the very caps its projection enforces (`bot-skills-sync.mts`): read past them,
   // the folder would be written and then refused by the sync, so a Bot would keep a skill no harness reads.
   skillDepth: SYNC_MAX_DEPTH, skillFiles: SYNC_MAX_FILES_PER_SKILL, skillBytes: SYNC_MAX_SKILL_BYTES,
+  // Files one skill folder may list before the importer stops looking. A folder a script filled with hundreds of
+  // thousands of entries costs the same as one with a couple of thousand, and 49 of them come over anyway.
+  skillScan: 2000,
 } as const;
 const TEXT_FILE = /\.(md|markdown|txt|json)$/i;
 /** Text, code, configuration and templates a skill may ship beside its `SKILL.md`; anything else stays behind. */
@@ -149,6 +152,24 @@ const SKILL_SUPPORT_FILE = /\.(md|markdown|txt|rst|py|sh|bash|zsh|js|mjs|cjs|ts|
 /** Names that usually hold keys, tokens or databases: never read, only reported, so they can go to the Vault. */
 const SECRET_FILE = /^(?:\.env(?:\..*)?|.*\.env|auth\.json|state\.db.*|credentials.*|secrets?\.(?:json|ya?ml|toml|ini|cfg|txt|env)|tokens?\.(?:json|ya?ml|toml|ini|txt)|.*\.(?:db|db-wal|db-shm|sqlite\d?|sqlite\d?-.*|key|pem|p12|pfx|crt|keystore))$/i;
 export const isSecretFileName = (name: string) => SECRET_FILE.test(name);
+
+/** A character before a mention: `a.py` inside `data.py` is another file, `./scripts/a.py` names this one. */
+const MENTION_BEFORE = /[a-z0-9_.-]/;
+/** A character after it: `z.pyc` doesn't mention `z.py`, while `z.py.` at the end of a sentence is fine. */
+const MENTION_AFTER = /[a-z0-9_-]/;
+
+/**
+ * Whether `lowerText` mentions `lowerNeedle` as a whole token: the paths and names a `SKILL.md` talks about.
+ * `indexOf` in a loop, so no `SKILL.md` can make this expensive, with a boundary check on each side so `a.py`
+ * is never found inside `data.py`. Both sides come in lowercased: a skill's text is folded once, not per file.
+ */
+function mentionsToken(lowerText: string, lowerNeedle: string): boolean {
+  if (!lowerNeedle) return false;
+  for (let at = lowerText.indexOf(lowerNeedle); at !== -1; at = lowerText.indexOf(lowerNeedle, at + 1)) {
+    if (!MENTION_BEFORE.test(lowerText[at - 1] ?? "") && !MENTION_AFTER.test(lowerText[at + lowerNeedle.length] ?? "")) return true;
+  }
+  return false;
+}
 
 export function defaultWorkspaceRoot(source: WorkspaceSource, home = os.homedir()) {
   return source === "openclaw" ? path.join(home, ".openclaw", "workspace") : path.join(home, ".hermes");
@@ -367,17 +388,24 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
    * or an image, a folder that would fold into another name, a path deeper than the projection reads, or one
    * past the file and byte caps a canonical skill is held to (`SYNC_MAX_*`). Only `SKILL.md` itself is skipped
    * without a word: it was read in the first pass.
+   *
+   * The folder is listed before any body is read, so a skill with more files than the caps allow keeps the ones
+   * its `SKILL.md` mentions: by their path first, then by their name, then the rest, alphabetical in each group.
+   * Its text is the `SKILL.md` read in the first pass.
    */
-  async function skillFilesIn(dir: string, skillTextBytes: number): Promise<ImportedSkillFile[]> {
+  async function skillFilesIn(dir: string, skillText: string, skillTextBytes: number): Promise<ImportedSkillFile[]> {
     const out: ImportedSkillFile[] = [];
     // Two paths that one filesystem keeps apart and another folds into one can't be projected faithfully.
     const taken = new Set<string>(["skill.md"]);
     const folders = new Set<string>();
-    let count = 1, skillBytes = skillTextBytes;
+    type Candidate = { target: string; relative: string; name: string; index: number };
+    const candidates: Candidate[] = [];
+    let full = false;
     const walk = async (folder: string, prefix: string, depth: number): Promise<void> => {
       // `depth` is how many folders sit between the skill and this one, so a file here has `depth + 1` segments.
       const listed = await entries(folder);
       for (const name of listed.files) {
+        if (full) return;
         const target = path.join(folder, name);
         const relative = prefix ? `${prefix}/${name}` : name;
         if (!prefix && name === "SKILL.md") continue;
@@ -386,17 +414,16 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
         const problem = skillSegmentProblem(name);
         if (problem) { note(target, "unsupported"); continue; }
         if (depth + 1 > IMPORT_LIMITS.skillDepth) { note(target, "unsupported"); continue; }
-        if (count >= IMPORT_LIMITS.skillFiles) { note(target, "limit", "skill-file"); continue; }
         if (taken.has(folded) || folders.has(folded)) { note(target, "unsupported"); continue; }
+        if (isSecretFileName(name)) { note(target, "secret"); continue; }
+        if (!SKILL_SUPPORT_FILE.test(name)) { note(target, "unsupported"); continue; }
+        // Listing a folder is cheap; reading every body in a folder of a million entries is not.
+        if (candidates.length >= IMPORT_LIMITS.skillScan) { note(target, "limit", "skill-file"); full = true; return; }
         taken.add(folded);
-        const value = await text(target, "skill-file", SKILL_SUPPORT_FILE, IMPORT_LIMITS.skillBytes - skillBytes);
-        if (value === null) continue;
-        const size = Buffer.byteLength(value);
-        if (skillBytes + size > IMPORT_LIMITS.skillBytes) { note(target, "limit", "skill-file"); continue; }
-        count++; skillBytes += size;
-        out.push({ path: relative, text: value });
+        candidates.push({ target, relative, name, index: candidates.length });
       }
       for (const name of listed.dirs) {
+        if (full) return;
         const target = path.join(folder, name);
         const relative = prefix ? `${prefix}/${name}` : name;
         // A folder is not a skill file: it is reported once and never counted as one.
@@ -408,7 +435,31 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
       }
     };
     await walk(dir, "", 0);
-    return out;
+
+    // What `SKILL.md` talks about is what a Bot will reach for, so it is read first. The sort is stable within a
+    // group: the alphabetical order the folder was listed in is kept, so the same skill imports the same way.
+    const lower = skillText.toLowerCase();
+    const ordered = candidates
+      .map((candidate) => ({
+        ...candidate,
+        priority: mentionsToken(lower, candidate.relative.toLowerCase()) ? 0
+          : mentionsToken(lower, candidate.name.toLowerCase()) ? 1 : 2,
+      }))
+      .sort((a, b) => a.priority - b.priority || a.index - b.index);
+
+    let count = 1, skillBytes = skillTextBytes;
+    for (const candidate of ordered) {
+      if (count >= IMPORT_LIMITS.skillFiles) { note(candidate.target, "limit", "skill-file"); continue; }
+      // A file that turns out to be a binary or too large takes no slot: the next one gets its chance.
+      const value = await text(candidate.target, "skill-file", SKILL_SUPPORT_FILE, IMPORT_LIMITS.skillBytes - skillBytes);
+      if (value === null) continue;
+      const size = Buffer.byteLength(value);
+      if (skillBytes + size > IMPORT_LIMITS.skillBytes) { note(candidate.target, "limit", "skill-file"); continue; }
+      count++; skillBytes += size;
+      out.push({ path: candidate.relative, text: value });
+    }
+    // `skill.files` reads like the folder it came from, whatever order the files had to be read in.
+    return out.sort((a, b) => a.path.localeCompare(b.path));
   }
 
   /** Pass 2 for one Bot: the support files of each skill folder, in the order its skills were found. */
@@ -416,7 +467,7 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
     const skills: ImportedSkill[] = found.map((skill) => ({ name: skill.name, text: skill.text }));
     for (const [index, skill] of found.entries()) {
       if (!skill.sourceDir) continue;
-      const files = await skillFilesIn(skill.sourceDir, Buffer.byteLength(skill.text));
+      const files = await skillFilesIn(skill.sourceDir, skill.text, Buffer.byteLength(skill.text));
       if (files.length) skills[index].files = files;
     }
     return skills;
@@ -573,7 +624,7 @@ export async function previewHermes(rawRoot: string, allowedRoots: readonly stri
     fs.own(bot.draft.key);
     for (const [index, skill] of bot.found.entries()) {
       if (!skill.sourceDir) continue;
-      const files = await fs.skillFilesIn(skill.sourceDir, Buffer.byteLength(bot.skills[index].text));
+      const files = await fs.skillFilesIn(skill.sourceDir, skill.text, Buffer.byteLength(skill.text));
       if (files.length) bot.skills[index].files = files;
     }
     fs.own(null);

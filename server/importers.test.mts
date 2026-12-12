@@ -386,6 +386,87 @@ test("Hermes: a skill is held to the caps its projection reads with, and says wh
   assert.deepEqual([draft.skillFiles, draft.skippedSkillFiles], [49 + 8 + 1, 11 + 1], "a folder is never counted as a skill file");
 });
 
+test("Hermes: a skill over the 50-file cap keeps the files its SKILL.md mentions", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  const dir = path.join(sena, "skills", "wide");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  // 49 references fill every slot a support file may take; the scripts sort after them, so alphabetical order
+  // alone would leave the files the skill actually talks about behind.
+  const refs = Array.from({ length: 49 }, (_, n) => `ref-${String(n).padStart(2, "0")}.md`);
+  await mkdir(path.join(dir, "references"), { recursive: true });
+  for (const name of refs) await writeFile(path.join(dir, "references", name), `Reference ${name}.`);
+  await put(path.join(dir, "scripts", "z-helper.py"), "print('helper')\n");
+  await put(path.join(dir, "scripts", "z-rel.py"), "print('rel')\n");
+  await put(path.join(dir, "scripts", "z-runner.py"), "print('runner')\n");
+  await put(path.join(dir, "scripts", "z-unused.py"), "print('unused')\n");
+  // Two names that only look mentioned: `a.py` inside `data.py` and `late.md` inside `mylate.md`.
+  await put(path.join(dir, "zz", "a.py"), "print('a')\n");
+  await put(path.join(dir, "zz", "late.md"), "Late.\n");
+  await put(path.join(dir, "SKILL.md"), [
+    "---", "name: wide", "---", "# Wide",
+    "Run `./scripts/z-runner.py` first, then `scripts/z-rel.py`, and `z-helper.py` once the table is ready.",
+    "The sample data sits in data.py and the page template in mylate.md; neither one ships with this skill.",
+  ].join("\n"));
+
+  const draft = (await previewHermes(path.join(home, ".hermes"), [home])).bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  const files = (draft.skills.find((skill) => skill.name === "wide")?.files ?? []).map((file) => file.path);
+  assert.deepEqual(files.filter((file) => file.startsWith("scripts/")), ["scripts/z-helper.py", "scripts/z-rel.py", "scripts/z-runner.py"],
+    "the files SKILL.md mentions take their slots before the references, by path or by name");
+  const kept = refs.slice(0, 46).map((name) => `references/${name}`);
+  assert.deepEqual(files, [...kept, "scripts/z-helper.py", "scripts/z-rel.py", "scripts/z-runner.py"],
+    "what's left of the 49 slots goes alphabetically, and skill.files keeps the folder's own order");
+  assert.equal(files.length + 1, IMPORT_LIMITS.skillFiles, "SKILL.md plus 49 is still all a skill may hold");
+  const reasons = new Map(draft.skipped.map((skip) => [skip.path, skip.reason]));
+  const at = (relative: string) => `profiles/sena/skills/wide/${relative}`;
+  for (const left of [...refs.slice(46).map((name) => `references/${name}`), "scripts/z-unused.py", "zz/a.py", "zz/late.md"]) {
+    assert.equal(reasons.get(at(left)), "limit", `${left} is left out for the cap, not for being mentioned`);
+  }
+  assert.equal(reasons.get(at("references/ref-45.md")), undefined, "the last reference that fits is kept");
+  assert.deepEqual([draft.skillFiles, draft.skippedSkillFiles], [49, 6], "what came over and what the cap left, counted once each");
+});
+
+test("Hermes: two skill files whose names fold into one come over once, the second reported", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  const dir = path.join(sena, "skills", "folded");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(dir, "SKILL.md"), "Folded names.");
+  await put(path.join(dir, "references", "Ref.md"), "Upper.");
+  // A filesystem that folds case keeps the first file where this test needs two: nothing to check there.
+  try { await writeFile(path.join(dir, "references", "ref.md"), "Lower.", { flag: "wx" }); }
+  catch { return t.skip("this filesystem folds file names"); }
+
+  const draft = (await previewHermes(path.join(home, ".hermes"), [home])).bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  const kept = draft.skills.find((skill) => skill.name === "folded")?.files?.map((file) => file.path) ?? [];
+  assert.equal(kept.length, 1, "only one of the two names comes over");
+  const other = kept[0] === "references/Ref.md" ? "references/ref.md" : "references/Ref.md";
+  const reasons = new Map(draft.skipped.map((skip) => [skip.path, skip.reason]));
+  assert.equal(reasons.get(`profiles/sena/skills/folded/${other}`), "unsupported", "the second name is reported, never quietly overwritten");
+  assert.deepEqual([draft.skillFiles, draft.skippedSkillFiles], [1, 0], "a name left out for folding is not a support file the cap took");
+});
+
+test("Hermes: a skill folder of thousands of files stops being listed, so a huge folder costs the same as a big one", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  const dir = path.join(sena, "skills", "huge");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(dir, "SKILL.md"), "Huge folder.");
+  const names = Array.from({ length: IMPORT_LIMITS.skillScan + 10 }, (_, n) => `f${String(n).padStart(4, "0")}.md`);
+  await mkdir(path.join(dir, "references"), { recursive: true });
+  for (const name of names) await writeFile(path.join(dir, "references", name), `File ${name}.`);
+
+  const draft = (await previewHermes(path.join(home, ".hermes"), [home])).bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  const files = draft.skills.find((skill) => skill.name === "huge")?.files?.map((file) => file.path) ?? [];
+  assert.deepEqual(files, names.slice(0, 49).map((name) => `references/${name}`), "the first 49 alphabetical files, as before");
+  // 49 read, the rest of the listed ones reported as left out by the cap, plus the entry that hit the scan cap.
+  assert.deepEqual([draft.skillFiles, draft.skippedSkillFiles], [49, IMPORT_LIMITS.skillScan + 1 - 49], "the entries past the scan cap are never looked at");
+  assert.equal(draft.skippedTruncated, true, "the retained list has room for 500, the counts still add up");
+});
+
 test("Hermes: a skill's subfolders are read under the importer's rules, so secrets and binaries stay behind", async (t) => {
   const home = await folder(t);
   const outside = await folder(t);
