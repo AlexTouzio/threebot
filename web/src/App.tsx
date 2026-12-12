@@ -303,7 +303,7 @@ function Shell() {
               {remoteLinked && activeThreadId
                 ? <RemoteThread bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />
                 : <Chat bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />}
-              {detailsOpen && <div data-popover={narrow || undefined} className={narrow ? "fixed inset-0 z-40 flex justify-end bg-[var(--overlay)]" : "contents"} onClick={(event) => { if (narrow && event.target === event.currentTarget) setDetailsOpen(false); }}>
+              {detailsOpen && <div data-popover={narrow || undefined} className={narrow ? "absolute inset-0 z-40 flex justify-end bg-[var(--overlay)]" : "contents"} onClick={(event) => { if (narrow && event.target === event.currentTarget) setDetailsOpen(false); }}>
                 {!narrow && <ColumnDivider key="divider" column="details" />}
                 <LazyDetails key="details" bot={bot} threadId={remoteLinked ? botMainThreadKey(bot) : activeThreadId} />
               </div>}

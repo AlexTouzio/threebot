@@ -72,6 +72,9 @@ export function trackAppViewport(win: Window = window): () => void {
   visual.addEventListener("resize", update);
   visual.addEventListener("scroll", update);
   win.addEventListener("resize", update);
+  // Home Screen apps can resume with new geometry without a viewport resize.
+  win.addEventListener("pageshow", update);
+  win.document.addEventListener("visibilitychange", update);
   win.addEventListener("focusin", update);
   win.addEventListener("focusout", update);
   mobile.addEventListener("change", update);
@@ -80,6 +83,8 @@ export function trackAppViewport(win: Window = window): () => void {
     visual.removeEventListener("resize", update);
     visual.removeEventListener("scroll", update);
     win.removeEventListener("resize", update);
+    win.removeEventListener("pageshow", update);
+    win.document.removeEventListener("visibilitychange", update);
     win.removeEventListener("focusin", update);
     win.removeEventListener("focusout", update);
     mobile.removeEventListener("change", update);

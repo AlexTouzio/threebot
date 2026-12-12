@@ -192,6 +192,15 @@ test('the landing page ships an interactive Model Picker with latest Claude, Cod
 
 test('the roadmap page shows upcoming Soon™ work and dated shipped releases with live stars', () => {
   const html = read('roadmap/index.html');
+  const statuses = Array.from(html.matchAll(/<article\b[^>]*data-status="([^"]+)"/g), (match) => match[1]);
+  for (const filter of ['all', 'upcoming', 'shipped']) {
+    const count = statuses.filter((status) => filter === 'all' || status === filter).length;
+    assert.ok(count > 0);
+    assert.ok(html.includes(`data-count-${filter}>${count}</span>`), `static ${filter} count matches the timeline`);
+  }
+  for (const path of ['labels/help%20wanted', 'blob/main/CONTRIBUTING.md', 'issues/new?template=proposal.yml']) {
+    assert.ok(html.includes(`href="https://github.com/swk-tools/threebot/${path}"`), path);
+  }
   has(html, /data-filter="upcoming"/, 'upcoming filter');
   has(html, /data-filter="shipped"/, 'shipped filter');
   has(html, /Soon&trade;/, 'Soon™ badge');

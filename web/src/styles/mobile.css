@@ -8,6 +8,8 @@
     inset: var(--app-top, 0px) 0 auto;
     height: var(--app-height, 100%);
   }
+  /* Full-screen Details and setup belong inside the padded root, including above a keyboard. */
+  .app-shell { position: relative; }
   /* The keyboard covers the home indicator: the composer sits right on the keyboard. */
   html[data-keyboard] #root { padding-bottom: 0; }
   /* 16px inputs stop iOS and Android from zooming in on focus. */
@@ -377,7 +379,7 @@
   .app-shell > main,
   .app-shell .mobile-home,
   .app-shell :is(main, .mobile-home) .overflow-y-auto { touch-action: pan-y pinch-zoom; }
-  .app-shell[data-edge-swipe] { position: relative; overflow: hidden; }
+  .app-shell[data-edge-swipe] { overflow: hidden; }
   .app-shell[data-edge-swipe="back"] > main {
     position: relative; z-index: 2; transform: translateX(var(--edge-offset, 0px)); will-change: transform;
     box-shadow: -10px 0 28px rgb(0 0 0 / calc(.28 * (1 - var(--edge-progress, 0))));

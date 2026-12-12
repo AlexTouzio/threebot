@@ -1,41 +1,18 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { after, before, describe, test } from 'node:test';
 import { WebSocket } from 'ws';
+import { startTestGateway } from '../scripts/fixture-gateway.mts';
 import { exposureConfig, landingPath } from './exposure.mts';
 
-// Fixture directories and an unreachable T3 only. Nothing real is read or changed.
-async function startGateway(env: Record<string, string>) {
-  const root = await mkdtemp(path.join(tmpdir(), 'exposure-'));
-  await mkdir(path.join(root, 'bots'), { recursive: true });
-  await mkdir(path.join(root, 'dist/welcome/img'), { recursive: true });
-  await writeFile(path.join(root, 'dist/index.html'), 'APP SHELL');
-  await writeFile(path.join(root, 'dist/welcome/index.html'), 'LANDING');
-  await writeFile(path.join(root, 'dist/welcome/img/ball.webp'), 'BALL');
-  // Port 0 for both: the gateway binds free ports itself and prints them, so no other test can take one
-  // between a choice here and the bind.
-  const child = spawn(process.execPath, [fileURLToPath(new URL('./gateway.mts', import.meta.url))], {
-    env: {
-      PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, 'codex'), HOST: '127.0.0.1', PORT: '0',
-      BOTS_ROOT: path.join(root, 'bots'), STATIC_DIR: path.join(root, 'dist'), T3_URL: 'http://127.0.0.1:1', T3_TOKEN: 'fixture-only',
-      BOT_MCP_TOKEN: 'fixture-only', BOT_PASSWORD: '', VAULT_FILE: path.join(root, 'vault.enc'), VAULT_KEY_FILE: path.join(root, 'vault-key'),
-      CF_ACCESS_TEAM_DOMAIN: 'fixture.invalid', CF_ACCESS_AUD: 'fixture', CF_ACCESS_EMAILS: 'me@example.com',
-      TAILNET_PORT: '0', TAILNET_USERS: 'me@example.com', ...env,
-    }, stdio: ['ignore', 'pipe', 'ignore'],
-  });
-  const { port, tailnet } = await new Promise<{ port: number; tailnet: number }>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('fixture gateway did not start')), 8000);
-    let seen = '';
-    child.stdout.on('data', (data) => { seen += data; const main = /bot gateway on http:\/\/[^:]+:(\d+) /.exec(seen), tail = /tailnet listener on [^:]+:(\d+)\r?\n/.exec(seen);
-      if (main && tail) { clearTimeout(timeout); resolve({ port: Number(main[1]), tailnet: Number(tail[1]) }); } });
-    child.once('exit', (code) => reject(new Error(`gateway exited ${code}`)));
-  });
-  return { port, tailnet, stop: async () => { child.removeAllListeners('exit'); child.kill(); await once(child, 'exit').catch(() => {}); await rm(root, { recursive: true, force: true }); } };
+function startGateway(env: Record<string, string>) {
+  return startTestGateway(async (root) => {
+    await mkdir(path.join(root, 'dist/welcome/img'), { recursive: true });
+    await writeFile(path.join(root, 'dist/index.html'), 'APP SHELL');
+    await writeFile(path.join(root, 'dist/welcome/index.html'), 'LANDING');
+    await writeFile(path.join(root, 'dist/welcome/img/ball.webp'), 'BALL');
+  }, env);
 }
 const get = (port: number, url: string, headers: Record<string, string> = {}, method = 'GET') => fetch(`http://127.0.0.1:${port}${url}`, { headers, method, redirect: 'manual' });
 const you = { 'tailscale-user-login': 'me@example.com' };
@@ -49,7 +26,7 @@ const socketStatus = (port: number, headers: Record<string, string>) => new Prom
 describe('landing-only mode', () => {
   let gateway: Awaited<ReturnType<typeof startGateway>>;
   before(async () => { gateway = await startGateway({ PUBLIC_LANDING_ONLY: 'true', APP_URL: 'https://bot.example.com' }); });
-  after(() => gateway.stop());
+  after(() => gateway?.stop());
 
   test('the public port shows the landing page and nothing else', async () => {
     assert.equal(await (await get(gateway.port, '/')).text(), 'LANDING');

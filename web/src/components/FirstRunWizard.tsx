@@ -915,7 +915,7 @@ export function FirstRunWizard({
       aria-label={t("setup.wizard.dialogAria")}
       data-step={step ?? "checking"}
       data-accent={tinted ? accentHex : undefined}
-      className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-app text-fg lg:flex-row"
+      className="absolute inset-0 z-50 flex flex-col overflow-hidden bg-app text-fg lg:flex-row"
       style={style}
     >
       {/* Persistent setup rail on desktop */}

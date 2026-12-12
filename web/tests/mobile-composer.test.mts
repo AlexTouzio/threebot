@@ -435,6 +435,43 @@ test("a new line in a list item continues the list: Enter on mobile, Shift+Enter
   await runtime.act(async () => sends[0].resolve({ sequence: 1 }));
 });
 
+test("Android Back without change or cancel gives the next attachment attempt a fresh input", async () => {
+  await render();
+  const findInput = (label: string) => host.querySelector(`input[aria-label="${label}"]`);
+  const menuItem = (label: string) => [...host.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent.trim() === label);
+  for (const [action, label, name, mime] of [
+    ["Choose File", "Files", "report.txt", "text/plain"],
+    ["Photo or Video", "Photo library", "photo.png", "image/png"],
+    ["Take Photo", "Take photo", "camera.jpg", "image/jpeg"],
+  ]) {
+    const before = uploads.length;
+    await click(actions());
+    const pending = findInput(label);
+    const otherLabel = label === "Files" ? "Photo library" : "Files";
+    const untouched = findInput(otherLabel);
+    await click(menuItem(action));
+    // The native picker closes without delivering any DOM event. Only reopening + ends the wait.
+    assert.equal(findInput(label), pending);
+    await click(actions());
+    const fresh = findInput(label);
+    assert.notEqual(fresh, pending, action);
+    assert.equal(findInput(otherLabel), untouched);
+    assert.equal(uploads.length, before);
+    let clicked = false;
+    fresh.click = () => { clicked = true; };
+    await click(menuItem(action));
+    assert.ok(clicked);
+    await runtime.act(async () => {
+      const transfer = new window.DataTransfer();
+      transfer.items.add(file(name, mime));
+      fresh.files = transfer.files;
+      fresh.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    await finishUpload(before);
+    assert.equal(attachments().length, before + 1);
+  }
+});
+
 test("attachment inputs avoid hidden, click before closing the menu, and remount after every pick and cancel", async () => {
   await render();
   const findInput = (label: string) => host.querySelector(`input[aria-label="${label}"]`);

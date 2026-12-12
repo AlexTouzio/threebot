@@ -1,55 +1,42 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, writeFile, rm, utimes } from "node:fs/promises";
+import { mkdir, stat, writeFile, utimes } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { WebSocket, WebSocketServer } from "ws";
+import { startTestGateway } from "../scripts/fixture-gateway.mts";
 
 // The real gateway over a throwaway build: what matters here is the bytes and headers on the wire.
 async function startGateway(t3Url = "http://127.0.0.1:1") {
-  const root = await mkdtemp(path.join(tmpdir(), "static-"));
-  await mkdir(path.join(root, "bots"), { recursive: true });
-  await mkdir(path.join(root, "dist/assets"), { recursive: true });
-  await mkdir(path.join(root, "dist/media"), { recursive: true });
   const bundle = Buffer.from("export const answer = 42;\n".repeat(6000));
   const tiny = Buffer.from("export const small = 1;\n");
   const png = Buffer.alloc(4096, 7);
   const mp4 = Buffer.alloc(4096, 9);
-  await writeFile(path.join(root, "dist/index.html"), "<!doctype html><title>app</title>" + "x".repeat(2048));
-  await writeFile(path.join(root, "dist/assets/big.js"), bundle);
-  await writeFile(path.join(root, "dist/assets/tiny.js"), tiny);
-  await writeFile(path.join(root, "dist/assets/logo.png"), png);
-  await writeFile(path.join(root, "dist/media/clip.mp4"), mp4);
-  await writeFile(path.join(root, "dist/media/clip.vtt"), "WEBVTT\n");
-  // Port 0 for both: the gateway binds free ports itself and prints them, so no other test can take one
-  // between a choice here and the bind.
-  const child = spawn(process.execPath, [fileURLToPath(new URL("./gateway.mts", import.meta.url))], {
-    env: {
-      PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, "codex"), HOST: "127.0.0.1", PORT: "0",
-      BOTS_ROOT: path.join(root, "bots"), STATIC_DIR: path.join(root, "dist"), T3_URL: t3Url, T3_TOKEN: "fixture-only",
-      BOT_MCP_TOKEN: "fixture-only", BOT_PASSWORD: "", VAULT_FILE: path.join(root, "vault.enc"), VAULT_KEY_FILE: path.join(root, "vault-key"),
-      CF_ACCESS_TEAM_DOMAIN: "fixture.invalid", CF_ACCESS_AUD: "fixture", CF_ACCESS_EMAILS: "me@example.com",
-      TAILNET_PORT: "0", TAILNET_USERS: "me@example.com",
-    }, stdio: ["ignore", "pipe", "ignore"],
-  });
-  const { port, tailnet } = await new Promise<{ port: number; tailnet: number }>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("fixture gateway did not start")), 8000);
-    let seen = "";
-    child.stdout.on("data", (data) => { seen += data; const main = /bot gateway on http:\/\/[^:]+:(\d+) /.exec(seen), tail = /tailnet listener on [^:]+:(\d+)\r?\n/.exec(seen);
-      if (main && tail) { clearTimeout(timeout); resolve({ port: Number(main[1]), tailnet: Number(tail[1]) }); } });
-    child.once("exit", (code) => reject(new Error(`gateway exited ${code}`)));
-  });
-  return {
-    port, tailnet, bundle, tiny, png, mp4, root,
-    stop: async () => { child.removeAllListeners("exit"); child.kill(); await once(child, "exit").catch(() => {}); await rm(root, { recursive: true, force: true }); },
-  };
+  const gateway = await startTestGateway(async (root) => {
+    await mkdir(path.join(root, "dist/assets"), { recursive: true });
+    await mkdir(path.join(root, "dist/media"), { recursive: true });
+    await writeFile(path.join(root, "dist/index.html"), "<!doctype html><title>app</title>" + "x".repeat(2048));
+    await writeFile(path.join(root, "dist/assets/big.js"), bundle);
+    await writeFile(path.join(root, "dist/assets/tiny.js"), tiny);
+    await writeFile(path.join(root, "dist/assets/logo.png"), png);
+    await writeFile(path.join(root, "dist/media/clip.mp4"), mp4);
+    await writeFile(path.join(root, "dist/media/clip.vtt"), "WEBVTT\n");
+  }, { T3_URL: t3Url });
+  return { ...gateway, bundle, tiny, png, mp4 };
 }
+
+test("a gateway that times out during startup releases its fixture before rejecting", async () => {
+  let directory = "";
+  await assert.rejects(startTestGateway(async (root) => {
+    directory = root;
+    await mkdir(path.join(root, "dist"));
+  }, { TAILNET_PORT: "" }, 1), /fixture gateway did not start/);
+  assert.ok(directory);
+  await assert.rejects(stat(directory), { code: "ENOENT" });
+});
 
 const request = (port: number, urlPath: string, headers: Record<string, string> = {}, method = "GET") =>
   new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
@@ -65,7 +52,7 @@ const request = (port: number, urlPath: string, headers: Record<string, string> 
 describe("static responses are compressed for clients that ask", () => {
   let gateway: Awaited<ReturnType<typeof startGateway>>;
   before(async () => { gateway = await startGateway(); });
-  after(() => gateway.stop());
+  after(() => gateway?.stop());
 
   test("brotli wins when the client accepts it, and the body still decodes byte for byte", async () => {
     const res = await request(gateway.port, "/assets/big.js", { "accept-encoding": "gzip, deflate, br" });
@@ -183,7 +170,7 @@ describe("Bot lists are compressed and revalidate with an ETag", () => {
     gateway = await startGateway();
     for (let i = 10; i < 20; i++) await writeBot(`bot-${i}`, { name: `Bot ${i}` });
   });
-  after(() => gateway.stop());
+  after(() => gateway?.stop());
 
   test("/api/bots is compressed, tagged, and a matching If-None-Match gets an empty 304", async () => {
     const first = await request(gateway.tailnet, "/api/bots", { ...me, "accept-encoding": "gzip, br" });
@@ -238,7 +225,10 @@ describe("chat data from T3 is compressed on its way to the browser", () => {
     await once(t3, "listening");
     gateway = await startGateway(`http://127.0.0.1:${(t3.address() as net.AddressInfo).port}`);
   });
-  after(async () => { await gateway.stop(); t3.closeAllConnections(); t3.close(); });
+  after(async () => {
+    try { await gateway?.stop(); }
+    finally { t3.closeAllConnections(); t3.close(); }
+  });
 
   test("a page of history is compressed, and event streams and files pass through", async () => {
     const page = await request(gateway.tailnet, "/t3/api/orchestration/threads/sample/history", { ...me, "accept-encoding": "gzip, br" });

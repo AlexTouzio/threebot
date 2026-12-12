@@ -194,8 +194,14 @@ test("breakpoint transitions retain chat, draft, dialog nodes and desktop resizi
   assert.notEqual(document.activeElement, textarea, "programmatic focus cannot enable mobile editing");
   await act(async () => useApp.setState({ detailsOpen: true }));
   const details = host.querySelector(".bot-details"); assert.ok(details);
-  assert.ok(details.parentElement.classList.contains("fixed"));
+  const style = stylesForViewport();
+  const shell = details.closest(".app-shell");
+  assert.ok(shell);
+  assert.equal(getComputedStyle(shell).position, "relative", "the phone shell anchors overlays inside the safe area");
+  assert.ok(details.parentElement.classList.contains("absolute"), "Details stays inside the shell when the keyboard opens");
+  style.remove();
   await act(async () => viewport(1440, 900, "fine"));
+  assert.ok(details.parentElement.classList.contains("contents"), "desktop Details returns to its column");
   assert.equal(host.querySelector(".bot-details"), details); assert.equal(host.querySelectorAll('[role="separator"]').length, 2);
   const divider = host.querySelector('[aria-label="Resize details"]');
   await act(async () => divider.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
