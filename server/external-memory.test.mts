@@ -154,6 +154,35 @@ test('a completed turn is sent once, with no secret, and a repeated read sends n
   assert.ok((await readFile(join(root, 'state.json'), 'utf8')).includes('thread-alpha:run-1'));
 });
 
+test('two updates for one thread while a send is in flight still send the turn once', async (t) => {
+  const root = await dir(t);
+  const sent: RetainPayload[] = [];
+  let listener: ((event: unknown) => void) | null = null;
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listener = onItem;
+      queueMicrotask(() => onItem({ kind: 'snapshot', snapshot: { threads: [{ id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't0' }] } }));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call() { return projection(); },
+  };
+  const worker = createExternalMemoryWorker({
+    rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
+    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [bot('alpha', { enabled: true })],
+    now: () => '2026-12-12T09:00:00.000Z', retryMs: 5,
+    // A provider slow enough that the second update is read while the first send is still out.
+    fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); await sleep(60); return new Response('', { status: 200 }); }) as typeof fetch,
+  });
+  t.after(() => worker.stop());
+  assert.equal(await worker.refresh(), true);
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
+  await sleep(5);
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't2' } });
+  await sleep(250);
+  assert.equal(sent.length, 1, 'a turn already being sent is not sent again');
+  assert.ok(worker.hasRetained('thread-alpha:run-1'));
+});
+
 test('a history read before the worker started is never backfilled', async (t) => {
   const root = await dir(t);
   let sent = 0;

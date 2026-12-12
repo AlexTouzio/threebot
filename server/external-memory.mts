@@ -212,6 +212,8 @@ export function createExternalMemoryWorker({
   const startedAt = now();
   let queue: Promise<unknown> = Promise.resolve();
   const retained = new Set<string>();
+  /** Turns a worker has claimed and is still sending: another update for the same thread skips them. */
+  const sending = new Set<string>();
   let connection: RetainRpcClient | null | undefined;
   let stream: RpcStream | null | undefined;
   let starting: Promise<void> | null = null;
@@ -288,16 +290,23 @@ export function createExternalMemoryWorker({
     const watermark = state!.watermarks[bot.slug] ?? state!.since;
     const token = await tokenFor(settings_);
     for (const payload of collectRetainedTurns({ projection, bot, config, threadId: thread.id, now })) {
-      if (retained.has(payload.turnId) || payload.occurredAt < watermark) continue;
-      await deliverRetain({ settings: settings_, payload, token, fetchImpl, logger });
-      // Marked whichever way it went: a dead provider is not hammered with the same turn, and the
-      // next turn moves on. Fail-open means a lost memory write never blocks a conversation.
-      await serial(async () => {
-        retained.add(payload.turnId);
-        const current = state!.watermarks[bot.slug];
-        if (!current || payload.occurredAt > current) state!.watermarks[bot.slug] = payload.occurredAt;
-        await persist();
-      });
+      if (retained.has(payload.turnId) || sending.has(payload.turnId) || payload.occurredAt < watermark) continue;
+      // Claimed before the send, in the same tick as the check: two workers reading one thread can't
+      // both send a turn while the first send is still out.
+      sending.add(payload.turnId);
+      try {
+        await deliverRetain({ settings: settings_, payload, token, fetchImpl, logger });
+        // Marked whichever way it went: a dead provider is not hammered with the same turn, and the
+        // next turn moves on. Fail-open means a lost memory write never blocks a conversation.
+        await serial(async () => {
+          retained.add(payload.turnId);
+          const current = state!.watermarks[bot.slug];
+          if (!current || payload.occurredAt > current) state!.watermarks[bot.slug] = payload.occurredAt;
+          await persist();
+        });
+      } finally {
+        sending.delete(payload.turnId);
+      }
     }
   }
 
