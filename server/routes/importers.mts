@@ -10,7 +10,7 @@ import type { McpServerInput } from "../mcp-servers.mts";
 import type { AgentSession, T3ExtendedRpc } from "../t3-extended-rpc.mts";
 import {
   IMPORT_LIMITS, importWorkspace, planAgentMcpImports, planToServerInput, previewWorkspace,
-  type WorkspaceImportTarget, type WorkspaceSource,
+  type ImportedSkillFile, type WorkspaceImportTarget, type WorkspacePreview, type WorkspaceSource,
 } from "../importers.mts";
 
 export type ImportRoutesOptions = {
@@ -31,6 +31,25 @@ export type ImportRoutesOptions = {
 
 const bad = (message: string, status = 400) => Object.assign(new Error(message), { status });
 const SOURCES = new Set<WorkspaceSource>(["openclaw", "hermes"]);
+
+/** A skill as the browser is shown it: its name, and the paths of the files that come with it. */
+type PreviewSkill = { name: string; files?: Array<{ path: string }> };
+
+/**
+ * The preview the browser gets: what each Bot would bring, and the paths of its skill files, but never their
+ * text. A skill folder can be megabytes of scripts, and the import reads the disk again anyway.
+ */
+function forBrowser(preview: WorkspacePreview) {
+  return {
+    ...preview,
+    bots: preview.bots.map((bot) => ({
+      ...bot,
+      skills: bot.skills.map((skill): PreviewSkill => (skill.files?.length
+        ? { name: skill.name, files: skill.files.map((file: ImportedSkillFile) => ({ path: file.path })) }
+        : { name: skill.name })),
+    })),
+  };
+}
 
 export function createImportRoutes(options: ImportRoutesOptions) {
   const { rpc, send, readBody, requireJson } = options;
@@ -99,7 +118,7 @@ export function createImportRoutes(options: ImportRoutesOptions) {
 
   router.post("/api/import/workspace/preview", safe(async ({ req }) => {
     const value = await body(req, 16 * 1024);
-    return { preview: await previewWorkspace(source(value.source), root(value.root), options.allowedRoots) };
+    return { preview: forBrowser(await previewWorkspace(source(value.source), root(value.root), options.allowedRoots)) };
   }));
   router.post("/api/import/workspace", safe(async ({ req }) => {
     const value = await body(req, 16 * 1024);
