@@ -124,6 +124,20 @@ test('sign-in passes T3 its own safe message and nothing else', async () => {
   await assert.rejects(mcp.signIn('complete', { threadId: 't1', providerThreadId: 'p1', server: 'docs' }), /Paste the address/);
 });
 
+test("a percent-encoded provider thread ID signs in as T3 emitted it, and a malformed one is still refused", async () => {
+  const t3 = fakeT3();
+  const mcp = createMcpServers({ rpc: t3.rpc, mcpTool: async () => ({}) });
+  const opaque = { threadId: 'thread:%3A01H8X', providerThreadId: 'Codex:%3Athread%3A01H8X' };
+  assert.deepEqual(await mcp.signIn('start', { ...opaque, server: 'docs' }), { authorizationUrl: 'https://auth.test/approve', signedInAt: null });
+  assert.deepEqual(t3.calls.at(-1)!.payload, { ...opaque, server: 'docs' }, 'T3 gets the ID exactly as it emitted it');
+  assert.deepEqual(await mcp.signIn('check', { ...opaque, server: 'docs' }), { signedIn: false, signedInAt: null });
+  assert.deepEqual(t3.calls.at(-1)!.payload, { ...opaque, server: 'docs', callbackUrl: 'http://[' });
+  for (const bad of ['Codex:%3A thread', 'Codex:%ZZ', 'Codex:%3', '', 'x'.repeat(257)]) {
+    await assert.rejects(mcp.signIn('start', { ...opaque, providerThreadId: bad, server: 'docs' }), /Invalid sign-in/, bad);
+  }
+  await assert.rejects(mcp.signIn('complete', { ...opaque, threadId: 'thread:%3A%2', server: 'docs' }), /Invalid sign-in/);
+});
+
 test('a sign-in check asks T3 with an address no agent can take, and any refusal means not yet', async () => {
   const sent: any[] = [];
   let finished = false;

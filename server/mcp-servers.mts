@@ -32,6 +32,13 @@ type T3Servers = Record<string, T3Entry>;
 
 /** How long an icons request waits for each T3 answer (its icons, its settings): a list's icons are never worth more. */
 const T3_ICONS_WAIT = 4000;
+
+/**
+ * A thread ID or provider thread ID as T3 Code hands it out: an opaque string, which current T3 Code
+ * percent-encodes (`Codex:%3Athread%3A01H…`). T3 takes those as they are, so this does too.
+ */
+const THREAD_ID_CHARS = /^(?:[\w:.-]|%[0-9A-Fa-f]{2})+$/;
+const isThreadId = (value: string) => value.length <= 256 && THREAD_ID_CHARS.test(value);
 /** `work`, or undefined once `ms` pass (its timer never keeps the process up). */
 const within = <T,>(work: Promise<T>, ms: number): Promise<T | undefined> => {
   // The timer holds the process open for as long as anything waits on it, and goes once the work answers.
@@ -494,7 +501,7 @@ const viewProjectServers = (servers: T3Servers = {}) =>
    */
   async function signIn(step: "start" | "complete" | "check", input: { threadId?: unknown; providerThreadId?: unknown; server?: unknown; callbackUrl?: unknown; environmentId?: string | null }) {
     const threadId = String(input?.threadId ?? ""), providerThreadId = String(input?.providerThreadId ?? ""), server = String(input?.server ?? "");
-    if (!/^[\w:.-]{1,256}$/.test(threadId) || !/^[\w:.-]{1,256}$/.test(providerThreadId) || !server || server.length > 256) throw failure("Invalid sign-in.");
+    if (!isThreadId(threadId) || !isThreadId(providerThreadId) || !server || server.length > 256) throw failure("Invalid sign-in.");
     const envId = input?.environmentId;
     const payload: Record<string, string> = { threadId, providerThreadId, server };
     if (step === "complete") {
