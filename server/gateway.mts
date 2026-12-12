@@ -13,7 +13,7 @@ import { busyBotThreads } from "./auto-update.mts";
 import { createBotEnvironments } from "./bot-environments.mts";
 import { botBadgePng, botFace } from "./bot-icons.mts";
 import { archivedBotIdentities } from "./bot-identities.mts";
-import { inspectBotSkillsSync, isSkillSlug, sharedSkillsLock, skillsLock, syncBotSkills } from "./bot-skills-sync.mts";
+import { inspectBotSkillsSync, isSkillSlug, sharedSkillsLock, skillsLock, syncBotSkills, writeCanonicalSkill } from "./bot-skills-sync.mts";
 import { createBotWorkspace } from "./bot-workspace.mts";
 import type { Bot } from "./main-bot.mts";
 import { sanitizeSharedSkills } from "./main-bot.mts";
@@ -32,7 +32,7 @@ import { createGatewayCluster, createGatewayNodeSync } from "./gateway-cluster.m
 import { createStaticServer, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, writeJson } from "./gateway-http.mts";
 import { createGatewayMcpServices, createGatewayMonitors } from "./gateway-services.mts";
 import { createFeedbackService, createFeedbackTools } from "./github-feedback.mts";
-import { agentLabel, safeFileName } from "./importers.mts";
+import { agentLabel, safeFileName, validateSkillFiles } from "./importers.mts";
 import { INSTRUCTION_LIMITS, sanitizeInstructions, saveInstructions } from "./instructions.mts";
 import { pairedRoutesFile, readRoutes } from "./machines.mts";
 import { createMcpIcons } from "./mcp-icons.mts";
@@ -579,22 +579,27 @@ const importRoutes = createImportRoutes({
       const bot = await botWorkspace.getBot(slug);
       if (!bot) throw Object.assign(new Error("Bot not found"), { status: 404 });
       const safeName = safeFileName(skill.name, "");
+      const files = skill.files ?? [];
+      // Checked before anything touches the disk: a folder the sync would refuse leaves a skill no harness reads.
+      validateSkillFiles(files, Buffer.byteLength(skill.text));
       // The canonical folder, projected into every harness's own (Claude included); a name that can't be a
-      // canonical slug keeps the old place, where Codex, Pi and Antigravity still read it.
+      // canonical slug keeps the old place, where Codex, Pi and Antigravity still read it. A half-written skill
+      // is rolled back by the writer, so the Bot either keeps the whole folder or none of it.
       const canonical = safeName.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63);
-      if (isSkillSlug(canonical)) {
-        await withFileLock(skillsLock(bot.workspaceRoot), async () => {
-          // `foo_bar` and `foo-bar` both become `foo-bar`: the second gets a free name instead of overwriting.
-          let free = canonical;
-          for (let n = 2; await fs.lstat(path.join(bot.workspaceRoot, ".bot", "skills", free)).then(() => true, () => false); n++) {
-            free = `${canonical.slice(0, 62 - String(n).length).replace(/-+$/, "")}-${n}`;
-          }
-          await writeInside(bot.workspaceRoot, `.bot/skills/${free}/SKILL.md`, skill.text);
-        });
-        await projectBotSkills(bot).catch((error) => console.error(`skills: projecting ${bot.slug}'s imported skills failed`, error));
-      } else {
-        await writeInside(bot.workspaceRoot, `.agents/skills/${safeName}/SKILL.md`, skill.text);
-      }
+      await writeCanonicalSkill({
+        workspaceRoot: bot.workspaceRoot,
+        parent: isSkillSlug(canonical) ? ".bot/skills" : ".agents/skills",
+        name: isSkillSlug(canonical) ? canonical : safeName,
+        text: skill.text,
+        files,
+      });
+      nodeSync.scheduleSync();
+    },
+    afterBotImported: async (slug) => {
+      const bot = await botWorkspace.getBot(slug);
+      if (!bot) return;
+      // Once per Bot, outside the skills lock: one projection of its whole folder instead of one per skill.
+      await projectBotSkills(bot);
       nodeSync.scheduleSync();
     },
   },

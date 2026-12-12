@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import {
   IMPORT_LIMITS, defaultWorkspaceRoot, importWorkspace, isSecretFileName, nameFromIdentity, planAgentMcpImports, planToServerInput, previewHermes,
-  previewOpenClaw, previewWorkspace, safeFileName, suggestMcpServerName, type ImportedFile, type WorkspaceImportTarget,
+  previewOpenClaw, previewWorkspace, safeFileName, suggestMcpServerName, validateSkillFiles, type ImportedFile, type WorkspaceImportTarget,
 } from "./importers.mts";
 import { createImportRoutes } from "./routes/importers.mts";
+import { syncBotSkills, writeCanonicalSkill } from "./bot-skills-sync.mts";
+import { writeInside } from "./fs-safe.mts";
 import { readAgentMcpServer, type AgentMcpServerImport } from "./t3-extended-rpc.mts";
 
 async function folder(t: TestContext) {
@@ -77,6 +79,29 @@ test("OpenClaw: SOUL.md becomes instructions, MEMORY.md and memory/ come along, 
   assert.deepEqual(bot.memory.map((file: ImportedFile) => file.name), ["MEMORY.md", "2026-12-01.md"]);
   assert.deepEqual(bot.skills.map((file: ImportedFile) => file.name), ["weather"]);
   assert.deepEqual(preview.skipped, [{ path: "memory/photo.png", reason: "unsupported" }]);
+});
+
+test("OpenClaw: a skill folder comes over whole, references and scripts included", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".openclaw", "workspace");
+  await put(path.join(root, "SOUL.md"), "Be kind.");
+  await put(path.join(root, "skills", "deploy", "SKILL.md"), "Deploy it.");
+  await put(path.join(root, "skills", "deploy", "references", "guide.md"), "# Guide\nStep one.");
+  await put(path.join(root, "skills", "deploy", "scripts", "run.sh"), "#!/bin/sh\necho hi\n");
+  await put(path.join(root, "skills", "loose.md"), "A loose skill has no folder.");
+
+  const preview = await previewOpenClaw(root, [home]);
+  const [bot] = preview.bots;
+  assert.equal(bot.skillFiles, 2);
+  assert.equal(bot.skippedSkillFiles, 0);
+  assert.deepEqual(bot.skills.find((skill) => skill.name === "deploy")?.files?.map((file) => file.path).sort(), ["references/guide.md", "scripts/run.sh"]);
+  assert.equal(bot.skills.find((skill) => skill.name === "loose")?.files, undefined, "a loose SKILL.md has no folder to bring");
+
+  const rec = recorder();
+  const result = await importWorkspace({ source: "openclaw", root, keys: ["."], allowedRoots: [home] }, rec.target);
+  assert.deepEqual(result.imported.map((imported) => [imported.skills, imported.skillFiles, imported.skippedSkillFiles]), [[2, 2, 0]]);
+  assert.deepEqual(rec.skills.sort(), [["openclaw", "deploy", 2], ["openclaw", "loose", 0]]);
+  assert.deepEqual(rec.projected, ["openclaw"], "projected once, after every skill of the Bot is in place");
 });
 
 test("workspace importers reject symlink traversal: linked folders and files are skipped, never followed", async (t) => {
@@ -230,17 +255,311 @@ test("Hermes import re-reads the disk and creates only the picked Bots, with saf
   assert.deepEqual(result.imported.map((bot) => [bot.key, bot.memory, bot.skills]), [[".", 4, 5], ["profiles/coder", 1, 1]]);
 });
 
+/** A target that writes into a real folder with the canonical layout the gateway keeps, then syncs it once. */
+function diskTarget(root: string) {
+  const projected: string[] = [];
+  const target: WorkspaceImportTarget = {
+    createBot: async ({ name }) => ({ slug: name.toLowerCase() }),
+    writeMemory: async () => {},
+    writeSkill: async (slug, skill) => {
+      const name = safeFileName(skill.name, "").toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+      await writeInside(root, `.bot/skills/${name}/SKILL.md`, skill.text);
+      for (const file of skill.files ?? []) await writeInside(root, `.bot/skills/${name}/${file.path}`, file.text);
+      projected.push(`${slug}:${name}`);
+    },
+    afterBotImported: async (slug) => { projected.push(`${slug}:synced`); },
+  };
+  return { projected, target };
+}
+
+const SKILL_FILES = {
+  "references/guide.md": "# Guide\nStep one.\n",
+  "references/nested/schema.json": '{\n  "type": "object"\n}\n',
+  "scripts/build.py": "import json\nprint(json.dumps({'ok': True}))\n",
+  "scripts/run.sh": "#!/bin/sh\necho hi\n",
+};
+
+/** A Hermes profile whose one skill is a whole folder: `SKILL.md`, references and scripts. */
+async function skillFolderHome(home: string) {
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(sena, "skills", "deploy", "SKILL.md"), "---\nname: deploy\n---\nDeploy it.");
+  for (const [rel, text] of Object.entries(SKILL_FILES)) await put(path.join(sena, "skills", "deploy", rel), text);
+  return path.join(home, ".hermes");
+}
+
+test("Hermes: a skill folder comes over whole, references and scripts included, and every harness reads it", async (t) => {
+  const home = await folder(t);
+  const root = await skillFolderHome(home);
+  const preview = await previewHermes(root, [home]);
+  const draft = preview.bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  assert.equal(draft.skillFiles, 4, "the four support files are counted, SKILL.md is not");
+  assert.equal(draft.skippedSkillFiles, 0);
+  assert.deepEqual(draft.skills[0].files?.map((file) => file.path).sort(), Object.keys(SKILL_FILES).sort());
+  assert.equal(draft.skills[0].files?.find((file) => file.path === "scripts/build.py")?.text, SKILL_FILES["scripts/build.py"]);
+
+  // Imported into a real folder, then projected by the very sync the gateway runs after each Bot.
+  const workspace = await folder(t);
+  const disk = diskTarget(workspace);
+  const result = await importWorkspace({ source: "hermes", root, keys: ["profiles/sena"], allowedRoots: [home] }, disk.target);
+  assert.deepEqual(result.imported.map((bot) => [bot.name, bot.skills, bot.skillFiles, bot.skippedSkillFiles]), [["sena", 1, 4, 0]]);
+  assert.deepEqual(disk.projected, ["sena:deploy", "sena:synced"], "the Bot is projected once, after all of its files");
+  await syncBotSkills({ workspaceRoot: workspace });
+
+  for (const folder of [".bot/skills", ".agents/skills", ".claude/skills"]) {
+    const base = path.join(workspace, ...folder.split("/"), "deploy");
+    assert.match(await readFile(path.join(base, "SKILL.md"), "utf8"), /Deploy it\./);
+    for (const [rel, text] of Object.entries(SKILL_FILES)) {
+      const file = path.join(base, ...rel.split("/"));
+      assert.equal(await readFile(file, "utf8"), text, `${folder}/deploy/${rel} is there, byte for byte`);
+      if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o111, 0, `${folder}/deploy/${rel} is not executable`);
+    }
+  }
+});
+
+test("Hermes: every Bot's SKILL.md is read before any skill's support files spend the budget", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "profiles", "alpha", "SOUL.md"), "You are Alpha.");
+  // Ten skills, each a folder of files they would spend more than one import's worth of budget on.
+  const perSkill = 49;
+  for (let skill = 0; skill < 10; skill++) {
+    const dir = path.join(root, "profiles", "alpha", "skills", `bulk-${skill}`);
+    await put(path.join(dir, "SKILL.md"), `Bulk ${skill}.`);
+    await mkdir(path.join(dir, "references"), { recursive: true });
+    for (let n = 0; n < perSkill; n++) await writeFile(path.join(dir, "references", `${String(n).padStart(2, "0")}.md`), `File ${n}.`);
+  }
+  const sena = path.join(root, "profiles", "sena");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(sena, "memories", "MEMORY.md"), "Sena's notes.");
+  for (const name of ["one", "two", "three"]) await put(path.join(sena, "skills", name, "SKILL.md"), `Skill ${name}.`);
+
+  const preview = await previewHermes(root, [home]);
+  const alpha = preview.bots.find((bot) => bot.key === "profiles/alpha");
+  const later = preview.bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(alpha && later);
+  // The first pass reads every Bot's instructions, memory and SKILL.md: alpha's own 1 + 10 and sena's 1 + 1 + 3.
+  const readFirst = 1 + 10 + (1 + 1 + 3);
+  const left = IMPORT_LIMITS.files - readFirst;
+  assert.deepEqual([later.instructions, later.memory.length, later.skills.length], ["You are Sena.", 1, 3], "a Bot read after a greedy one still gets everything it needs to be a Bot");
+  assert.deepEqual(later.skills.map((skill) => skill.name), ["one", "three", "two"]);
+  assert.deepEqual([later.skillFiles, later.skippedSkillFiles, later.skippedSkills], [0, 0, 0]);
+  assert.equal(alpha.skillFiles, left, "the rest of the budget goes to the support files, in pass two");
+  assert.equal(alpha.skippedSkillFiles, 10 * perSkill - left);
+  assert.equal(alpha.skippedSkills, 0, "a support file left out is never charged to skills");
+  assert.equal(alpha.skipped.length, 10 * perSkill - left);
+  assert.ok(alpha.skipped.every((skip) => skip.reason === "limit" && /\/references\/\d\d\.md$/.test(skip.path)));
+});
+
+test("Hermes: a skill is held to the caps its projection reads with, and says which files it left out", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  // More files than a canonical skill may hold: SKILL.md plus 49.
+  const many = path.join(sena, "skills", "many", "references");
+  await put(path.join(sena, "skills", "many", "SKILL.md"), "Many files.");
+  await mkdir(many, { recursive: true });
+  for (let n = 0; n < 60; n++) await writeFile(path.join(many, `f${String(n).padStart(2, "0")}.md`), `File ${n}.`);
+  // More bytes than one skill may take: nine files of 250 KiB ask for more than 2 MB.
+  const heavy = path.join(sena, "skills", "heavy", "data");
+  await put(path.join(sena, "skills", "heavy", "SKILL.md"), "Heavy files.");
+  await mkdir(heavy, { recursive: true });
+  for (let n = 0; n < 9; n++) await writeFile(path.join(heavy, `blob-${n}.json`), "x".repeat(250 * 1024));
+  // Deeper than a projected path may be: `<skill>/d1/…/d8/f.md` is nine segments, `d1/…/d7/kept.md` is eight.
+  const deep = path.join(sena, "skills", "deep");
+  const inside = ["d1", "d2", "d3", "d4", "d5", "d6", "d7"];
+  await put(path.join(deep, "SKILL.md"), "Deep files.");
+  await put(path.join(deep, ...inside, "kept.md"), "Kept.");
+  await put(path.join(deep, ...inside, "d8", "lost.md"), "Lost.");
+
+  const draft = (await previewHermes(path.join(home, ".hermes"), [home])).bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  const skills = new Map(draft.skills.map((skill) => [skill.name, skill]));
+  assert.equal(skills.get("many")?.files?.length, IMPORT_LIMITS.skillFiles - 1, "SKILL.md plus 49 is the 50 a skill may hold");
+  assert.equal(skills.get("heavy")?.files?.length, 8, "eight files of 250 KiB fit under 2 MB, the ninth doesn't");
+  assert.deepEqual(skills.get("deep")?.files?.map((file) => file.path), [`${inside.join("/")}/kept.md`]);
+  const reasons = new Map(draft.skipped.map((skip) => [skip.path, skip.reason]));
+  assert.equal(reasons.get("profiles/sena/skills/many/references/f49.md"), "limit");
+  assert.equal(reasons.get("profiles/sena/skills/heavy/data/blob-8.json"), "limit");
+  assert.equal(reasons.get(`profiles/sena/skills/deep/${inside.join("/")}/d8`), "unsupported", "the folder no projected path fits in is reported once");
+  assert.deepEqual([draft.skillFiles, draft.skippedSkillFiles], [49 + 8 + 1, 11 + 1], "a folder is never counted as a skill file");
+});
+
+test("Hermes: a skill over the 50-file cap keeps the files its SKILL.md mentions", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  const dir = path.join(sena, "skills", "wide");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  // 49 references fill every slot a support file may take; the scripts sort after them, so alphabetical order
+  // alone would leave the files the skill actually talks about behind.
+  const refs = Array.from({ length: 49 }, (_, n) => `ref-${String(n).padStart(2, "0")}.md`);
+  await mkdir(path.join(dir, "references"), { recursive: true });
+  for (const name of refs) await writeFile(path.join(dir, "references", name), `Reference ${name}.`);
+  await put(path.join(dir, "scripts", "z-helper.py"), "print('helper')\n");
+  await put(path.join(dir, "scripts", "z-rel.py"), "print('rel')\n");
+  await put(path.join(dir, "scripts", "z-runner.py"), "print('runner')\n");
+  await put(path.join(dir, "scripts", "z-unused.py"), "print('unused')\n");
+  // Two names that only look mentioned: `a.py` inside `data.py` and `late.md` inside `mylate.md`.
+  await put(path.join(dir, "zz", "a.py"), "print('a')\n");
+  await put(path.join(dir, "zz", "late.md"), "Late.\n");
+  await put(path.join(dir, "SKILL.md"), [
+    "---", "name: wide", "---", "# Wide",
+    "Run `./scripts/z-runner.py` first, then `scripts/z-rel.py`, and `z-helper.py` once the table is ready.",
+    "The sample data sits in data.py and the page template in mylate.md; neither one ships with this skill.",
+  ].join("\n"));
+
+  const draft = (await previewHermes(path.join(home, ".hermes"), [home])).bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  const files = (draft.skills.find((skill) => skill.name === "wide")?.files ?? []).map((file) => file.path);
+  assert.deepEqual(files.filter((file) => file.startsWith("scripts/")), ["scripts/z-helper.py", "scripts/z-rel.py", "scripts/z-runner.py"],
+    "the files SKILL.md mentions take their slots before the references, by path or by name");
+  const kept = refs.slice(0, 46).map((name) => `references/${name}`);
+  assert.deepEqual(files, [...kept, "scripts/z-helper.py", "scripts/z-rel.py", "scripts/z-runner.py"],
+    "what's left of the 49 slots goes alphabetically, and skill.files keeps the folder's own order");
+  assert.equal(files.length + 1, IMPORT_LIMITS.skillFiles, "SKILL.md plus 49 is still all a skill may hold");
+  const reasons = new Map(draft.skipped.map((skip) => [skip.path, skip.reason]));
+  const at = (relative: string) => `profiles/sena/skills/wide/${relative}`;
+  for (const left of [...refs.slice(46).map((name) => `references/${name}`), "scripts/z-unused.py", "zz/a.py", "zz/late.md"]) {
+    assert.equal(reasons.get(at(left)), "limit", `${left} is left out for the cap, not for being mentioned`);
+  }
+  assert.equal(reasons.get(at("references/ref-45.md")), undefined, "the last reference that fits is kept");
+  assert.deepEqual([draft.skillFiles, draft.skippedSkillFiles], [49, 6], "what came over and what the cap left, counted once each");
+});
+
+test("Hermes: two skill files whose names fold into one come over once, the second reported", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  const dir = path.join(sena, "skills", "folded");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(dir, "SKILL.md"), "Folded names.");
+  await put(path.join(dir, "references", "Ref.md"), "Upper.");
+  // A filesystem that folds case keeps the first file where this test needs two: nothing to check there.
+  try { await writeFile(path.join(dir, "references", "ref.md"), "Lower.", { flag: "wx" }); }
+  catch { return t.skip("this filesystem folds file names"); }
+
+  const draft = (await previewHermes(path.join(home, ".hermes"), [home])).bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  const kept = draft.skills.find((skill) => skill.name === "folded")?.files?.map((file) => file.path) ?? [];
+  assert.equal(kept.length, 1, "only one of the two names comes over");
+  const other = kept[0] === "references/Ref.md" ? "references/ref.md" : "references/Ref.md";
+  const reasons = new Map(draft.skipped.map((skip) => [skip.path, skip.reason]));
+  assert.equal(reasons.get(`profiles/sena/skills/folded/${other}`), "unsupported", "the second name is reported, never quietly overwritten");
+  assert.deepEqual([draft.skillFiles, draft.skippedSkillFiles], [1, 0], "a name left out for folding is not a support file the cap took");
+});
+
+test("Hermes: a skill folder of thousands of files stops being listed, so a huge folder costs the same as a big one", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  const dir = path.join(sena, "skills", "huge");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(dir, "SKILL.md"), "Huge folder.");
+  const names = Array.from({ length: IMPORT_LIMITS.skillScan + 10 }, (_, n) => `f${String(n).padStart(4, "0")}.md`);
+  await mkdir(path.join(dir, "references"), { recursive: true });
+  for (const name of names) await writeFile(path.join(dir, "references", name), `File ${name}.`);
+
+  const draft = (await previewHermes(path.join(home, ".hermes"), [home])).bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  const files = draft.skills.find((skill) => skill.name === "huge")?.files?.map((file) => file.path) ?? [];
+  assert.deepEqual(files, names.slice(0, 49).map((name) => `references/${name}`), "the first 49 alphabetical files, as before");
+  // 49 read, the rest of the listed ones reported as left out by the cap, plus the entry that hit the scan cap.
+  assert.deepEqual([draft.skillFiles, draft.skippedSkillFiles], [49, IMPORT_LIMITS.skillScan + 1 - 49], "the entries past the scan cap are never looked at");
+  assert.equal(draft.skippedTruncated, true, "the retained list has room for 500, the counts still add up");
+});
+
+test("Hermes: a skill's subfolders are read under the importer's rules, so secrets and binaries stay behind", async (t) => {
+  const home = await folder(t);
+  const outside = await folder(t);
+  const skill = path.join(home, ".hermes", "profiles", "sena", "skills", "guarded");
+  await put(path.join(home, ".hermes", "profiles", "sena", "SOUL.md"), "You are Sena.");
+  await put(path.join(skill, "SKILL.md"), "Guarded.");
+  await put(path.join(skill, "references", "ok.md"), "Read me.");
+  await put(path.join(skill, "scripts", "run.sh"), "#!/bin/sh\necho hi\n");
+  await put(path.join(skill, "references", "secrets.yaml"), `token: ${SECRET}`);
+  await put(path.join(skill, "scripts", "token.json"), JSON.stringify({ token: SECRET }));
+  await put(path.join(skill, "credentials.json"), JSON.stringify({ token: SECRET }));
+  await put(path.join(skill, "scripts", ".env"), `OPENAI_API_KEY=${SECRET}`);
+  await writeFile(path.join(skill, "scripts", "fake.py"), Buffer.from("print(1)\u0000\u0000", "utf8"));
+  await writeFile(path.join(skill, "scripts", "latin.py"), Buffer.from([0x70, 0x72, 0xff, 0xfe, 0x0a]));
+  await put(path.join(skill, "__pycache__", "mod.pyc"), "cached");
+  await put(path.join(skill, "node_modules", "pkg", "index.js"), "module.exports = 1;");
+  await put(path.join(outside, "stolen.md"), "STOLEN");
+  await linkDir(outside, path.join(skill, "references", "linked"));
+  const linkedFile = await linkFile(path.join(outside, "stolen.md"), path.join(skill, "scripts", "evil.py"));
+
+  const preview = await previewHermes(path.join(home, ".hermes"), [home]);
+  assert.doesNotMatch(JSON.stringify(preview), /STOLEN|NEVER-IMPORT-ME/, "nothing behind a secret, a link or a binary reaches the preview");
+  const draft = preview.bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  assert.deepEqual(draft.skills[0].files?.map((file) => file.path).sort(), ["references/ok.md", "scripts/run.sh"]);
+  assert.equal(draft.skillFiles, 2);
+  const reasons = new Map(draft.skipped.map((skip) => [skip.path, skip.reason]));
+  const base = "profiles/sena/skills/guarded";
+  assert.equal(reasons.get(`${base}/references/secrets.yaml`), "secret");
+  assert.equal(reasons.get(`${base}/scripts/token.json`), "secret");
+  assert.equal(reasons.get(`${base}/credentials.json`), "secret");
+  assert.equal(reasons.get(`${base}/scripts/fake.py`), "unsupported", "a binary wearing a .py name");
+  assert.equal(reasons.get(`${base}/scripts/latin.py`), "unsupported", "bytes that aren't UTF-8");
+  assert.equal(reasons.get(`${base}/__pycache__`), "unsupported", "reported once, never descended into");
+  assert.equal(reasons.get(`${base}/node_modules`), "unsupported");
+  assert.equal(reasons.get(`${base}/scripts/.env`), undefined, "a dotfile isn't even looked at");
+  assert.equal(reasons.get(`${base}/references/linked`), "link");
+  if (linkedFile) assert.equal(reasons.get(`${base}/scripts/evil.py`), "link");
+  // Secrets, binaries, cache dirs and uninspected symlinks stay in skipped[] without inflating skippedSkillFiles.
+  assert.equal(draft.skippedSkillFiles, 0);
+});
+
+test("validateSkillFiles refuses the paths a projection cannot take, and writeCanonicalSkill leaves no half skill", async (t) => {
+  const file = (path: string, text = "x") => ({ path, text });
+  assert.doesNotThrow(() => validateSkillFiles([file("references/nested/guide.md"), file("d1/d2/d3/d4/d5/d6/d7/deep.sh")], 10));
+  for (const bad of ["../x.md", "/abs.md", "a\\b.md", "C:/x.md", "CON.txt", "skill.md", "SKILL.MD", "node_modules/x.js", "__pycache__/x.py", ".hidden.md", "x.tmp", "name.md ", "bad:name.md", "a//b.md"]) {
+    assert.throws(() => validateSkillFiles([file(bad)], 10), /skill/, `${JSON.stringify(bad)} is refused`);
+  }
+  assert.throws(() => validateSkillFiles([file("d1/d2/d3/d4/d5/d6/d7/d8/x.md")], 10), /deeper than/);
+  // Two names one filesystem keeps apart and another folds into one, a file where a folder sits, and the caps.
+  assert.throws(() => validateSkillFiles([file("Ref.md"), file("ref.md")], 10), /would land on/);
+  assert.throws(() => validateSkillFiles([file("caf\u00e9.md"), file("cafe\u0301.md")], 10), /would land on/, "NFC and NFD");
+  assert.throws(() => validateSkillFiles([file("foo"), file("foo/bar.md")], 10), /both a file and a folder/);
+  assert.throws(() => validateSkillFiles([file("foo/bar.md"), file("foo")], 10), /would land on/);
+  assert.throws(() => validateSkillFiles(Array.from({ length: IMPORT_LIMITS.skillFiles }, (_, n) => file(`f${n}.md`)), 10), /up to 49 files/);
+  assert.throws(() => validateSkillFiles([file("big.md", "x".repeat(IMPORT_LIMITS.fileBytes + 1))], 10), /bigger than/);
+  const heavy = Array.from({ length: 9 }, (_, n) => file(`big-${n}.md`, "x".repeat(250 * 1024)));
+  assert.throws(() => validateSkillFiles(heavy, 10), /bigger than the 2 MB/, "each file under its own cap, the whole skill over the skill cap");
+
+  // A real folder: the whole skill lands, then a write that fails halfway leaves nothing behind.
+  const workspace = await folder(t);
+  await mkdir(path.join(workspace, ".bot"), { recursive: true });
+  const full = await writeCanonicalSkill({ workspaceRoot: workspace, parent: ".bot/skills", name: "deploy", text: "Deploy it.", files: [file("references/guide.md", "Guide.")] });
+  assert.equal(full.folder, ".bot/skills/deploy");
+  assert.equal(await readFile(path.join(workspace, ".bot", "skills", "deploy", "references", "guide.md"), "utf8"), "Guide.");
+  if (process.platform !== "win32") assert.equal((await stat(path.join(workspace, ".bot", "skills", "deploy", "SKILL.md"))).mode & 0o111, 0, "never executable");
+  // A name already taken gets a free one: `foo_bar` and `foo-bar` are the same folder, the second is `-2`.
+  const second = await writeCanonicalSkill({ workspaceRoot: workspace, parent: ".bot/skills", name: "deploy", text: "Again." });
+  assert.equal(second.folder, ".bot/skills/deploy-2");
+  // A name no filesystem accepts fails after `SKILL.md` and one file are already written, and the rollback takes
+  // the whole folder with it: the Bot never keeps half a skill.
+  await assert.rejects(writeCanonicalSkill({ workspaceRoot: workspace, parent: ".bot/skills", name: "broken", text: "Broken.", files: [file("ok.md", "Ok."), file(`${"x".repeat(300)}.md`, "Too long.")] }));
+  await assert.rejects(stat(path.join(workspace, ".bot", "skills", "broken")), /ENOENT/);
+  assert.deepEqual(await readdir(path.join(workspace, ".bot", "skills")).then((names) => names.sort()), ["deploy", "deploy-2"], "no residue in the skills folder");
+  await assert.rejects(writeCanonicalSkill({ workspaceRoot: workspace, parent: "skills", name: "deploy", text: "x" }), /A skill goes in/);
+  // A path that would climb out of the skill folder is refused before anything is written.
+  await assert.rejects(writeCanonicalSkill({ workspaceRoot: workspace, parent: ".bot/skills", name: "escape", text: "x", files: [file("../escape.md")] }), /can't be written at/);
+  assert.deepEqual(await readdir(path.join(workspace, ".bot", "skills")).then((names) => names.sort()), ["deploy", "deploy-2"], "and leaves nothing behind either");
+});
+
 /** A workspace import target that records what the importer writes, without a Bot store. */
 function recorder() {
   const created: Array<{ name: string; instructions: string; source: string }> = [];
   const memory: Array<[string, string]> = [];
-  const skills: Array<[string, string]> = [];
+  const skills: Array<[string, string, number]> = [];
+  const projected: string[] = [];
   const target: WorkspaceImportTarget = {
     createBot: async ({ name, instructions, source }) => { created.push({ name, instructions, source }); return { slug: name.toLowerCase() }; },
     writeMemory: async (slug, file) => { memory.push([slug, file.name]); },
-    writeSkill: async (slug, skill) => { skills.push([slug, skill.name]); },
+    writeSkill: async (slug, skill) => { skills.push([slug, skill.name, skill.files?.length ?? 0]); },
+    afterBotImported: async (slug) => { projected.push(slug); },
   };
-  return { created, memory, skills, target };
+  return { created, memory, skills, projected, target };
 }
 
 /**
@@ -482,6 +801,16 @@ test("Hermes: a Bot that can't be saved leaves the others imported", async (t) =
   });
   assert.deepEqual(half.imported.map((bot) => bot.key), ["."], "what was written before the failure stays imported");
   assert.deepEqual(half.failed.map((bot) => [bot.key, bot.slug, bot.error]), [["profiles/coder", "coder", "Couldn't save all files for this Bot."]]);
+
+  // A Bot that can't be projected is reported the same way: it exists, but its skills aren't where its harnesses read.
+  const unprojected = await importWorkspace({ source: "hermes", root, keys: [".", "profiles/coder"], allowedRoots: [home] }, {
+    createBot: async ({ name }) => ({ slug: name.toLowerCase() }),
+    writeMemory: async () => {},
+    writeSkill: async () => {},
+    afterBotImported: async (slug) => { if (slug === "coder") throw new Error("EBUSY: resource busy or locked"); },
+  });
+  assert.deepEqual(unprojected.imported.map((bot) => bot.key), ["."]);
+  assert.deepEqual(unprojected.failed.map((bot) => [bot.key, bot.slug, bot.error]), [["profiles/coder", "coder", "Couldn't save all files for this Bot."]]);
 });
 
 test("workspace import route only takes a sane list of keys", async (t) => {
@@ -518,6 +847,32 @@ test("workspace import route only takes a sane list of keys", async (t) => {
   const ok = await post({ source: "hermes", root, keys: [".", "profiles/coder", "."] });
   assert.equal(ok.status, 200);
   assert.deepEqual((ok.body.imported as Array<{ key: string }>).map((bot) => bot.key), [".", "profiles/coder"], "a repeated key is imported once");
+});
+
+test("the workspace preview route sends the paths of a skill's files, never their text", async (t) => {
+  const home = await folder(t);
+  const root = await skillFolderHome(home);
+  const answers: Array<{ status: number; body: Record<string, unknown> }> = [];
+  const routes = createImportRoutes({
+    rpc: {} as never,
+    mcpNames: async () => [],
+    saveMcp: async () => ({}),
+    adoptSession: async () => ({ slug: "adopted" }),
+    workspace: recorder().target,
+    allowedRoots: [home],
+    send: (_res, status, body) => { answers.push({ status, body: body as Record<string, unknown> }); },
+    readBody: async () => ({ source: "hermes", root }),
+    requireJson: () => {},
+  });
+  assert.ok(await routes.handle({ method: "POST" } as never, {} as never, new URL("http://gateway.test/api/import/workspace/preview")));
+  const body = answers[0];
+  assert.equal(body.status, 200);
+  const preview = body.body.preview as { bots: Array<{ skillFiles: number; skills: Array<{ name: string; files?: Array<{ path: string }> }> }> };
+  const [bot] = preview.bots;
+  assert.equal(bot.skillFiles, 4);
+  assert.deepEqual(bot.skills[0].files?.map((file) => file.path).sort(), Object.keys(SKILL_FILES).sort(), "the browser gets the paths");
+  // The import reads the disk again, so the megabytes of a skill's scripts never travel to the browser.
+  assert.doesNotMatch(JSON.stringify(body.body), /print\(|Step one|Deploy it/, "and never the text of any file");
 });
 
 test("secret-looking file names are recognised", () => {

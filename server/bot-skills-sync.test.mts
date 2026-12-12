@@ -18,6 +18,7 @@ import {
   replaceSkillSymlink,
   syncBotSkills,
   validateManifest,
+  writeCanonicalSkill,
   SYNC_MAX_FILE_BYTES,
   SYNC_MAX_FILES_PER_SKILL,
 } from "./bot-skills-sync.mts";
@@ -956,4 +957,32 @@ test("a delayed sync reads persisted bot.json opt-ins under lock so a toggle-off
   const stale = await syncBotSkills({ workspaceRoot: botRoot, appDir, sharedSlugs: ["handbook"] });
   assert.equal(exists(botRoot, ".agents/skills/handbook/SKILL.md"), false);
   assert.equal(stale.shared.find((skill) => skill.slug === "handbook")?.enabled, false);
+});
+
+test("writeCanonicalSkill fails promptly when the parent path is a file or symlink and recovers once fixed", async (t) => {
+  const botRoot = await workspace(t);
+  await put(botRoot, ".bot/skills", "keep this file intact\n");
+  await assert.rejects(
+    writeCanonicalSkill({ workspaceRoot: botRoot, parent: ".bot/skills", name: "planner", text: SKILL("Planner") }),
+    (error: Error & { status?: number }) => error.status === 409 && error.message.includes(".bot/skills is not a folder"),
+  );
+  assert.equal(await read(botRoot, ".bot/skills"), "keep this file intact\n");
+
+  // Once the blocker is removed, the lock was released and a subsequent write succeeds and deduplicates normally.
+  await rm(path.join(botRoot, ".bot/skills"));
+  const first = await writeCanonicalSkill({ workspaceRoot: botRoot, parent: ".bot/skills", name: "planner", text: SKILL("Planner") });
+  assert.equal(first.folder, ".bot/skills/planner");
+  const second = await writeCanonicalSkill({ workspaceRoot: botRoot, parent: ".bot/skills", name: "planner", text: SKILL("Planner 2") });
+  assert.equal(second.folder, ".bot/skills/planner-2");
+
+  // A symlink in the parent path also fails promptly instead of looping.
+  const outside = await mkdtemp(path.join(tmpdir(), "bot-skills-parent-link-"));
+  t.after(() => rm(outside, { recursive: true, force: true, maxRetries: 5 }));
+  await rm(path.join(botRoot, ".bot/skills"), { recursive: true, force: true });
+  try { await symlink(outside, path.join(botRoot, ".bot/skills"), process.platform === "win32" ? "junction" : "dir"); }
+  catch { return t.skip("links need extra privileges here"); }
+  await assert.rejects(
+    writeCanonicalSkill({ workspaceRoot: botRoot, parent: ".bot/skills", name: "planner", text: SKILL("Planner") }),
+    (error: Error & { status?: number }) => error.status === 409 && error.message.includes(".bot/skills is a symbolic link"),
+  );
 });

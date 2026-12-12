@@ -195,6 +195,49 @@ test("result: a Bot that failed is announced as an alert, and one that stayed ha
   assert.match(dialogText(), /2 Bots imported|1 Bot imported · 1 Bot failed/);
 });
 
+test("preview: a Bot with skill files says how many come along, and says nothing when none do", async () => {
+  preview = {
+    source: "hermes", root: "/home/me/.hermes",
+    bots: [
+      bot({ name: "sena", instructions: "You are Sena.", skills: [{ name: "deploy", files: [{ path: "scripts/run.sh" }] }], skillFiles: 4 }),
+      bot({ key: "profiles/plain", name: "plain", instructions: "You are Plain.", skills: [{ name: "weather" }] }),
+    ],
+    skipped: [],
+  };
+  await mount();
+  const text = dialogText();
+  assert.match(text, /Instructions · No memory files · 1 skill · 4 skill files/, "the support files a skill brings are counted");
+  const plainRow = [...document.querySelectorAll("label")].find((label) => label.textContent?.includes("plain"));
+  assert.equal(plainRow?.textContent?.includes("Instructions · No memory files · 1 skill"), true, "a Bot without skill files keeps the row it had");
+  assert.equal(plainRow?.textContent?.includes("skill file"), false);
+  assert.doesNotMatch(text, /0 skill files/);
+  assert.equal(document.querySelectorAll("details").length, 0, "nothing was skipped");
+});
+
+test("result: skill files imported and skipped are told apart from skills and other files", async () => {
+  const skipped = [
+    { path: "profiles/sena/skills/a/SKILL.md", reason: "too-large" },
+    { path: "profiles/sena/skills/b/SKILL.md", reason: "limit" },
+    { path: "profiles/sena/skills/deploy/scripts/huge.sh", reason: "limit" },
+    { path: "profiles/sena/skills/deploy/scripts/photo.png", reason: "unsupported" },
+  ];
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ instructions: "You are Sena." })], skipped: [] };
+  result = { imported: [imported({ skillFiles: 12, skippedSkillFiles: 1, skipped, skippedSkills: 2 })], notImported: [], failed: [], skipped };
+  await importAll();
+  assert.match(dialogText(), /Instructions imported · 2 memory files imported · 5 skills imported · 12 skill files imported · 2 skills skipped · 1 skill file skipped · 1 other file skipped/,
+    "an unsupported file is not charged to skill files, and no count is invented for a Bot without them");
+  assert.equal(summary("View 4 skipped items for sena").parentElement?.textContent?.includes("profiles/sena/skills/deploy/scripts/huge.sh · over the import limit"), true);
+});
+
+test("result: a Bot with no skill files keeps the summary it had", async () => {
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ instructions: "You are Sena." })], skipped: [] };
+  result = { imported: [imported({})], notImported: [], failed: [], skipped: [] };
+  await importAll();
+  const section = [...document.querySelectorAll("section")].find((candidate) => candidate.textContent?.includes("Instructions imported"));
+  assert.equal(section?.textContent?.includes("Instructions imported · 2 memory files imported · 5 skills imported"), true);
+  assert.equal(section?.textContent?.includes("skill file"), false, "no skill file line is invented for a Bot without them");
+});
+
 test("result: Close closes the dialog", async () => {
   preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ instructions: "You are Sena." })], skipped: [] };
   result = { imported: [imported({})], notImported: [], failed: [], skipped: [] };

@@ -116,6 +116,8 @@ export type AgentMcpImportPlan = { key: string; agent: string; originalName: str
 export type AgentSession = { id: string; agent: string; title: string; workspaceRoot: string | null; messageCount: number; updatedAt: string | null };
 export type AcpRegistryProvider = { id: string; name: string; description: string; enabled: boolean; installed: boolean };
 export type ImportedFile = { name: string; text: string };
+/** A skill as the preview lists it: its name, and the paths of the files that come with it. */
+export type ImportedSkillDraft = { name: string; files?: Array<{ path: string }> };
 export type ImportSkipReason = "link" | "outside" | "too-large" | "unsupported" | "limit" | "unreadable" | "secret";
 export type ImportSkip = { path: string; reason: ImportSkipReason };
 export type ImportedBotDraft = {
@@ -123,12 +125,15 @@ export type ImportedBotDraft = {
   name: string;
   instructions: string;
   memory: ImportedFile[];
-  skills: ImportedFile[];
+  skills: ImportedSkillDraft[];
+  /** Support files that come along with this Bot's skills (references, scripts…). */
+  skillFiles?: number;
   color: string | null;
   skipped: ImportSkip[];
   skippedTruncated?: boolean;
   skippedMemory: number;
   skippedSkills: number;
+  skippedSkillFiles?: number;
 };
 export type WorkspaceSource = "openclaw" | "hermes";
 export type WorkspacePreview = { source: WorkspaceSource; root: string; bots: ImportedBotDraft[]; skipped: ImportSkip[]; skippedTruncated?: boolean };
@@ -139,8 +144,11 @@ export type ImportedBotResult = {
   instructions: boolean;
   memory: number;
   skills: number;
+  /** Support files that came with this Bot's skills, and how many of them were left out. */
+  skillFiles?: number;
   skippedMemory: number;
   skippedSkills: number;
+  skippedSkillFiles?: number;
   skipped: ImportSkip[];
   skippedTruncated?: boolean;
 };

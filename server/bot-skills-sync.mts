@@ -948,6 +948,77 @@ export async function adoptSkillToCanonical({ workspaceRoot, sourceFolder, slug,
   });
 }
 
+// ---------- writing one skill folder ----------
+
+/** One file beside a skill's `SKILL.md`, at its path inside the skill folder (`references/guide.md`). */
+export type SkillFolderFile = { path: string; text: string };
+
+/** A free folder name in `parent`: `foo_bar` and `foo-bar` both become `foo-bar`, the second as `foo-bar-2`. */
+async function freeSkillName(workspaceRoot: string, parent: string, base: string): Promise<string> {
+  const parentState = await inspectPath(workspaceRoot, parent);
+  if (parentState.kind === "symlink") throw failure(`${parentState.at} is a symbolic link.`, 409);
+  if (parentState.kind === "blocked") throw failure(`${parentState.at} is not a folder.`, 409);
+  if (parentState.kind === "file") throw failure(`${parent} is not a folder.`, 409);
+  if (parentState.kind === "missing") return base;
+  const taken = async (name: string) => {
+    const candidate = `${parent}/${name}`;
+    const state = await inspectPath(workspaceRoot, candidate);
+    if (state.kind === "missing") return false;
+    // A blocker in the parent path affects every suffix equally; fail instead of retrying forever.
+    if (state.kind === "symlink" && state.at !== candidate) throw failure(`${state.at} is a symbolic link.`, 409);
+    if (state.kind === "blocked" && state.at !== candidate) throw failure(`${state.at} is not a folder.`, 409);
+    return true;
+  };
+  if (!(await taken(base))) return base;
+  for (let n = 2; ; n++) {
+    const stem = base.slice(0, Math.max(1, 62 - String(n).length)).replace(/[-_. ]+$/, "");
+    const name = `${stem || "skill"}-${n}`;
+    if (!(await taken(name))) return name;
+  }
+}
+
+/**
+ * Writes one skill into a Bot's own space: `SKILL.md` and the files that come beside it, as plain files (`0644`,
+ * never executable) in a free folder under `parent`. If any write fails halfway, the folder this call made is
+ * removed and the error rethrown, so a Bot never keeps half a skill. Nothing is projected here: the caller syncs
+ * once, when the Bot is whole, instead of once per skill.
+ */
+export async function writeCanonicalSkill(options: {
+  workspaceRoot: string;
+  /** `.bot/skills` for a canonical slug, `.agents/skills` for a name that can't be one. */
+  parent: string;
+  name: string;
+  text: string;
+  files?: readonly SkillFolderFile[];
+}): Promise<{ folder: string }> {
+  const workspace = await canonicalWorkspace(options.workspaceRoot);
+  if (!workspace) throw failure("This Bot's folder is not available on this machine.", 409);
+  if (options.parent !== CANONICAL_SKILL_ROOT && !(SKILL_ROOTS as readonly string[]).includes(options.parent)) {
+    throw failure(`A skill goes in ${CANONICAL_SKILL_ROOT} or one of ${SKILL_ROOTS.join(", ")}.`);
+  }
+  if (segmentProblem(options.name)) throw failure(`A skill can't be written at ${options.name}.`);
+  // Nothing here may climb out of the skill's folder: the same segments a projected copy is read with.
+  for (const file of options.files ?? []) {
+    if ("problem" in skillRelativeSegments(file.path)) throw failure(`A skill file can't be written at ${file.path}.`);
+  }
+  return withFileLock(skillsLock(workspace), async () => {
+    const folder = `${options.parent}/${await freeSkillName(workspace, options.parent, options.name)}`;
+    const named: Array<readonly [string, string]> = [["SKILL.md", options.text], ...(options.files ?? []).map((file) => [file.path, file.text] as const)];
+    try {
+      for (const [relative, text] of named) {
+        const dest = `${folder}/${relative}`;
+        await ensureParents(workspace, dest, new Set());
+        await writeFileAtomic(path.join(workspace, ...dest.split("/")), text);
+      }
+    } catch (problem) {
+      // Only the folder this call made: the name was free under the lock, so nothing else lives there.
+      await fs.rm(path.join(workspace, ...folder.split("/")), { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+      throw problem;
+    }
+    return { folder };
+  });
+}
+
 // ---------- replacing a blocking symlink at the exact skill folder ----------
 
 /**
