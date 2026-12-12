@@ -31,8 +31,13 @@ test("the service uses the PATH entry for node, not the versioned folder it poin
   mkdirSync(cellar, { recursive: true });
   writeFileSync(path.join(cellar, "node"), "#!/bin/sh\n");
   chmodSync(path.join(cellar, "node"), 0o755);
-  mkdirSync(path.join(dir, "bin"));
-  symlinkSync(path.join(cellar, "node"), path.join(dir, "bin", "node"));
+  if (process.platform === "win32") {
+    // Directory junctions exercise realpath resolution without requiring Developer Mode.
+    symlinkSync(cellar, path.join(dir, "bin"), "junction");
+  } else {
+    mkdirSync(path.join(dir, "bin"));
+    symlinkSync(path.join(cellar, "node"), path.join(dir, "bin", "node"));
+  }
   assert.equal(stableNode(path.join(cellar, "node"), `/nowhere${path.delimiter}${path.join(dir, "bin")}`), path.join(dir, "bin", "node"));
   assert.equal(stableNode(path.join(cellar, "node"), "/nowhere"), path.join(cellar, "node"));
 });

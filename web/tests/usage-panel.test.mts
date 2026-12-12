@@ -1,85 +1,264 @@
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { buildOnce, entryChunk } from './support.mts';
-const src = new URL('../src/lib/', import.meta.url).pathname;
-const bundle = await buildOnce({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false, rollupOptions: { input: 'virtual:usage-helpers' } }, plugins: [{ name: 'usage-helpers', resolveId: (id) => id === 'virtual:usage-helpers' ? '\0usage-helpers' : undefined, load: (id) => id === '\0usage-helpers' ? `export * from ${JSON.stringify(src + 'usageApi.ts')};` : undefined }] });
-const { groupUsage, limitGroups, totalIn, formatTokens, parseProviderUsage } = await import(`data:text/javascript;base64,${Buffer.from(entryChunk(bundle).code).toString('base64')}`);
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { buildOnce, entryChunk } from "./support.mts";
 
-const row = (over = {}) => ({ day: '2026-11-16', bot: 'oso', source: 'you', model: 'claude-opus-5-5', input: 0, cached: 0, cacheWrite: 0, output: 0, turns: 1, ...over });
+const src = new URL("../src/lib/", import.meta.url).pathname;
+const bundle = await buildOnce({
+  configFile: false,
+  logLevel: "silent",
+  build: { ssr: true, write: false, rollupOptions: { input: "virtual:usage-helpers" } },
+  plugins: [
+    {
+      name: "usage-helpers",
+      resolveId: (id) => (id === "virtual:usage-helpers" ? "\0usage-helpers" : undefined),
+      load: (id) => (id === "\0usage-helpers" ? `export * from ${JSON.stringify(src + "usageApi.ts")};` : undefined),
+    },
+  ],
+});
+const {
+  totalIn,
+  formatTokens,
+  groupProviderLimits,
+  parseProviderUsageLimits,
+  mergeProviderUsageWithConfig,
+  isUsageWarning,
+  fetchUsageDashboard,
+  clearUsageDashboardCache,
+  loadNormalizedProviderLimits,
+  consumeProviderResetCredit,
+} = await import(`data:text/javascript;base64,${Buffer.from(entryChunk(bundle).code).toString("base64")}`);
 
-test('totalIn counts cache reads and writes with the uncached input', () => {
+const row = (over = {}) => ({
+  day: "2026-11-16",
+  bot: "oso",
+  source: "you",
+  model: "claude-opus-5-5",
+  input: 0,
+  cached: 0,
+  cacheWrite: 0,
+  output: 0,
+  turns: 1,
+  ...over,
+});
+
+test("totalIn counts cache reads and writes with the uncached input", () => {
   assert.equal(totalIn({ input: 10, cached: 20, cacheWrite: 30 }), 60);
   assert.equal(totalIn(row({ input: 5 })), 5);
 });
 
-test('token formatter shows 1.2M, 340k and 980', () => {
-  assert.equal(formatTokens(1_200_000), '1.2M');
-  assert.equal(formatTokens(12_400_000), '12M');
-  assert.equal(formatTokens(1_360_000_000), '1.4B');
-  assert.equal(formatTokens(340_000), '340k');
-  assert.equal(formatTokens(3_400), '3.4k');
-  assert.equal(formatTokens(980), '980');
-  assert.equal(formatTokens(0), '0');
+test("token formatter shows 1.2M, 340k and 980", () => {
+  assert.equal(formatTokens(1_200_000), "1.2M");
+  assert.equal(formatTokens(12_400_000), "12M");
+  assert.equal(formatTokens(1_360_000_000), "1.4B");
+  assert.equal(formatTokens(340_000), "340k");
+  assert.equal(formatTokens(3_400), "3.4k");
+  assert.equal(formatTokens(980), "980");
+  assert.equal(formatTokens(0), "0");
 });
 
-test('groupUsage folds the smallest series into Other and aligns per-day arrays to days', () => {
-  const days = ['2026-11-14', '2026-11-15', '2026-11-16'];
-  const rows = [
-    row({ bot: 'oso', day: '2026-11-14', input: 100, output: 10 }),
-    row({ bot: 'oso', day: '2026-11-16', input: 200, output: 20, cached: 50 }),
-    row({ bot: 'net', day: '2026-11-15', input: 60, output: 6 }),
-    row({ bot: 'chief', day: '2026-11-16', input: 30, output: 3 }),
-    row({ bot: 'ghost', day: '2026-11-16', input: 5, output: 1 }),
-    row({ bot: 'ops', day: '2026-11-16', input: 2 }),
-  ];
-  const series = groupUsage(rows, 'bot', { oso: 'Open Source Officer', net: 'Network Officer' }, days);
-  assert.deepEqual(series.map((s) => s.name), ['Open Source Officer', 'Network Officer', 'chief', 'ghost', 'Other']);
-  // Cached input counts: the 50 cache reads on Nov 16 are part of that day's input.
-  assert.deepEqual(series[0].inp, [100, 0, 250]);
-  assert.deepEqual(series[0].out, [10, 0, 20]);
-  assert.deepEqual(series[1].inp, [0, 60, 0]);
-  assert.deepEqual(series[1].out, [0, 6, 0]);
-  assert.equal(series[0].totalIn, 350);
-  assert.equal(series[0].totalOut, 30);
-  // ops, the smallest, folds into Other with its totals kept.
-  assert.equal(series[4].name, 'Other');
-  assert.equal(series[4].totalIn, 2);
-  assert.equal(series[4].totalOut, 0);
-  assert.deepEqual(series[4].inp, [0, 0, 2]);
+test("groupProviderLimits cards session and weekly windows together, preserves model qualifiers, and flags >=80% warnings consistently", () => {
+  assert.equal(isUsageWarning(79.9), false);
+  assert.equal(isUsageWarning(80), true);
+  assert.equal(isUsageWarning(95), true);
+  assert.equal(isUsageWarning(null), false);
+
+  const providers = parseProviderUsageLimits({
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        usageLimits: {
+          windows: [
+            { id: "5h", label: "Session", usedPercent: 18, resetsAt: "2026-11-16T18:00:00Z" },
+            { id: "weekly", label: "Weekly", usedPercent: 84 },
+            { id: "daily", label: "Daily", usedPercent: 40 },
+          ],
+        },
+      },
+      {
+        instanceId: "ngc",
+        driver: "claudeAgent",
+        displayName: "Claude (ngc)",
+        usageLimits: {
+          windows: [
+            { id: "hourly", label: "Rolling hour", usedPercent: 21 },
+            { id: "week", label: "This week", usedPercent: 44 },
+          ],
+        },
+      },
+    ],
+  });
+
+  const cards = groupProviderLimits(providers);
+  assert.deepEqual(cards.map((card) => card.title), ["Session limits", "Weekly limits", "Codex limits"]);
+  assert.deepEqual(
+    cards[0].rows.map((r) => [r.provider, r.driver, r.usedPercent, r.warning]),
+    [["Codex", "codex", 18, false], ["Claude (ngc)", "claudeAgent", 21, false]],
+  );
+  assert.deepEqual(
+    cards[1].rows.map((r) => [r.provider, r.usedPercent, r.warning]),
+    [["Codex", 84, true], ["Claude (ngc)", 44, false]],
+  );
+  assert.deepEqual(cards[2].rows.map((r) => [r.provider, r.usedPercent]), [["Codex", 40]]);
+
+  const named = groupProviderLimits(
+    parseProviderUsageLimits({
+      providers: [
+        {
+          instanceId: "ngc",
+          driver: "claudeAgent",
+          displayName: "NGC",
+          usageLimits: {
+            windows: [
+              { id: "w", label: "Weekly", usedPercent: 50 },
+              { id: "wf", label: "Weekly · Fable", usedPercent: 3 },
+              { id: "g", label: "Go · Session", usedPercent: 1 },
+              { id: "h", label: "5-hour", usedPercent: 2 },
+            ],
+          },
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(named.find((c) => c.title === "Weekly limits")?.rows.map((r) => r.provider), ["NGC", "NGC · Fable"]);
+  assert.deepEqual(named.find((c) => c.title === "Session limits")?.rows.map((r) => r.provider), ["NGC · Go", "NGC"]);
+  assert.deepEqual(groupProviderLimits([]), []);
 });
 
-test('groupUsage keeps at most four named series and orders colors by size', () => {
-  const rows = ['a', 'b', 'c', 'd', 'e', 'f'].map((bot, i) => row({ bot, input: (6 - i) * 100 }));
-  const series = groupUsage(rows, 'bot');
-  assert.deepEqual(series.map((s) => s.key), ['a', 'b', 'c', 'd', 'other']);
-  assert.equal(series[4].totalIn, 300);
-  assert.deepEqual(groupUsage([], 'bot'), []);
-  // Source grouping uses its display names.
-  const sources = groupUsage([row({ source: 'routine', input: 7 }), row({ source: 'bot', input: 3 })], 'source', { you: 'You', routine: 'Routines', bot: 'Other Bots' });
-  assert.deepEqual(sources.map((s) => s.name), ['Routines', 'Other Bots']);
+test("mergeProviderUsageWithConfig enriches flat limits with config metadata and excludes disabled providers", () => {
+  const flat = parseProviderUsageLimits([
+    { instanceId: "claude-work", label: "Claude", window: "weekly", fraction: 0.85, resetsAt: "2026-12-15T00:00:00Z", resetCredits: 2 },
+    { instanceId: "old-codex", label: "Codex", window: "weekly", fraction: 0.9, resetsAt: null, resetCredits: 0 },
+  ]);
+  const merged = mergeProviderUsageWithConfig(flat, {
+    providers: [
+      {
+        instanceId: "claude-work",
+        driver: "claudeAgent",
+        displayName: "Claude (work)",
+        enabled: true,
+        usageLimits: {
+          checkedAt: "2026-12-11T10:00:00Z",
+          externalUsage: { url: "https://claude.ai/settings/usage" },
+          windows: [{ id: "5h", label: "Session", usedPercent: 14 }],
+        },
+      },
+      { instanceId: "old-codex", driver: "codex", displayName: "Codex", enabled: false },
+    ],
+  });
+  assert.deepEqual(merged.map((p) => p.id), ["claude-work"]);
+  assert.equal(merged[0].name, "Claude (work)");
+  assert.equal(merged[0].driver, "claudeAgent");
+  assert.equal(merged[0].externalUrl, "https://claude.ai/settings/usage");
+  assert.equal(merged[0].resetCredits, 2);
+  assert.equal(merged[0].windows.length, 2);
 });
 
-test('limitGroups cards session and weekly windows together and the rest per provider', () => {
-  const providers = parseProviderUsage({ providers: [
-    { instanceId: 'codex', driver: 'codex', displayName: 'Codex', usageLimits: { windows: [
-      { id: '5h', label: 'Session', usedPercent: 18, resetsAt: '2026-11-16T18:00:00Z' },
-      { id: 'weekly', label: 'Weekly', usedPercent: 84 },
-      { id: 'daily', label: 'Daily', usedPercent: 40 },
-    ] } },
-    { instanceId: 'ngc', driver: 'claudeAgent', displayName: 'Claude (ngc)', usageLimits: { windows: [
-      { id: 'hourly', label: 'Rolling hour', usedPercent: 21 },
-      { id: 'week', label: 'This week', usedPercent: 44 },
-    ] } },
-  ] });
-  const cards = limitGroups(providers);
-  assert.deepEqual(cards.map((card) => card.title), ['Session limits', 'Weekly limits', 'Codex limits']);
-  assert.deepEqual(cards[0].rows, [{ provider: 'Codex', kind: 'codex', percent: 18, resetsAt: '2026-11-16T18:00:00Z' }, { provider: 'Claude (ngc)', kind: 'claudeAgent', percent: 21, resetsAt: null }]);
-  assert.deepEqual(cards[1].rows.map((r) => r.provider), ['Codex', 'Claude (ngc)']);
-  assert.deepEqual(cards[2].rows, [{ provider: 'Codex', kind: 'codex', percent: 40, resetsAt: null }]);
-  const named = limitGroups(parseProviderUsage({ providers: [{ instanceId: 'ngc', driver: 'claudeAgent', displayName: 'NGC', usageLimits: { windows: [
-    { id: 'w', label: 'Weekly', usedPercent: 50 }, { id: 'wf', label: 'Weekly · Fable', usedPercent: 3 }, { id: 'g', label: 'Go · Session', usedPercent: 1 }, { id: 'h', label: '5-hour', usedPercent: 2 },
-  ] } }] }));
-  assert.deepEqual(named.find((c) => c.title === 'Weekly limits')?.rows.map((r) => r.provider), ['NGC', 'NGC · Fable']);
-  assert.deepEqual(named.find((c) => c.title === 'Session limits')?.rows.map((r) => r.provider), ['NGC · Go', 'NGC']);
-  assert.deepEqual(limitGroups([]), []);
+test("fetchUsageDashboard deduplicates & caches per period, loadNormalizedProviderLimits reuses it with zero duplicate fetches, and reset credit handles success & 501", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+  clearUsageDashboardCache();
+
+  const mockView = {
+    lab: "all",
+    labLabel: "All labs",
+    since: "2026-12-05",
+    until: "2026-12-11",
+    days: [],
+    windowMode: "rolling",
+    resetsAt: null,
+    hasLimit: false,
+    limitPercent: null,
+    limitLabel: null,
+    totalTokens: 0,
+    inputTokens: 0,
+    cachedTokens: 0,
+    outputTokens: 0,
+    turns: 0,
+    costUsd: null,
+    limitBars: [],
+    groups: {
+      source: { by: "source", slices: [], dailyTotalTokens: [], dailyTotalLimitPercent: null, dailyTotalSharePercent: [] },
+      bot: { by: "bot", slices: [], dailyTotalTokens: [], dailyTotalLimitPercent: null, dailyTotalSharePercent: [] },
+      model: { by: "model", slices: [], dailyTotalTokens: [], dailyTotalLimitPercent: null, dailyTotalSharePercent: [] },
+      lab: { by: "lab", slices: [], dailyTotalTokens: [], dailyTotalLimitPercent: null, dailyTotalSharePercent: [] },
+    },
+  };
+  const mockDashboard = {
+    generatedAt: "2026-12-11T12:00:00Z",
+    timeZone: "UTC",
+    requestedDays: 7,
+    ledgerSince: "2026-12-01T00:00:00Z",
+    activeLab: "all",
+    labs: [],
+    providers: parseProviderUsageLimits({
+      providers: [
+        {
+          instanceId: "claude-main",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          usageLimits: {
+            windows: [{ id: "weekly", label: "Weekly", usedPercent: 81 }],
+            resetCredits: { availableCount: 1 },
+          },
+        },
+      ],
+    }),
+    accounts: { available: true, since: "2026-12-05", until: "2026-12-11", accounts: [], botTokens: 0, totalTokens: 0, totalCostUsd: 0, unpricedRecords: 0 },
+    view: mockView,
+    views: { all: mockView, anthropic: { ...mockView, lab: "anthropic", labLabel: "Anthropic / Claude" } },
+  };
+
+  let resetStatus = 200;
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.startsWith("/api/usage/dashboard")) {
+        return new Response(JSON.stringify(mockDashboard), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.endsWith("/reset-credit")) {
+        if (resetStatus === 501) {
+          return new Response(JSON.stringify({ error: "This T3 Code doesn't have Use a limit reset credit yet.", unsupported: true }), {
+            status: 501,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ consumed: true }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+
+    // 1. Concurrent dashboard reads share one HTTP request
+    const [a, b] = await Promise.all([fetchUsageDashboard({ lab: "all", days: 7 }), fetchUsageDashboard({ lab: "all", days: 7 })]);
+    assert.equal(calls.length, 1);
+    assert.equal(a.activeLab, "all");
+    assert.equal(b.activeLab, "all");
+
+    // 2. Switching lab views & loading ProviderUsageLimits both hit the shared client cache (0 extra requests!)
+    const claude = await fetchUsageDashboard({ lab: "anthropic", days: 7 });
+    assert.equal(claude.activeLab, "anthropic");
+    const limits = await loadNormalizedProviderLimits();
+    assert.equal(limits.supported, true);
+    assert.equal(limits.providers.length, 1);
+    assert.equal(calls.length, 1);
+
+    // 3. Reset credit consumes, invalidates cache, and next refresh sends `refresh=1`
+    const resetRes = await consumeProviderResetCredit("claude-main");
+    assert.equal(resetRes.consumed, true);
+    assert.equal(resetRes.message, "Limit reset.");
+    await fetchUsageDashboard({ lab: "all", days: 7, refresh: true });
+    assert.ok(calls.some((u) => u.includes("refresh=1")));
+
+    // 4. Older T3 Code returning 501 on reset-credit degrades gracefully to `unsupported: true`
+    resetStatus = 501;
+    const unsupported = await consumeProviderResetCredit("claude-main");
+    assert.equal(unsupported.consumed, false);
+    assert.equal(unsupported.unsupported, true);
+  } finally {
+    clearUsageDashboardCache();
+    globalThis.fetch = originalFetch;
+  }
 });

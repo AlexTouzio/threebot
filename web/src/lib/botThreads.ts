@@ -29,11 +29,14 @@ export function launchedThreads(items: TurnItem[]): { threadId: string; environm
 
 const STATUS = { needs: "waiting", working: "running", Completed: "done", Failed: "failed", Cancelled: "stopped" } as const;
 
-/** The store key of the Bot's main thread, on the machine it is active on. */
-export function botMainThreadKey(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): string | null {
-  if (!bot.mainThreadId) return null;
+/** Projects and threads share one namespace per machine. Only wire requests use raw IDs. */
+export function botScopedKey(bot: Pick<Bot, "environmentId" | "activeEnvironmentId">, id: string) {
   const env = bot.activeEnvironmentId ?? bot.environmentId;
-  return env && env !== "local" ? threadKey({ environmentId: env, threadId: bot.mainThreadId }) : bot.mainThreadId;
+  return env && env !== "local" ? threadKey({ environmentId: env, threadId: id }) : id;
+}
+
+export function botMainThreadKey(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): string | null {
+  return bot.mainThreadId ? botScopedKey(bot, bot.mainThreadId) : null;
 }
 
 /**

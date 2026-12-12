@@ -1,4 +1,6 @@
 import type { AvatarDefinition } from "open-bot-avatar";
+import { botScopedKey } from "./botThreads";
+import { threadTarget } from "./t3";
 import { importDefinition } from "./objectAvatars";
 import { AVATAR_DRAWING_TITLE, isAvatarDrawing, threadBusy } from "./sideChats";
 import type { ModelSelection, Provider, ProviderOptionSelection, Run, ThreadShell, TurnItem } from "./types";
@@ -84,10 +86,16 @@ export function drawingModel(providers: Provider[], setting: ModelSelection | nu
 
 // ---------- reading the job ----------
 
-type DrawingBot = { mainThreadId?: string | null; projectId?: string | null };
-/** Every drawing side chat of the Bot, newest drawing or not. Discarding clears them all. */
-export const drawingsOf = (threads: Record<string, ThreadShell>, bot: DrawingBot) => Object.values(threads).filter((thread) => isAvatarDrawing(thread) && !thread.archivedAt
-  && (thread.lineage.parentThreadId === bot.mainThreadId || (!!bot.projectId && thread.projectId === bot.projectId)) && !!thread.lineage.parentThreadId);
+type DrawingBot = { mainThreadId?: string | null; projectId?: string | null; environmentId?: string; activeEnvironmentId?: string };
+export function drawingsOf(threads: Record<string, ThreadShell>, bot: DrawingBot) {
+  const main = bot.mainThreadId && botScopedKey(bot, bot.mainThreadId);
+  const project = bot.projectId && botScopedKey(bot, bot.projectId);
+  return Object.values(threads).filter((thread) => {
+    if (!isAvatarDrawing(thread) || thread.archivedAt || !thread.lineage.parentThreadId) return false;
+    return thread.lineage.parentThreadId === main || (!!project && thread.projectId === bot.projectId
+      && threadTarget(thread.id).environmentId === threadTarget(project).environmentId);
+  });
+}
 
 /** The options of the Bot's newest drawing, oldest first. */
 export function drawingOf(threads: Record<string, ThreadShell>, bot: DrawingBot): ThreadShell[] {

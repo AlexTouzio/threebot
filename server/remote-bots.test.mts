@@ -23,13 +23,15 @@ type Shell = { projects?: any[]; threads?: any[] } | "throw";
 function fakePool(shells: Record<string, Shell>, { http }: { http?: Record<string, any> } = {}) {
   const calls: Array<{ environmentId: string | null | undefined; tag: string; payload: any }> = [];
   const pool: RemotePool = {
+    adapter: environmentId => ({ getShellSnapshot: async () => {
+      calls.push({ environmentId, tag: "orchestration.subscribeShell", payload: {} });
+      const shell = shells[environmentId];
+      if (!shell || shell === "throw") throw new Error("unreachable");
+      return shell;
+    } }),
     call: async <T,>(environmentId: string | null | undefined, tag: string, payload: object = {}) => {
       calls.push({ environmentId, tag, payload });
       const shell = shells[environmentId ?? "local"];
-      if (tag === "orchestration.getShellSnapshot") {
-        if (!shell || shell === "throw") throw new Error("unreachable");
-        return shell as T;
-      }
       if (tag === "orchestration.getThreadProjection") {
         const thread = shell && shell !== "throw" ? shell.threads?.find((t) => t.id === (payload as any).threadId) : null;
         if (!thread) throw new Error("ProjectionStoreThreadNotFoundError");

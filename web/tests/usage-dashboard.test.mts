@@ -53,12 +53,15 @@ const bundle = await buildOnce({
             export { createElement, act } from "react";
             export { createRoot } from "react-dom/client";
             export {
-              UsageDashboardCard,
               computeNiceAxis,
               buildStackedAreaPaths,
               formatPercent,
               formatCurrency,
-            } from ${JSON.stringify(`${src}components/UsageDashboardCard.tsx`)};`
+            } from ${JSON.stringify(`${src}components/UsageDashboardCard.tsx`)};
+            export { UsagePanel } from ${JSON.stringify(`${src}components/UsagePanel.tsx`)};
+            export { ProviderUsageLimits, formatCountdown } from ${JSON.stringify(`${src}components/ProviderUsageLimits.tsx`)};
+            export { resetT3Features } from ${JSON.stringify(`${src}lib/t3Extensions.ts`)};
+            export { clearUsageDashboardCache } from ${JSON.stringify(`${src}lib/usageApi.ts`)};`
           : undefined,
     },
   ],
@@ -77,7 +80,11 @@ const {
   createElement: h,
   act,
   createRoot,
-  UsageDashboardCard,
+  UsagePanel,
+  ProviderUsageLimits,
+  formatCountdown,
+  resetT3Features,
+  clearUsageDashboardCache,
   computeNiceAxis,
   buildStackedAreaPaths,
   formatPercent,
@@ -158,7 +165,12 @@ afterEach(async () => {
 });
 
 const renderCard = async (props: Record<string, unknown>) => {
-  await act(async () => root.render(h(UsageDashboardCard, props)));
+  const fetchDashboard = props.fetchDashboard ?? (async () => props.data);
+  await act(async () => root.render(h(UsagePanel, { fetchDashboard, now: () => NOW })));
+  if (props.defaultLab && props.defaultLab !== "all") {
+    const tab = host.querySelector(`[data-lab-tab="${props.defaultLab}"]`);
+    if (tab) await click(tab);
+  }
 };
 
 const click = async (el: Element | null) => {
@@ -357,7 +369,7 @@ test("chart axis and stacked area path builders handle edge cases cleanly", () =
   assert.equal(single[0].areaPath.includes("NaN"), false);
 });
 
-test("autonomous fetchDashboard recovers cleanly on Retry without re-fetching when switching preloaded lab tabs", async () => {
+test("the Usage panel recovers cleanly on Retry without re-fetching when switching preloaded lab tabs", async () => {
   let calls = 0;
   const fetchDashboard = async () => {
     calls++;
@@ -380,3 +392,258 @@ test("autonomous fetchDashboard recovers cleanly on Retry without re-fetching wh
   assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "36%");
 });
 
+test("supports By model grouping, cache % & in/out token detail, ledgerSince note, and in/out day tooltips", async () => {
+  const withLedgerSince = buildUsageDashboard({
+    rows: [
+      { day: "2026-12-09", bot: "scout", source: "you", model: "claude-opus-5-5", input: 100_000, cached: 300_000, cacheWrite: 50_000, output: 50_000, turns: 3 },
+      { day: "2026-12-10", bot: "chief", source: "routine", model: "claude-sonnet-4-5", input: 80_000, cached: 100_000, cacheWrite: 0, output: 20_000, turns: 2 },
+    ],
+    providerUsageLimits: {
+      providers: [
+        {
+          instanceId: "claude-main",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          usageLimits: {
+            windows: [{ id: "weekly", label: "Weekly", usedPercent: 84, resetsAt: "2026-12-15T00:00:00Z" }],
+          },
+        },
+      ],
+    },
+    ledgerSince: "2026-12-09T06:00:00Z",
+    timeZone: "UTC",
+    now: NOW,
+  });
+
+  await renderCard({ data: withLedgerSince, defaultLab: "anthropic" });
+
+  // Consistent >=80% warning badge on hero + cache % & in/out detail + Counting since note
+  assert.match(host.querySelector('[data-usage-warning="true"]')?.textContent ?? "", /Almost used/);
+  assert.match(host.querySelector('[data-usage-token-detail="true"]')?.textContent ?? "", /630k in · 70\.0k out · 57% from cache/);
+  assert.match(host.querySelector('[data-usage-ledger-since="true"]')?.textContent ?? "", /Counting since Dec 9/);
+
+  // Switch to By model and verify model slices + in/out legend detail
+  await click(host.querySelector('[data-group-mode="model"]'));
+  assert.equal(host.querySelector('[data-group-mode="model"]')?.getAttribute("aria-pressed"), "true");
+  const modelIds = [...host.querySelectorAll<HTMLElement>("[data-usage-legend-item]")].map((el) => el.dataset.usageLegendItem);
+  assert.deepEqual(modelIds, ["claude-opus-5-5", "claude-sonnet-4-5"]);
+  const legendText = host.querySelector('[data-usage-legend="true"]')?.textContent ?? "";
+  assert.match(legendText, /450k in · 50\.0k out/);
+  assert.match(legendText, /180k in · 20\.0k out/);
+
+  // Day tooltip includes in/out breakdown
+  await click(host.querySelector('[data-usage-day="2026-12-09"]'));
+  const tooltipText = host.querySelector('[data-usage-tooltip="true"]')?.textContent ?? "";
+  assert.match(tooltipText, /450k in · 50\.0k out/);
+});
+
+test("unified UsagePanel renders one coherent dashboard, one range control, grouped limits with credits/links/warnings, and account comparison without duplicate fetches", async () => {
+  resetT3Features();
+  clearUsageDashboardCache();
+
+  const requests: Array<{ lab: string; days: number; refresh?: boolean }> = [];
+  let weeklyPct = 86;
+  let resetCredits = 2;
+
+  const makePayload = (days: number) =>
+    buildUsageDashboard({
+      rows: [
+        { day: "2026-12-08", bot: "scout", source: "you", model: "claude-opus-5-5", input: 100_000, cached: 300_000, cacheWrite: 0, output: 40_000, turns: 4 },
+        { day: "2026-12-10", bot: "chief", source: "routine", model: "gpt-6.1-sol", input: 120_000, cached: 0, cacheWrite: 0, output: 30_000, turns: 2 },
+        { day: "2026-11-24", bot: "scout", source: "you", model: "claude-opus-5-5", input: 400_000, cached: 100_000, cacheWrite: 0, output: 50_000, turns: 5 },
+      ],
+      providerUsageLimits: {
+        providers: [
+          {
+            instanceId: "claude-main",
+            driver: "claudeAgent",
+            displayName: "Claude",
+            enabled: true,
+            usageLimits: {
+              checkedAt: "2026-12-11T11:50:00Z",
+              windows: [
+                { id: "5h", label: "Session", usedPercent: 34, resetsAt: "2026-12-11T14:00:00Z" },
+                { id: "weekly", label: "Weekly", usedPercent: weeklyPct, resetsAt: "2026-12-15T00:00:00Z" },
+              ],
+              resetCredits: { availableCount: resetCredits },
+              externalUsage: { url: "https://claude.ai/settings/usage" },
+            },
+          },
+          {
+            instanceId: "codex-main",
+            driver: "codex",
+            displayName: "Codex",
+            enabled: true,
+            usageLimits: {
+              windows: [{ id: "weekly", label: "Weekly", usedPercent: 24, resetsAt: "2026-12-16T00:00:00Z" }],
+            },
+          },
+          {
+            instanceId: "local-ollama",
+            driver: "opencode",
+            displayName: "Local Ollama",
+            enabled: true,
+            usageLimits: { unavailable: { reason: "unsupported" }, windows: [] },
+          },
+        ],
+      },
+      accounts: [
+        { account: "Claude", input: 200_000, cached: 800_000, cacheWrite: 0, output: 100_000, costUsd: 4.2, unpricedRecords: 2 },
+        { account: "Codex", input: 120_000, cached: 0, cacheWrite: 0, output: 30_000, costUsd: 0.5, unpricedRecords: 0 },
+      ],
+      accountsAvailable: true,
+      days,
+      timeZone: "UTC",
+      now: NOW,
+    });
+
+  const fetchDashboard = async (params: { lab: string; days: number; refresh?: boolean }) => {
+    requests.push(params);
+    return makePayload(params.days);
+  };
+
+  const resetCalls: string[] = [];
+  const onResetCredit = async (instanceId: string) => {
+    resetCalls.push(instanceId);
+    weeklyPct = 0;
+    resetCredits = 1;
+    return { consumed: true, message: "Limit reset." };
+  };
+
+  await act(async () => {
+    root.render(h(UsagePanel, { fetchDashboard, onResetCredit, now: () => NOW }));
+    await Promise.resolve();
+  });
+
+  // Only ONE dashboard fetch on mount, ONE SVG chart, ONE Period control, and NO duplicate inline limitBars strip!
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].days, 7);
+  assert.equal(host.querySelectorAll('[data-usage-chart="true"]').length, 1, "only one usage chart renders");
+  assert.equal(host.querySelectorAll('[aria-label="Period"]').length, 1, "only one range control renders");
+  assert.equal(host.querySelector('[data-usage-limit-bars="true"]'), null, "inline limit strip hidden inside UsagePanel to avoid duplicate bars");
+  assert.equal(host.querySelectorAll('[data-provider-limits="full"]').length, 1, "one unified grouped limits section renders");
+  assert.equal(host.querySelector('[data-provider-limits="compact"]'), null, "no duplicate compact ProviderUsageLimits inside UsagePanel");
+
+  // Grouped Session & Weekly cards, consistent >=80% warning, external link, unavailable note, and reset credit button
+  assert.ok(host.querySelector('[data-limit-card="Session limits"]'));
+  assert.ok(host.querySelector('[data-limit-card="Weekly limits"]'));
+  const weeklyRow = host.querySelector('[data-limit-row="claude-main:weekly"]');
+  assert.match(weeklyRow?.textContent ?? "", /Almost used/);
+  assert.equal(weeklyRow?.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "true");
+  const sessionRow = host.querySelector('[data-limit-row="claude-main:5h"]');
+  assert.equal(sessionRow?.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "false");
+
+  const manageLink = host.querySelector<HTMLAnchorElement>('a[href="https://claude.ai/settings/usage"]');
+  assert.ok(manageLink, "external Manage usage link preserved");
+  assert.match(host.querySelector('[data-provider-note="local-ollama"]')?.textContent ?? "", /doesn't report usage limits/);
+  assert.equal(host.querySelectorAll('[data-reset-credit="claude-main"]').length, 1, "reset credit button shown once per provider");
+
+  // Account comparison renders directly from dashboard payload without extra fetches
+  const accountsText = host.querySelector('[data-usage-accounts="ready"]')?.textContent ?? "";
+  assert.match(accountsText, /Claude/);
+  assert.match(accountsText, /≈ \$4\.20/);
+  assert.match(accountsText, /Bots used/);
+  assert.match(accountsText, /2 records have no price/);
+
+  // Switching lab tabs & By model grouping performs ZERO extra fetches
+  await click(host.querySelector('[data-lab-tab="anthropic"]'));
+  await click(host.querySelector('[data-group-mode="model"]'));
+  assert.equal(requests.length, 1);
+
+  // Clicking "Use a reset credit" triggers reset action and ONE refresh fetch
+  await click(host.querySelector('[data-reset-credit="claude-main"]'));
+  assert.deepEqual(resetCalls, ["claude-main"]);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].refresh, true);
+  assert.match(host.textContent ?? "", /Limit reset\./);
+  assert.match(host.querySelector('[data-reset-credit="claude-main"]')?.textContent ?? "", /1 left/);
+
+  // Switching range from 7 days -> 30 days fetches days=30 once and updates hero to token mode
+  await click(host.querySelector('[data-usage-range="30"]'));
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].days, 30);
+  assert.equal(host.querySelector('[data-usage-dashboard="ready"]')?.getAttribute("data-usage-mode"), "tokens");
+
+  // Unavailable account totals degrade cleanly with status message
+  const unavailablePayload = buildUsageDashboard({ rows: [], accounts: null, accountsAvailable: false, timeZone: "UTC", now: NOW });
+  await act(async () => {
+    root.render(h(UsagePanel, { fetchDashboard: async () => unavailablePayload, now: () => NOW }));
+    await Promise.resolve();
+  });
+  assert.match(
+    host.querySelector('[data-usage-accounts="unavailable"]')?.textContent ?? "",
+    /Totals for all use aren't available on this connection\./,
+  );
+});
+
+test("compact ProviderUsageLimits (Models settings view) uses consistent 80% warning, single reset button per provider, external link, and graceful unsupported credit fallback", async () => {
+  resetT3Features();
+  assert.equal(formatCountdown(90 * 60_000), "1h 30m");
+
+  let loadCalls = 0;
+  const providers = [
+    {
+      id: "claude-main",
+      name: "Claude",
+      driver: "claudeAgent",
+      lab: "anthropic" as const,
+      windows: [
+        { id: "5h", label: "Session", kind: "session" as const, usedPercent: 25, resetsAt: "2026-12-11T14:00:00Z", startsAt: null, windowDays: null },
+        { id: "weekly", label: "Weekly", kind: "weekly" as const, usedPercent: 82, resetsAt: "2026-12-15T00:00:00Z", startsAt: null, windowDays: 7 },
+      ],
+      checkedAt: "2026-12-11T11:55:00Z",
+      unavailable: false,
+      resetCredits: 2,
+      externalUrl: "https://claude.ai/settings/usage",
+    },
+  ];
+
+  // 1. Standalone compact mode with custom loader & unsupported reset credit (older T3 501)
+  await act(async () => {
+    root.render(
+      h(ProviderUsageLimits, {
+        refreshMs: 0,
+        now: () => NOW,
+        loadProviders: async () => {
+          loadCalls++;
+          return { supported: true, providers };
+        },
+        onResetCredit: async () => ({
+          consumed: false,
+          unsupported: true,
+          message: "This T3 Code doesn't have Use a limit reset credit yet.",
+        }),
+      }),
+    );
+    await Promise.resolve();
+  });
+
+  assert.equal(loadCalls, 1);
+  const compact = host.querySelector('[data-provider-limits="compact"]');
+  assert.ok(compact, "compact mode renders");
+
+  // Consistent 80% warning on weekly (82%) — previously ProviderUsageLimits only warned at 90%!
+  const weeklyWin = host.querySelector('[data-limit-window="claude-main:weekly"]');
+  assert.match(weeklyWin?.textContent ?? "", /Almost used/);
+  assert.equal(weeklyWin?.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "true");
+  const sessionWin = host.querySelector('[data-limit-window="claude-main:5h"]');
+  assert.equal(sessionWin?.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "false");
+
+  // Single reset credit button per provider (not duplicated per window) + Manage usage link
+  assert.equal(host.querySelectorAll('[data-reset-credit="claude-main"]').length, 1);
+  assert.ok(host.querySelector('a[href="https://claude.ai/settings/usage"]'));
+
+  // Clicking reset credit on older T3 degrades gracefully to read-only credit note without crashing or refetching
+  await click(host.querySelector('[data-reset-credit="claude-main"]'));
+  assert.equal(loadCalls, 1, "unsupported reset credit does not loop refreshes");
+  assert.equal(host.querySelector('[data-reset-credit="claude-main"]'), null, "button replaced by static note when unsupported");
+  assert.match(host.textContent ?? "", /2 reset credits available/);
+
+  // 2. Empty/unavailable providers render nothing (preserving `empty:hidden` in Settings → Models)
+  await act(async () => {
+    root.render(h(ProviderUsageLimits, { providers: [], compact: true }));
+    await Promise.resolve();
+  });
+  assert.equal(host.innerHTML, "", "compact view renders null when no active windows exist");
+});

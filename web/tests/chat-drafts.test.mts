@@ -35,9 +35,9 @@ const bundle = await buildOnce({
       export { createRoot } from "react-dom/client";
       export { ChatComposer as Composer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
       export { Modal } from ${JSON.stringify(`${src}components/ui.tsx`)};
-      export { useApp } from ${JSON.stringify(`${src}store.ts`)};
-      export { t3, T3RpcError } from ${JSON.stringify(`${src}lib/t3.ts`)};
-      export { chatDraft } from ${JSON.stringify(`${src}lib/chatDrafts.ts`)};` : undefined,
+      export { useApp, flushPendingOutbox } from ${JSON.stringify(`${src}store.ts`)};
+      export { t3, T3Client, T3RpcError, environmentT3, threadKey } from ${JSON.stringify(`${src}lib/t3.ts`)};
+      export { appendPrompt, chatDraft } from ${JSON.stringify(`${src}lib/chatDrafts.ts`)};` : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: "virtual:chat-drafts", write: false },
 });
@@ -75,7 +75,7 @@ after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
   await window.happyDOM.close(); await rm(directory, { recursive: true });
 });
-const render = async (threadId = bot.mainThreadId, { keyed = false, working = false } = {}) => runtime.act(async () => root.render([runtime.createElement(runtime.Composer, { key: keyed ? threadId : "composer", bot, threadId, working })]));
+const render = async (threadId = bot.mainThreadId, { keyed = false, working = false, offline = false } = {}) => runtime.act(async () => root.render([runtime.createElement(runtime.Composer, { key: keyed ? threadId : "composer", bot, threadId, working, offline })]));
 const textarea = () => host.querySelector("textarea");
 const send = () => host.querySelector('[title="Send"]');
 const attachments = () => [...host.querySelectorAll(".chat-pending-attachment")];
@@ -146,7 +146,7 @@ test("a rejected send retains newer edits and offers the exact failed payload se
   await runtime.act(async () => sends[1].resolve({ sequence: 1 }));
 });
 
-test("sequential selection reserves every file for its originating thread", async () => {
+test("concurrent selection reserves every file for its originating thread", async () => {
   await render(); await choose(file("one.txt"), file("two.txt"));
   await render("child"); await type("Child text"); await finishUpload(0);
   assert.equal(uploads.length, 2); assert.equal(attachments().length, 0, "the next queued file must not appear in the selected child");
@@ -209,24 +209,79 @@ test("pending uploads survive keyed remounts and cannot send until ready", async
   assert.equal(sends[0].command.deliveryIntent, "steer"); assert.equal(sends[0].command.attachments[0].previewUrl, undefined);
 });
 
-test("removing an active upload and a queued selection never resurrects either file", async () => {
-  await render(); await choose(file("active.png", "image/png"), file("queued.png", "image/png"));
-  assert.equal(attachments().length, 2, "the entire selection is visible immediately"); assert.equal(uploads.length, 1);
-  await click(remove(attachments()[1]));
+test("two transfers run at a time and removing active and queued files cannot resurrect them", async () => {
+  await render(); await choose(file("active.png", "image/png"), file("other.txt"), file("queued.png", "image/png"));
+  assert.equal(attachments().length, 3); assert.equal(uploads.length, 2);
+  await click(remove(attachments()[2]));
   await click(remove(attachments()[0]));
-  assert.equal(revokedUrls.length, 2); await render("child"); await finishUpload();
-  assert.equal(attachments().length, 0); assert.equal(uploads.length, 1, "removed queued files are never uploaded");
-  await render(); assert.equal(attachments().length, 0);
-  assert.equal(createdUrls.length, 3); assert.equal(new Set(revokedUrls).size, 3); assert.equal(revokedUrls.length, 3);
+  assert.equal(uploads[0].init.signal.aborted, true);
+  assert.equal(revokedUrls.length, 2); await render("child"); await finishUpload(); await finishUpload(1);
+  assert.equal(attachments().length, 0); assert.equal(uploads.length, 2, "removed queued files are never uploaded");
+  await render(); assert.equal(attachments().length, 1); assert.match(attachments()[0].textContent, /other.txt/);
+  assert.equal(createdUrls.length, 2); assert.equal(new Set(revokedUrls).size, 2); assert.equal(revokedUrls.length, 2);
 });
 
-test("upload failures clean up their owner and continue its remaining selection", async () => {
+test("a failed file stays in order, blocks partial delivery and can be retried after navigation", async () => {
   await render(); await choose(file("failed.png", "image/png"), file("ok.txt"));
   await render("child"); await type("Keep child");
-  await runtime.act(async () => uploads[0].resolve(new Response(null, { status: 503 })));
+  await runtime.act(async () => uploads[0].resolve(new Response(null, { status: 413 })));
   assert.equal(uploads.length, 2); assert.equal(attachments().length, 0); assert.equal(textarea().value, "Keep child");
   await finishUpload(1); await render();
-  assert.equal(attachments().length, 1); assert.match(attachments()[0].textContent, /ok.txt/); assert.equal(revokedUrls.length, 1);
+  assert.equal(attachments().length, 2); assert.match(attachments()[0].textContent, /Upload failed/);
+  assert.match(attachments()[1].textContent, /ok.txt/); assert.equal(send().disabled, true);
+  await click(host.querySelector('[aria-label="Retry failed.png"]'));
+  assert.equal(uploads.length, 3); await finishUpload(2); await click(send());
+  assert.deepEqual(sends[0].command.attachments.map(a => a.name), ["failed.png", "ok.txt"]);
+  await runtime.act(async () => sends[0].resolve({ sequence: 1 }));
+});
+
+test("the browser upload path reports progress, cancels and resumes an offline selection", async () => {
+  const transfers = [];
+  class Xhr {
+    aborted = false;
+    onabort: () => void;
+    upload = {};
+    open(method, url) { assert.equal(method, "POST"); assert.ok(url.startsWith("/t3/upload/")); }
+    setRequestHeader() {}
+    send() { transfers.push(this); }
+    abort() { this.aborted = true; this.onabort(); }
+  }
+  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: Xhr });
+  try {
+    await render(); await choose(file());
+    await runtime.act(async () => transfers[0].upload.onprogress({ lengthComputable: true, loaded: 4, total: 10 }));
+    assert.equal(host.querySelector("progress").value, 40);
+    await runtime.act(async () => window.dispatchEvent(new window.Event("offline")));
+    await choose(file("next.txt"));
+    assert.equal(transfers.length, 1); assert.match(attachments()[1].textContent, /Offline/);
+    await click(remove(attachments()[0])); assert.equal(transfers[0].aborted, true);
+    await runtime.act(async () => window.dispatchEvent(new window.Event("online")));
+    assert.equal(transfers.length, 2);
+    await runtime.act(async () => { transfers[1].status = 200; transfers[1].onload(); });
+    assert.equal(send().disabled, false);
+  } finally { Reflect.deleteProperty(globalThis, "XMLHttpRequest"); }
+});
+
+test("remote file upload, reloaded thumbnail and delivery stay on the selected machine", async () => {
+  function connectRemote() {
+    runtime.T3Client.prototype.connect = () => {};
+    const remote = runtime.environmentT3("nas/one");
+    remote.stream = runtime.t3.stream;
+    remote.call = runtime.t3.call;
+    remote.dispatch = runtime.t3.dispatch;
+    runtime.t3.call = runtime.t3.dispatch = () => { throw new Error("used local transport"); };
+  }
+  connectRemote();
+  const key = runtime.threadKey({ environmentId: "nas/one", threadId: "remote:chat" });
+  await render(key); await choose(file("photo.png", "image/png"));
+  assert.equal(uploads[0].url, "/t3/environments/nas%2Fone/upload/photo.png");
+  await finishUpload();
+  await runtime.act(async () => root.unmount()); runtime = await load(); boundaries(); connectRemote();
+  root = runtime.createRoot(host); await render(key);
+  assert.equal(attachments()[0].querySelector("img").getAttribute("src"), "/t3/environments/nas%2Fone/assets/uploaded-photo.png");
+  await click(send()); assert.equal(sends[0].command.threadId, "remote:chat");
+  assert.deepEqual(sends[0].command.attachments, [{ type: "image", id: "uploaded-photo.png", name: "photo.png", mimeType: "image/png", sizeBytes: 15 }]);
+  await runtime.act(async () => sends[0].resolve({ sequence: 1 }));
 });
 
 test("failed sends restore exact whitespace and keep previews until removal", async () => {
@@ -287,6 +342,26 @@ test("legacy text keys and ready metadata survive a fresh runtime without live b
   await runtime.act(async () => sends[0].resolve({ sequence: 1 }));
 });
 
+test("idle drafts release delivered image previews, while live edits and transfers survive cache pressure", async () => {
+  await render(); await type("Keep this text"); await choose(file("photo.png", "image/png")); await finishUpload();
+  const url = attachments()[0].querySelector("img").getAttribute("src");
+  await render("pending"); await choose(file("pending.txt")); await render("visible");
+  const pending = runtime.chatDraft(bot, "pending");
+  const dirty = runtime.chatDraft(bot, "changed");
+  dirty.setText("Unsaved here");
+  localStorage.setItem("bot.draft.changed", "Changed elsewhere");
+  for (let i = 0; i < 50; i++) runtime.chatDraft(bot, "other" + i);
+  assert.deepEqual(revokedUrls.filter(value => value === url), [url]);
+  assert.equal(runtime.chatDraft(bot, "pending"), pending);
+  assert.equal(runtime.chatDraft(bot, "changed"), dirty);
+  assert.equal(dirty.getSnapshot().text, "Unsaved here");
+  await finishUpload(1); await render("pending");
+  assert.equal(attachments().length, 1);
+  await render();
+  assert.equal(textarea().value, "Keep this text");
+  assert.equal(attachments()[0].querySelector("img").getAttribute("src"), "/t3/assets/uploaded-photo.png");
+});
+
 test("a picture that arrives with no type still previews and uploads as an image", async () => {
   await render(); await choose(file("image.png", "")); await finishUpload();
   assert.ok(attachments()[0].querySelector("img"));
@@ -296,7 +371,11 @@ test("a picture that arrives with no type still previews and uploads as an image
 
 test("pending File bytes are document-local while completed uploads survive reload", async () => {
   await render(); await choose(file("complete.txt")); await finishUpload(); await choose(file("pending.txt"));
+  const key = "bot.draft.state." + JSON.stringify([bot.slug, bot.mainThreadId]);
+  assert.doesNotMatch(localStorage.getItem(key), /pending.txt|generic content/);
   await runtime.act(async () => root.unmount()); runtime = await load(); boundaries(); root = runtime.createRoot(host); await render();
+  assert.match(runtime.useApp.getState().toast, /1 file didn't finish uploading/);
+  assert.equal(JSON.parse(localStorage.getItem(key)).pendingCount, 0);
   assert.equal(attachments().length, 1); assert.match(attachments()[0].textContent, /complete.txt/); assert.doesNotMatch(host.textContent, /pending.txt/);
   await finishUpload(1); assert.equal(attachments().length, 1, "an old document's upload cannot insert a new runtime attachment");
 });
@@ -433,6 +512,8 @@ test("/clear arms a fresh session only where T3 supports it, and the next send c
 
 test("a linked machine's thread never offers a fresh session", async () => {
   runtime.useApp.setState({ runtimeFeatures: { ...runtime.useApp.getState().runtimeFeatures, freshContext: true } });
+  runtime.T3Client.prototype.connect = () => {};
+  runtime.environmentT3("remote").stream = runtime.t3.stream;
   await render("environment:remote:thread"); await type("/clear"); await click(send());
   assert.equal(sends.length, 0); assert.doesNotMatch(host.textContent, /fresh session/);
 });
@@ -448,4 +529,82 @@ test("partial quote keeps the draft and restores origin after a failed send", as
   await rejectSend();
   assert.deepEqual(runtime.chatDraft(bot, bot.mainThreadId).getSnapshot().replyTo, quote);
   assert.equal(textarea().value, "Draft in progress");
+});
+
+test("offline delivery is opt-in, visible after reload and retryable with the original id", async () => {
+  const queue = () => [...host.querySelectorAll("button")].find(button => button.textContent === "Send when online");
+  const offline = async () => {
+    runtime.useApp.setState({ connection: "closed", offline: true });
+    await render(bot.mainThreadId, { offline: true });
+  };
+  await offline(); await type("/clear"); assert.equal(queue(), undefined);
+  await type("Keep this"); await click(queue());
+  assert.equal(sends.length, 0); assert.equal(textarea().value, "");
+  assert.match(host.querySelector('[aria-label="Queued"]').textContent, /Keep this/);
+  await type("Cancel this"); await click(queue());
+  const queued = host.querySelectorAll('[aria-label="Queued"]');
+  assert.equal(queued.length, 2); await click(queued[1].querySelector("button"));
+  await render("child"); assert.doesNotMatch(host.textContent, /Keep this/);
+  await runtime.act(async () => root.unmount()); runtime = await load(); boundaries();
+  root = runtime.createRoot(host); await offline();
+  assert.match(host.textContent, /Keep this/); assert.doesNotMatch(host.textContent, /Cancel this/);
+  await runtime.act(async () => { runtime.useApp.setState({ offline: false, connection: "open" }); });
+  await render(); await type("New draft");
+  await runtime.act(async () => { void runtime.flushPendingOutbox(); });
+  assert.equal(sends[0].command.text, "Keep this");
+  const sending = host.querySelector('[aria-label="Sending…"]');
+  assert.ok(sending);
+  assert.equal(sending.querySelector("button"), null);
+  await rejectSend();
+  await click(host.querySelector('[aria-label="Delivery not confirmed"] button'));
+  assert.equal(sends[1].command.commandId, sends[0].command.commandId);
+  await runtime.act(async () => sends[1].resolve({ sequence: 1 }));
+  assert.doesNotMatch(host.textContent, /Keep this/);
+  assert.equal(textarea().value, "New draft");
+});
+
+test("a goal retry keeps its replacement identity across reload until confirmed", async () => {
+  const goal = "/goal Pack the suitcase";
+  await render(); await type(goal); await click(send());
+  await runtime.act(async () => sends[0].reject(new runtime.T3RpcError("Rejected", [{ _tag: "OrchestratorCommandPreviouslyRejectedError" }])));
+  assert.equal(sends.length, 2);
+  assert.notEqual(sends[1].command.commandId, sends[0].command.commandId);
+  await rejectSend(1);
+  await runtime.act(async () => root.unmount()); runtime = await load(); boundaries(); root = runtime.createRoot(host);
+  await render(); await type(goal); await click(send());
+  assert.deepEqual(sends[2].command, sends[1].command);
+  await runtime.act(async () => sends[2].resolve({ sequence: 1 }));
+  await type(goal); await click(send());
+  assert.notEqual(sends[3].command.commandId, sends[2].command.commandId);
+  await runtime.act(async () => sends[3].resolve({ sequence: 2 }));
+});
+
+test("work state, goals, stop and shortcut drafts follow the active machine even with identical local ids", async () => {
+  runtime.T3Client.prototype.connect = () => {};
+  const remote = runtime.environmentT3("studio");
+  const calls = [], streams = [];
+  let local = 0;
+  remote.stream = (tag, payload) => {
+    streams.push([tag, payload.threadId]);
+    return { cancel() {}, done: Promise.resolve(), live: () => true };
+  };
+  remote.dispatch = runtime.t3.dispatch;
+  remote.call = async (tag, payload) => { calls.push([tag, payload.threadId]); return { thread: { id: payload.threadId }, runs: [] }; };
+  runtime.t3.call = runtime.t3.stream = runtime.t3.dispatch = () => { local++; throw Error("local transport used"); };
+  bot.activeEnvironmentId = "studio";
+  const key = runtime.threadKey({ environmentId: "studio", threadId: bot.mainThreadId });
+  runtime.chatDraft(bot, bot.mainThreadId).setText("Local draft");
+  runtime.chatDraft(bot, key).setText("Unfinished");
+  runtime.appendPrompt(bot, "Added from Projects");
+  await render(key, { working: true });
+  assert.equal(textarea().value, "Unfinished\n\nAdded from Projects");
+  assert.equal(runtime.chatDraft(bot, bot.mainThreadId).getSnapshot().text, "Local draft");
+  assert.deepEqual(streams, [["orchestration.subscribeThread", bot.mainThreadId]]);
+  await type("/goal Pack for the trip"); await click(send());
+  await runtime.act(async () => sends[0].resolve({ sequence: 1 }));
+  await click(host.querySelector('[aria-label="Stop"]'));
+  await runtime.act(async () => sends[1].resolve({ sequence: 2 }));
+  assert.deepEqual(sends.map(({ command }) => [command.type, command.threadId]), [["message.dispatch", bot.mainThreadId], ["thread.stop", bot.mainThreadId]]);
+  assert.deepEqual(calls, Array(2).fill(["orchestration.getThreadProjection", bot.mainThreadId]));
+  assert.equal(local, 0);
 });

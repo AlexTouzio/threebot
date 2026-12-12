@@ -168,6 +168,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#machines">Machines</a>
     <a href="#routine-results">Routine results</a>
     <a href="#web-push">Web Push</a>
+    <a href="#keeping-up-with-t3-code">Keeping up with T3 Code</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
@@ -260,6 +261,10 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <p>Settings › Notifications turns push on or off for one device. Off tells the gateway to forget the endpoint first (so a failed request leaves the browser subscription in place to retry), then drops the browser subscription, and remembers the choice on the device so a reload or a first message does not subscribe it again while the browser&#39;s permission is still granted.</p>
 <p>A tag only replaces notifications inside one client. A browser tab and an installed app, or two browsers on the same machine, are separate notification surfaces: the web app cannot make one replace the other, and the server cannot dedupe across browsers because each subscription is independent. One client per device is a user choice; the notification rules above apply inside that client.</p>
 <p>Pushes are signed with <code>VAPID_SUBJECT</code> when set, else <code>APP_URL</code>, else the address the browser subscribed from. Apple refuses a localhost contact, so one is never used when a real address is known. The app asks for permission when the user sends a message or turns on <strong>Settings › Notifications</strong> (Details links to that pane); the pane shows permission, subscription, the device count, a test notification and the exact failure reason, and the test reaches only the device that asks. Each Bot keeps its own Notifications switch in Details.</p>
+<h2 id="keeping-up-with-t3-code">Keeping up with T3 Code</h2>
+<p>Threebot reads live conversations from <code>orchestration.subscribeShell</code> and uses <code>orchestration.getArchivedShellSnapshot</code> for archived threads. A machine and a thread ID together identify a conversation. Attachments, downloads, goals and retries follow that identity. T3 owns command receipts. When the connection drops before a receipt arrives, a retry carries the same command ID.</p>
+<p>Open <strong>Settings → Usage</strong> to compare sources, Bots, models and labs for seven or thirty days. Threebot combines the Bot ledger, T3&#39;s account summary and provider windows in the gateway. It reads limits from provider configuration on T3 versions that lack a separate limits RPC. <strong>Settings → Models</strong> reuses the same data. The sidebar can read live provider status without loading account history.</p>
+<p>In a source checkout, run <code>npm run check:t3</code> with T3 Code installed. Set <code>THREEBOT_T3_BIN</code> to test another CLI. The check creates a disposable T3 server on loopback, reads provider and routine data, creates a temporary project and empty thread, transfers a text attachment and verifies that replaying a read receipt returns the same sequence. It sends no prompt. The weekly <strong>T3 Code compatibility</strong> job runs this check against the official installer. The normal CI fixture covers older responses and disconnected environments.</p>
     </div>
   </article>
 </main>

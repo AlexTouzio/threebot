@@ -22,7 +22,7 @@ import "./AutomatedCard.css";
 import "./PageCard.css";
 import { ResourceComposer } from "./WorkspaceResource";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
-import { HtmlRenderDialog } from "./HtmlRenderDialog";
+import { LazyHtmlRenderDialog } from "./LazyHtmlRenderDialog";
 import {
   approvalReceiptFromItem,
   questionReceiptFromItem,
@@ -796,10 +796,10 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
           {t("chat.page.updateError")} <button onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</button>
         </div>
       )}
-      <HtmlRenderDialog
-        open={Boolean(full && viewerLoad)}
+      {full && viewerLoad && <LazyHtmlRenderDialog
+        open
         onClose={() => { isOpen.current = false; setFull(false); }}
-        html={viewerLoad?.html ?? ""}
+        html={viewerLoad.html}
         title={title}
         hasUpdate={Boolean(pending)}
         onReloadUpdate={pending ? () => { setViewerLoad(pending); setPending(null); } : undefined}
@@ -816,7 +816,7 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
             onAsk={onAsk}
           />
         ) : undefined}
-      />
+      />}
     </div>
   );
 }

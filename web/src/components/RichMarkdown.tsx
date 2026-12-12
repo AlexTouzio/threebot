@@ -31,7 +31,7 @@ import { Check, ImageDown, LoaderCircle } from "lucide-react";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { CodeBlockPreview, isPreviewableCodeLanguage } from "./CodeBlockPreview";
-import { HtmlRenderDialog } from "./HtmlRenderDialog";
+import { LazyHtmlRenderDialog } from "./LazyHtmlRenderDialog";
 import { copyTableAsPng } from "../lib/tablePngExport";
 import "./MermaidDiagram.css";
 
@@ -136,7 +136,7 @@ function PreviewableCodeBlock({
         {children}
       </CodeBlockPreview>
       {expanded && (
-        <HtmlRenderDialog
+        <LazyHtmlRenderDialog
           open
           onClose={() => setExpanded(null)}
           html={expanded.html}

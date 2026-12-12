@@ -11,6 +11,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { isSilentRoutinePass } from "../shared/routine-pass.mts";
+import { isProjectEnrichmentSnapshot, type SharedT3Streams } from "./t3-observations.mts";
 import {
   RETAIN_SAMPLE_MESSAGES, botNamespace, buildRetainPayload, externalMemoryBotConfig, externalMemorySettings, namespaceConflict,
   retainEnabled, retainEndpoint, type ExternalMemoryBotConfig, type ExternalMemorySettings, type RetainMessage, type RetainPayload,
@@ -188,10 +189,14 @@ export type RetainVault = { get(id: string, options: { reveal: true }): Promise<
 type RetainState = { version: 2; since: string; watermarks: Record<string, string>; retained: string[] };
 
 export function createExternalMemoryWorker({
-  rpc, getSettings, listBots, vault, file, timeoutMs = 15_000, now = () => new Date().toISOString(),
+  rpc, streams, readProjection, getSettings, listBots, vault, file, timeoutMs = 15_000, now = () => new Date().toISOString(),
   fetchImpl, logger = (line: string) => console.log(line), retryMs = 60_000,
 }: {
   rpc: () => Promise<RetainRpcClient>;
+  /** The gateway's shared local T3 streams, when it keeps a persistent one (see t3-observations.mts). */
+  streams?: Pick<SharedT3Streams, "subscribeShell">;
+  /** The gateway's client-scoped projection coalescer, so background reads share one per thread. */
+  readProjection?: (client: RetainRpcClient, threadId: string, timeoutMs: number) => Promise<unknown>;
   getSettings: () => Promise<{ externalMemory?: unknown } & Record<string, unknown>>;
   listBots: () => Promise<RetainBot[]>;
   vault: RetainVault;
@@ -278,7 +283,7 @@ export function createExternalMemoryWorker({
     if (!active) return;
     // The watermarks must be on hand before anything is judged new: load first, then read.
     await ready();
-    const projection = await bounded(active.call("orchestration.getThreadProjection", { threadId: thread.id }, timeoutMs)) as RetainProjection | null;
+    const projection = await bounded(readProjection ? readProjection(active, thread.id, timeoutMs) : active.call("orchestration.getThreadProjection", { threadId: thread.id }, timeoutMs)) as RetainProjection | null;
     const config = externalMemoryBotConfig(bot.externalMemory);
     const watermark = state!.watermarks[bot.slug] ?? state!.since;
     const token = await tokenFor(settings_);
@@ -317,8 +322,9 @@ export function createExternalMemoryWorker({
   async function open(): Promise<void> {
     const client = await bounded(rpc());
     connection = client;
-    const shell = client.stream("orchestration.subscribeShell", { omitIdleSubagents: true }, (event: ShellEvent) => {
-      if (event.kind === "snapshot" && event.resolvedRepositoryIdentityRoots !== undefined && !event.snapshot?.threads?.length) return;
+    const onShellEvent = (event: ShellEvent) => {
+      // A project-only enrichment snapshot is not the roster: it must not reset it.
+      if (isProjectEnrichmentSnapshot(event)) return;
       if (event.kind === "thread.removed" && typeof event.threadId === "string") { threads.delete(event.threadId); stamps.delete(event.threadId); work.delete(event.threadId); return; }
       if (event.kind === "snapshot") {
         if (!Array.isArray(event.snapshot?.threads)) return;
@@ -337,7 +343,8 @@ export function createExternalMemoryWorker({
         primed = true;
         enqueue(event.thread);
       }
-    });
+    };
+    const shell = streams ? streams.subscribeShell(onShellEvent) : client.stream("orchestration.subscribeShell", { omitIdleSubagents: true }, onShellEvent);
     stream = shell;
     const closed = () => {
       if (connection !== client) return;

@@ -29,6 +29,8 @@ const bundle = await buildOnce({
     load: (id) => id === "\0whats-new" ? `
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
+      export { watchSystem } from ${JSON.stringify(join(src, "components/updates.ts"))};
+      export { api } from ${JSON.stringify(join(src, "lib/api.ts"))};
       export * from ${JSON.stringify(join(src, "components/WhatsNewDialog.tsx"))};` : undefined,
   }],
   ssr: { noExternal: true },
@@ -62,6 +64,27 @@ after(async () => {
 
 beforeEach(() => {
   localStorage.clear();
+});
+
+test("system consumers share one poll and ignore responses from an earlier login", async t => {
+  const reads = [];
+  t.mock.method(mod.api, "system", () => new Promise(resolve => reads.push(resolve)));
+  const seen = [];
+  const record = info => seen.push(info.version);
+  const a = mod.watchSystem(record), b = mod.watchSystem(info => record(info));
+  assert.equal(reads.length, 1);
+  a(); b();
+  const c = mod.watchSystem(record);
+  try {
+    assert.equal(reads.length, 2);
+    reads[0]({ version: "old" });
+    reads[1]({ version: "current" });
+    await new Promise(resolve => setImmediate(resolve));
+    const d = mod.watchSystem(info => record(info));
+    d();
+    assert.deepEqual(seen, ["current", "current"]);
+    assert.equal(reads.length, 2);
+  } finally { c(); }
 });
 
 const RELEASE_020 = {

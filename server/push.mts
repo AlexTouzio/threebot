@@ -7,6 +7,7 @@ import path from "node:path";
 import { generateVAPIDKeys, sendNotification, WebPushError } from "web-push";
 import type { Bot } from "./main-bot.mts";
 import type { T3Client } from "./t3rpc.mts";
+import { isProjectEnrichmentSnapshot, type SharedT3Streams, type StreamHandleLike } from "./t3-observations.mts";
 import { botIdentity } from "./bot-icons.mts";
 import { tr } from "./i18n.mts";
 import { effectiveAlerts, routineOwner, routinePlace, routineTag, type RoutineRecord } from "./routine-alerts.mts";
@@ -392,6 +393,7 @@ export function waitingTag(slug: string, threadId: string): string {
  */
 export function createPushNotifier({
   connect,
+  streams,
   bots,
   send,
   preview,
@@ -403,6 +405,8 @@ export function createPushNotifier({
   now = () => new Date(),
 }: {
   connect: () => Promise<T3Client>;
+  /** Optional shared persistent local T3 streams (shared with routine history). */
+  streams?: Pick<SharedT3Streams, "subscribeShell" | "subscribeTasks">;
   bots: () => Promise<Bot[]>;
   send: (payload: PushPayload) => Promise<unknown>;
   preview?: (threadId: string, stamp: string | null) => Promise<PushPreview | null>;
@@ -425,9 +429,10 @@ export function createPushNotifier({
   /** The last task dispatch state; a failed dispatch is only news when it changes here. */
   const taskStates = new Map<string, string>();
   let stopped = false;
-  let stream: ReturnType<T3Client["stream"]> | null = null;
-  let taskStream: ReturnType<T3Client["stream"]> | null = null;
+  let stream: StreamHandleLike | null = null;
+  let taskStream: StreamHandleLike | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let wakeRetry: (() => void) | null = null;
   let started: Promise<void> | null = null;
 
   const sideChat = (thread: ShellThread) => thread.lineage?.sideChat === true;
@@ -682,7 +687,7 @@ export function createPushNotifier({
 
   function handle(event: ShellEvent) {
     // A project-only enrichment snapshot (no threads) is not the roster: it must not reset it.
-    if (event.kind === "snapshot" && event.resolvedRepositoryIdentityRoots !== undefined && !event.snapshot?.threads?.length) return;
+    if (isProjectEnrichmentSnapshot(event)) return;
     if (event.kind === "snapshot") {
       // After a reconnect: a request answered during the gap is resolved now. A thread missing from
       // the snapshot may only be omitted, so only one that is present and no longer waits counts.
@@ -727,7 +732,8 @@ export function createPushNotifier({
   async function run() {
     while (!stopped) {
       try {
-        const client = await connect();
+        const client = streams ? null : await connect();
+        if (stopped) break;
         // A reconnect may land on a different T3: until its task snapshot arrives, guessing a
         // routine from the previous one would attribute someone else's run.
         routineTasks = [];
@@ -739,8 +745,7 @@ export function createPushNotifier({
           const wake = () => { if (!settled) { settled = true; resolve(); } };
           const fail = (error: unknown) => { if (!settled) { settled = true; reject(error); } };
           if (routines) {
-            // T3 stays the only scheduler. The snapshot is small and only changes on a task edit.
-            taskStream = client.stream("scheduledTasks.subscribe", {}, (event) => {
+            const onTaskEvent = (event: unknown) => {
               const tasks = (event as TaskEvent)?.tasks;
               if (!Array.isArray(tasks)) return;
               const nextStates = new Map<string, string>();
@@ -755,34 +760,44 @@ export function createPushNotifier({
               taskStates.clear();
               for (const [id, signature] of nextStates) taskStates.set(id, signature);
               routineTasks = tasks;
-            });
+            };
+            // T3 stays the only scheduler. The snapshot is small and only changes on a task edit.
+            taskStream = streams
+              ? streams.subscribeTasks(onTaskEvent)
+              : client!.stream("scheduledTasks.subscribe", {}, onTaskEvent);
             // If this half of the connection ends, the map is stale immediately. Reconnect both
             // streams: an alert attributed from the old snapshot could name the wrong routine.
             taskStream.done.then(() => {
               routineTasks = [];
-              if (!stopped) log("push: T3 task stream ended; reconnecting");
+              if (!stopped && !settled) log("push: T3 task stream ended; reconnecting");
               try { stream?.cancel(); } catch {}
               wake();
             }, (error) => {
               routineTasks = [];
-              if (!stopped) log(`push: T3 task stream ended: ${(error as Error).message}`);
+              if (!stopped && !settled) log(`push: T3 task stream ended: ${(error as Error).message}`);
               try { stream?.cancel(); } catch {}
               fail(error);
             });
           }
-          stream = client.stream("orchestration.subscribeShell", { omitIdleSubagents: true }, (event) => handle(event as ShellEvent));
+          const onShellEvent = (event: unknown) => handle(event as ShellEvent);
+          stream = streams
+            ? streams.subscribeShell(onShellEvent)
+            : client!.stream("orchestration.subscribeShell", { omitIdleSubagents: true }, onShellEvent);
           stream.done.then(wake, fail);
         });
       } catch (error) {
         if (!stopped) log(`push: T3 shell stream ended: ${(error as Error).message}`);
       } finally {
+        routineTasks = [];
+        try { stream?.cancel(); } catch {}
         stream = null;
         try { taskStream?.cancel(); } catch {}
         taskStream = null;
       }
       if (stopped) break;
       await new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, retryMs);
+        wakeRetry = resolve;
+        timer = setTimeout(() => { timer = null; wakeRetry = null; resolve(); }, retryMs);
         timer.unref?.();
       });
     }
@@ -797,7 +812,9 @@ export function createPushNotifier({
       stopped = true;
       try { stream?.cancel(); } catch {}
       try { taskStream?.cancel(); } catch {}
-      if (timer) clearTimeout(timer);
+      if (timer) { clearTimeout(timer); timer = null; }
+      wakeRetry?.();
+      wakeRetry = null;
     },
   };
 }

@@ -148,7 +148,9 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
     .sort((a, b) => String(a.requestedAt ?? "").localeCompare(String(b.requestedAt ?? "")));
   const routine = routineForRun(projection, runs.at(-1));
   const routineOrigin = routineForRun(projection, runs[0]);
-  const remoteAgents = routineOrigin ? projection?.subagents?.filter((agent) => agent?.remoteChild) ?? [] : [];
+  // Every conversation's delegations to other machines, not only a routine's: Work watches a conversation
+  // only while this says it holds one, instead of streaming every Bot to find out.
+  const remoteAgents = projection?.subagents?.filter((agent) => agent?.remoteChild) ?? [];
   const active = remoteAgents.some((agent) => !agent.remoteChild?.stoppedThere &&
     typeof agent.status === "string" && ["pending", "preparing", "queued", "starting", "running", "waiting"].includes(agent.status));
   const latestFinish = remoteAgents.flatMap((agent) => {

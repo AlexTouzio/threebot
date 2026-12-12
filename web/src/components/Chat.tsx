@@ -32,7 +32,6 @@ import { optionalView } from "./optionalView";
 import { requestMicrophone } from "../lib/voiceChat";
 import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, type MenuItem } from "./ui";
-import { useGrokBotUi } from "../lib/useUiStyle";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { botMainThreadKey, botReferenceKey, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
@@ -44,7 +43,7 @@ import { parseThreadLink } from "../lib/botMessages";
 import { useLocalCalendar } from "../lib/messageTime";
 import { buildEntries, isActiveRun, modelSwitches, stableEntries, workingPhrases, type Entry } from "../lib/transcript";
 import { markdownBlocks } from "../lib/streamingMarkdown";
-import { ownConversationRoutines, readRoutineReports, reportKey, type RoutineReport } from "../lib/routineReports";
+import { ownConversationRoutines, readRoutineReports, reportKey, routineThreadKey, type RoutineReport } from "../lib/routineReports";
 import { threadMode } from "../lib/routines";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
 import { SideChatPill, SideChatSheet } from "./SideChat";
@@ -85,7 +84,6 @@ const VoiceDock = optionalView(() => loadVoiceDock().then((module) => module.Voi
 const BotExchange = optionalView(() => import("./BotExchange").then((module) => module.BotExchange));
 const BotExportDialog = optionalView(() => import("./BotArchive").then((module) => module.BotExportDialog));
 const ShareTemplateModal = optionalView(() => import("./TemplateStore").then((module) => module.ShareTemplateModal));
-const NEEDS_CONNECTION = "This needs a connection the first time it opens. Try again when you're back online.";
 
 const ConversationWork = memo(function ConversationWork({ threadId, readOnly, offline, transcriptPlanIds }: { threadId: string; readOnly: boolean; offline: boolean; transcriptPlanIds: ReadonlySet<string> }) {
   const t = useT();
@@ -104,7 +102,9 @@ const ConversationWork = memo(function ConversationWork({ threadId, readOnly, of
   </>;
 });
 
-function ChatGrokShareTrigger({ bot, threadId, archived, offline }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean }) {
+/** One Share menu: a guest link when this T3 Code supports it, plus the Bot link, a copy and a template. */
+function ChatShareTrigger({ bot, threadId, archived, offline }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean }) {
+  const t = useT();
   const guestShareSupported = useT3Feature("guestShare");
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [guestOpen, setGuestOpen] = useState(false);
@@ -112,51 +112,40 @@ function ChatGrokShareTrigger({ bot, threadId, archived, offline }: { bot: Bot; 
   const [templateOpen, setTemplateOpen] = useState(false);
   const items: MenuItem[] = [
     ...(guestShareSupported && threadId && !archived && !offline
-      ? [{ label: "Share with a guest", icon: <Share2 size={14} />, onSelect: () => setGuestOpen(true) }]
+      ? [{ label: t("chat.share.guest"), icon: <Share2 size={14} />, onSelect: () => setGuestOpen(true) }]
       : []),
     {
-      label: "Copy Bot link",
+      label: t("nav.commandPalette.actionCopyBotLink"),
       icon: <Copy size={14} />,
       onSelect: () => {
         void copyText(`${location.origin}/?bot=${encodeURIComponent(bot.slug)}`).then(
-          () => toast("Copied Bot link"),
-          () => toast("Couldn't copy link"),
+          () => toast(t("common.linkCopied")),
+          () => toast(t("common.copyLinkError")),
         );
       },
     },
-    { label: "Create a copy", icon: <Download size={14} />, onSelect: () => setExportOpen(true) },
-    { label: "Share as Template", icon: <Sparkles size={14} />, onSelect: () => setTemplateOpen(true) },
+    { label: t("chat.share.copy"), icon: <Download size={14} />, onSelect: () => setExportOpen(true) },
+    { label: t("chat.share.template"), icon: <Sparkles size={14} />, onSelect: () => setTemplateOpen(true) },
   ];
   return (
     <>
-      <button
-        type="button"
-        className="chat-share-pill inline-flex h-8 items-center rounded-full px-3 text-[13px] font-medium text-fg transition-colors"
+      <IconButton
+        className="chat-share"
+        title={t("bots.details.shareTitle")}
+        aria-label={t("bots.details.shareTitle")}
+        aria-haspopup="menu"
+        aria-expanded={menuPos !== null}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           setMenuPos({ x: r.right - 196, y: r.bottom + 6 });
         }}
       >
-        Share
-      </button>
-      {menuPos && <Menu x={menuPos.x} y={menuPos.y} items={items} onClose={() => setMenuPos(null)} />}
-      {guestOpen && threadId && <GuestShareDialog threadId={threadId} onClose={() => setGuestOpen(false)} />}
-      {exportOpen && <BotExportDialog bot={bot} onClose={() => setExportOpen(false)} onFail={() => { toast(NEEDS_CONNECTION); setExportOpen(false); }} />}
-      {templateOpen && <ShareTemplateModal sourceBot={bot} onClose={() => setTemplateOpen(false)} onFail={() => { toast(NEEDS_CONNECTION); setTemplateOpen(false); }} />}
-    </>
-  );
-}
-
-function ChatGuestShareTrigger({ threadId }: { threadId: string }) {
-  const supported = useT3Feature("guestShare");
-  const [open, setOpen] = useState(false);
-  if (!supported) return null;
-  return (
-    <>
-      <IconButton title="Share with a guest" aria-label="Share with a guest" onClick={() => setOpen(true)}>
         <Share2 size={15} />
       </IconButton>
-      {open && <GuestShareDialog threadId={threadId} onClose={() => setOpen(false)} />}
+      {menuPos && <Menu x={menuPos.x} y={menuPos.y} items={items} onClose={() => setMenuPos(null)} />}
+      {guestOpen && threadId && <GuestShareDialog threadId={threadId} onClose={() => setGuestOpen(false)} />}
+      {exportOpen && <BotExportDialog bot={bot} onClose={() => setExportOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setExportOpen(false); }} />}
+      {templateOpen && <ShareTemplateModal sourceBot={bot} onClose={() => setTemplateOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setTemplateOpen(false); }} />}
     </>
   );
 }
@@ -189,7 +178,6 @@ const ArtifactPlan = memo(function ArtifactPlan({ threadId, plan, inTranscript }
 
 export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded = false }: { bot: Bot; threadId?: string | null; onBack?: () => void; embedded?: boolean }) {
   const t = useT();
-  const grokBotUi = useGrokBotUi();
   useEffect(() => (threadId ? watchThread(threadId) : undefined), [threadId]);
   const data = useApp((s) => (threadId ? s.threadData[threadId] : undefined));
   const offline = useApp((s) => s.offline);
@@ -203,7 +191,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   // Routines that run in their own conversation leave one line each here; the latest few only.
   const ownRoutines = useMemo(() => ownConversationRoutines(bot, tasks, threads, Object.values(bots), routineRecords), [bot, tasks, threads, bots, routineRecords]);
   // The threads' run state is part of the key: T3 marks the task done once the prompt is sent, before the reply.
-  const ownRoutineKey = ownRoutines.map((task) => reportKey(task, task.threadId ? threads[task.threadId] : undefined)).join("|");
+  const ownRoutineKey = ownRoutines.map((task) => reportKey(task, task.threadId ? threads[routineThreadKey(task)!] : undefined)).join("|");
   const [routineReports, setRoutineReports] = useState<RoutineReport[]>([]);
   // A new-thread dispatch is recorded before its conversation exists in history. Retry that one
   // read a handful of times while the chat is open instead of leaving a permanent "not found".
@@ -493,11 +481,11 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           </IconButton>
         )}
         <button onClick={() => setDetailsOpen(!detailsOpen)} onPointerEnter={preloadDetails} onFocus={preloadDetails} className={clsx("chat-title pointer-events-auto flex h-8 items-center gap-2 rounded-full border border-line bg-chat/80 pr-3.5 pl-1.5 backdrop-blur hover:bg-hover", hasDevServers ? "max-w-[35%] max-sm:max-w-[55%]" : "max-w-[55%]")} title={t("chat.viewDetails")}>
-          <ActivityAvatar threadId={threadId} status={status} shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} size={onBack ? 24 : (grokBotUi ? 22 : 24)} />
-          <span className="chat-title-text min-w-0"><span className="chat-title-name flex min-w-0 items-center gap-1.5 text-[13.5px]"><span className="truncate">{identity.name}</span>{threadId && threadTarget(threadId).environmentId && <MachineBadge environmentId={threadTarget(threadId).environmentId!} />}</span>{statusText && (!grokBotUi || offline || data?.stale || working) && <span className="chat-status block truncate text-[11px] text-muted">{statusText}</span>}</span>
+          <ActivityAvatar threadId={threadId} status={status} shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} size={24} />
+          <span className="chat-title-text min-w-0"><span className="chat-title-name flex min-w-0 items-center gap-1.5 text-[13.5px]"><span className="truncate">{identity.name}</span>{threadId && threadTarget(threadId).environmentId && <MachineBadge environmentId={threadTarget(threadId).environmentId!} />}</span>{statusText && <span className="chat-status block truncate text-[11px] text-muted">{statusText}</span>}</span>
         </button>
         <div className="chat-header-actions pointer-events-auto absolute right-3 flex items-center gap-1">
-          {!grokBotUi && contextUsage && threadId && !archived && (
+          {contextUsage && threadId && !archived && (
             <ContextMeter
               usage={contextUsage}
               disabled={offline || working}
@@ -507,16 +495,10 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
             />
           )}
           <DevServerPill bot={bot} />
-          {grokBotUi ? (
-            !onBack && <ChatGrokShareTrigger bot={bot} threadId={threadId} archived={archived} offline={offline} />
-          ) : (
-            threadId && !archived && !offline && <ChatGuestShareTrigger threadId={threadId} />
-          )}
-          {(!grokBotUi || onBack) && (
-            <IconButton className="chat-computer" title={t("chat.openComputer")} onClick={() => openDialog({ kind: "computer", slug: bot.slug })}>
-              <Monitor size={16} />
-            </IconButton>
-          )}
+          <ChatShareTrigger bot={bot} threadId={threadId} archived={archived} offline={offline} />
+          <IconButton className="chat-computer" title={t("chat.openComputer")} aria-label={t("chat.openComputer")} onClick={() => openDialog({ kind: "computer", slug: bot.slug })}>
+            <Monitor size={16} />
+          </IconButton>
           {!detailsOpen && (
             <IconButton data-details-toggle="" title={t("chat.showDetails")} onPointerEnter={preloadDetails} onFocus={preloadDetails} onClick={() => setDetailsOpen(true)}>
               <PanelRight size={16} />
@@ -597,7 +579,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       )}
 
       {threadId && !embedded && <SideChatPill parentThreadId={threadId} />}
-      {voiceChat && threadId && <VoiceDock bot={identity === bot ? bot : { ...bot, ...identity }} threadId={threadId} observation={voiceObservation} onEnd={() => setVoiceChat(false)} onFail={() => { toast(NEEDS_CONNECTION); setVoiceChat(false); }} />}
+      {voiceChat && threadId && <VoiceDock bot={identity === bot ? bot : { ...bot, ...identity }} threadId={threadId} observation={voiceObservation} onEnd={() => setVoiceChat(false)} onFail={() => { toast(t("chat.needsConnection")); setVoiceChat(false); }} />}
       {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat} onVoiceChat={async () => {
         if (!threadId || !voiceChatSupported()) return;
         // Fetch the dock while the microphone prompt is up.
@@ -608,7 +590,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       {reverting && reverting.threadId === threadId && <MessageRevertDialog threadId={reverting.threadId} snippet={reverting.text} target={reverting.target} onClose={() => setReverting(null)} onReverted={() => finishRevert(reverting.text)} />}
       {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile.path} itemId={openFile.itemId} onOpenFile={openWorkspaceFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
       </div>
-      {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} loading={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />} onFail={() => { toast(NEEDS_CONNECTION); openExchange(null); }} />}
+      {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} loading={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />} onFail={() => { toast(t("chat.needsConnection")); openExchange(null); }} />}
       {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
     </section>
   );
@@ -954,7 +936,7 @@ function MessageLink({ href, children }: { href?: string; children?: React.React
 
 function AttachmentList({ attachments, align, onAsk }: { attachments: unknown[]; align?: "start" | "end"; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void> }) {
   const threadId = useContext(WorkspaceFileContext)?.threadId;
-  return <ChatAttachmentList attachments={attachments} align={align} onAsk={onAsk} owner={threadId ? `view:${threadId}` : undefined} />;
+  return <ChatAttachmentList threadId={threadId ?? undefined} attachments={attachments} align={align} onAsk={onAsk} owner={threadId ? `view:${threadId}` : undefined} />;
 }
 
 /** What the agent is doing right now, shown under its name. Quiet states show nothing. */

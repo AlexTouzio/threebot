@@ -10,8 +10,9 @@ import { cloudTranscription, PROVIDER_LABELS, transcribeInCloud } from "../lib/c
 import { startLiveDictation, type LiveDictation } from "../lib/cloudLive";
 import { IconButton, Pill, Spinner } from "./ui";
 import { useReportLocalActivity } from "./ActivityAvatar";
-import { canStartFresh, setBotModel, setDetailsOpen, startSideChat, toast, useApp } from "../store";
-import { t3 } from "../lib/t3";
+import { botProject, canStartFresh, setBotModel, setDetailsOpen, startSideChat, toast, useApp } from "../store";
+import { dispatchThread } from "../lib/t3";
+import { Outbox } from "./Outbox";
 import { chatModelFrom } from "../lib/routines";
 import { evaluateVisionGuard } from "../lib/visionGuard";
 import { canStartSideChat, parseSideCommand } from "../lib/sideChats";
@@ -19,7 +20,8 @@ import type { Bot } from "../lib/types";
 import { composerFocusBehavior, isClearCommand, listNewline, replaceText } from "../lib/chatBehavior";
 import { useMobileChat } from "../lib/useMobileChat";
 import { chatDraft } from "../lib/chatDrafts";
-import { citation, parseReply, replyLabel, replyText, withReply } from "../lib/reply";
+import { botMainThreadKey } from "../lib/botThreads";
+import { citation, parseReply, replyLabel, replyText } from "../lib/reply";
 import { messageCommand, useWorkCommand } from "../lib/runtimeApi";
 import { StopAllButton, useThreadRunning } from "./RunControls";
 import { WorkFeedback } from "./QueuedWork";
@@ -27,24 +29,28 @@ import { MentionMenu } from "./MentionMenu";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import "../mobile-chat.css";
 import { useT } from "../i18n";
-import { useGrokBotUi } from "../lib/useUiStyle";
 
 export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[] }) {
   const t = useT();
-  const grokBotUi = useGrokBotUi();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
-  const { setText, addFiles, setReply, setFresh } = draft;
+  const { setText, setReply, setFresh } = draft;
+  // A native picker may finish after the original draft has left the idle cache.
+  const addFiles = (files: FileList | File[]) => chatDraft(bot, threadId).addFiles(files);
+  useEffect(() => {
+    const count = draft.takeInterruptedUploads();
+    if (count) toast(t("rooms.composer.interruptedUploads", { count }));
+  }, [draft, t]);
   const specialSend = useWorkCommand(`${threadId}:${text}:${atts.map(item => item.attachment.id).join(",")}`);
   const submitGoal = async () => {
-    if (!threadId || sending || atts.some(item => item.state === "uploading")) return;
+    if (!threadId || sending || specialSend.disabled) return;
     const saved = draft.getSnapshot();
-    const goal = /^\/goal(?:\s|$)/.test(saved.text.trim()) && !saved.attachments.length;
-    const command = messageCommand(threadId, goal ? saved.text.trim() : withReply(saved.text.trim(), saved.replyTo), working, { attachments: saved.attachments.flatMap(item => item.state === "ready" ? [{ type: item.attachment.type, id: item.attachment.id, name: item.attachment.name, mimeType: item.attachment.mimeType, sizeBytes: item.attachment.sizeBytes }] : []) });
+    if (saved.attachments.length || !/^\/goal(?:\s|$)/.test(saved.text.trim())) return;
+    const command = messageCommand(threadId, saved.text.trim(), working, { attachments: [] });
     await specialSend.send(command, () => {
-      if (draft.getSnapshot().text === saved.text) setText("");
-      if (draft.getSnapshot().replyTo === saved.replyTo) setReply(null);
-      for (const item of saved.attachments) draft.removeAttachment(item.attachment.id);
+      const current = chatDraft(bot, threadId);
+      if (current.getSnapshot().text === saved.text) current.setText("");
+      if (current.getSnapshot().replyTo === saved.replyTo) current.setReply(null);
     });
   };
   const sideChatsOn = useApp((s) => !embedded && s.runtimeFeatures.sideChats && canStartSideChat(threadId ? s.threads[threadId] : null));
@@ -53,14 +59,18 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     if (atts.length) return toast(t("chat.composer.sideChatNoAttachments"));
     const saved = text;
     setText("");
-    if (!await startSideChat(bot, threadId, prompt) && !draft.getSnapshot().text) setText(saved);
+    if (!await startSideChat(bot, threadId, prompt)) {
+      const current = chatDraft(bot, threadId);
+      if (!current.getSnapshot().text) current.setText(saved);
+    }
   };
   const side = embedded ? null : parseSideCommand(text);
   const freshOn = useApp((s) => !embedded && canStartFresh(threadId, s));
   const providers = useApp((s) => s.providers);
   const shell = useApp((s) => (threadId ? s.threads[threadId] : undefined));
-  const project = useApp((s) => (bot.projectId ? s.projects[bot.projectId] : undefined));
-  const currentModel = threadId === bot.mainThreadId
+  const project = useApp((s) => botProject(bot, s));
+  const mainThread = threadId === botMainThreadKey(bot);
+  const currentModel = mainThread
     ? chatModelFrom(bot, shell, project)
     : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
   const visionGuard = useMemo(
@@ -79,8 +89,8 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     }
     setSwitchingVisionModel(true);
     try {
-      if (threadId && threadId !== bot.mainThreadId) {
-        await t3.dispatch({ type: "thread.model-selection.set", threadId, modelSelection: suggested.selection });
+      if (threadId && !mainThread) {
+        await dispatchThread({ type: "thread.model-selection.set", threadId, modelSelection: suggested.selection });
       } else {
         await setBotModel(bot.slug, suggested.selection);
       }
@@ -94,7 +104,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const startFresh = () => { setFresh(true); ta.current?.focus({ preventScroll: true }); };
   const teachTask = () => {
     const cur = draft.getSnapshot().text.trim();
-    if (!cur) setText("Teach you a task: ");
+    if (!cur) setText(t("chat.composer.teachPrompt") + " ");
     requestAnimationFrame(() => {
       const el = ta.current;
       if (el) { el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); }
@@ -102,7 +112,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   };
   // The screen's own lines in the composer's menu; the files belong to the shared component.
   const composerActions: ComposerAction[] = [
-    ...(grokBotUi && !embedded ? [{ key: "teach-task", label: "Teach a task", icon: GraduationCap, onSelect: teachTask }] : []),
+    ...(!embedded ? [{ key: "teach-task", label: t("chat.composer.teach"), icon: GraduationCap, onSelect: teachTask }] : []),
     ...(sideChatsOn ? [{ key: "side-chat", label: t("chat.composer.sideChat"), icon: MessageCircle, onSelect: () => void startSideChat(bot, threadId!) }] : []),
     ...(freshOn && !fresh ? [{ key: "start-fresh", label: t("chat.composer.startFresh"), icon: Eraser, onSelect: startFresh }] : []),
   ];
@@ -111,13 +121,16 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     setText("");
     startFresh();
   };
+  // Scheduling is explicit. Never replay a command or an answer to a possibly stale request.
+  const canQueue = offline && threadId && !shell?.pendingRuntimeRequest && !text.trimStart().startsWith("/")
+    && !sending && (text.trim() || atts.length > 0) && atts.every(item => item.state === "ready");
   const submit = () => {
     // Enter reaches this too, so the offline guard belongs here and not only on the Send button.
     if (offline) return;
     return !atts.length && isClearCommand(text) ? clearCommand() : side ? void submitSide(side.prompt) : /^\/goal(?:\s|$)/.test(text.trim()) && !atts.length ? void submitGoal() : draft.submit();
   };
   const [listening, setListening] = useState(false);
-  useReportLocalActivity(threadId, listening ? "listening" : atts.some((item) => item.state === "uploading") ? "uploading" : sending ? "sending" : null);
+  useReportLocalActivity(threadId, listening ? "listening" : atts.some(item => item.state === "uploading") ? "uploading" : sending ? "sending" : null);
   const settings = useVoiceSettings();
   const activeRec = useRef<any>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
@@ -392,6 +405,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
             />
           )}
           <div className="px-3"><WorkFeedback action={specialSend} /></div>
+          {threadId && <Outbox threadId={threadId} offline={offline} />}
           {sending && <p role="status" className="px-3 text-[12px] text-muted">{t("chat.composer.sending")}</p>}
           {failed.map((message) => (
             <div key={message.id} role="group" aria-label={t("chat.composer.unsentGroupAria")} className="min-w-0 border-b border-line px-3 py-2 text-[12.5px]">
@@ -427,7 +441,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                 </Pill>
                 <button
                   type="button"
-                  disabled={offline || sending || atts.some((item) => item.state === "uploading")}
+                  disabled={offline || sending || atts.some((item) => item.state !== "ready")}
                   onClick={() => {
                     setVisionDismissedKey(visionKey);
                     submit();
@@ -439,11 +453,14 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
               </div>
             </div>
           )}
-          <PendingAttachments items={atts} onRemove={draft.removeAttachment} onAnnotate={draft.replaceAttachment} />
+          <PendingAttachments items={atts} onRemove={draft.removeAttachment} onRetry={draft.retryAttachment} onAnnotate={draft.replaceAttachment} />
           {fresh && freshOn && <div className="composer-reply composer-fresh" role="status"><span>{t("chat.composer.startFreshNotice", { bot: bot.name })}</span><button type="button" aria-label={t("chat.composer.keepCurrentSession")} title={t("chat.composer.keepCurrentSession")} onClick={() => setFresh(false)}><X size={16} aria-hidden="true" /></button></div>}
           {replyTo && <div className="composer-reply"><span title={replyText(replyTo)}>{replyLabel(replyText(replyTo))}</span><button type="button" aria-label={t("chat.composer.cancelReply")} onClick={() => setReply(null)}><X size={16} aria-hidden="true" /></button></div>}
           {offline && (
-            <p className="composer-offline px-3 pt-1.5 text-[11.5px] text-muted">{t("chat.composer.offlineDraftNotice")}</p>
+            <div className="composer-offline flex flex-wrap items-center justify-between gap-x-2 px-3 pt-1.5 text-[11.5px] text-muted">
+              <span>{t("chat.composer.offlineDraftNotice")}</span>
+              {canQueue && <button type="button" className="min-h-8 font-medium text-fg underline" onClick={() => draft.submit({ asMessage: true })}>{t("chat.outbox.queue")}</button>}
+            </div>
           )}
           <div className="composer-controls flex items-end gap-1.5 p-1.5" data-expanded={replying}>
             <ComposerActions mobile={mobile} onFiles={addFiles} actions={composerActions} resetKey={`${bot.slug}:${threadId ?? ""}`} />
@@ -541,14 +558,14 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                   submit();
                 }
               }}
-              placeholder={embedded ? t("chat.composer.sidePlaceholder") : grokBotUi ? `Message ${bot.name}` : t("chat.composer.placeholder", { bot: bot.name })}
+              placeholder={embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
               className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
             />
-            {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : grokBotUi ? "bg-transparent text-muted hover:bg-hover hover:text-fg" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>
+            {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>
               {transcribing ? <Spinner /> : <Mic size={16} />}
             </IconButton>}
             {threadId && <ComposerRunAction threadId={threadId} working={working} hasDraft={!!text.trim() || atts.length > 0} inVoiceChat={inVoiceChat || embedded} onVoiceChat={onVoiceChat} />}
-            {(text.trim() || atts.length > 0) && <IconButton onClick={submit} disabled={offline || sending || specialSend.disabled || atts.some((item) => item.state === "uploading")} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title={offline ? t("chat.composer.sendOfflineTooltip") : t("common.send")}>
+            {(text.trim() || atts.length > 0) && <IconButton onClick={submit} disabled={offline || sending || specialSend.disabled || atts.some((item) => item.state !== "ready")} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title={offline ? t("chat.composer.sendOfflineTooltip") : t("common.send")}>
               <ArrowUp size={17} />
             </IconButton>}
           </div>

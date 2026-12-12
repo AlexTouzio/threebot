@@ -1,14 +1,14 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { Bell, Bot as BotIcon, ChevronDown, ChevronRight, Download, FlaskConical, Gauge, Globe, LayoutGrid, Library, Mic, Network, Palette, Search, Settings as Gear, Shield, Sparkles, UserRound, Vault, X } from "lucide-react";
+import { Bell, Bot as BotIcon, ChevronRight, Download, FlaskConical, Gauge, Globe, LayoutGrid, Library, Mic, Network, Palette, Search, Settings as Gear, Shield, Sparkles, UserRound, Vault, X } from "lucide-react";
 import { LOCALE_LIST, useLocale, useT, type MessageKey } from "../i18n";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import type { Settings } from "../lib/types";
-import { useGrokBotUi } from "../lib/useUiStyle";
 import { openDialog, saveSettings, toast, useApp } from "../store";
 import { AppsPane } from "./AppsPane";
 import { MachinesPane } from "./MachinesPane";
-import { UpdatesPane, useUpdateNotice } from "./RemoteAccess";
+import { UpdatesPane } from "./RemoteAccess";
+import { useUpdateNotice } from "./updates";
 import { RemoteAccessPane } from "./RemoteAccessPane";
 import { Group } from "./SettingsParts";
 import { SkillsView } from "./SkillsView";
@@ -16,8 +16,8 @@ import { UsagePanel } from "./UsagePanel";
 import { useUsagePeak } from "./useUsagePeak";
 import { VaultPane } from "./Vault";
 import { ProviderUsageLimits } from "./ProviderUsageLimits";
-import { IconButton, Modal, Spinner } from "./ui";
-import { GeneralPane, GrokGeneralPane } from "./settings/GeneralPane";
+import { Modal, Spinner } from "./ui";
+import { GeneralPane } from "./settings/GeneralPane";
 import { BotsPane, ModelRows } from "./settings/ModelsBotsPane";
 import { PermissionsPane } from "./settings/PermissionsPane";
 import { PANE_KEYWORDS, SettingsSave, useSignOut, type SaveSettings } from "./settings/SettingsContext";
@@ -55,10 +55,6 @@ const PANE_GROUPS: Pane[][] = [
   ],
 ];
 const PANES = PANE_GROUPS.flat();
-const GROKBOT_PRIMARY_IDS = ["general", "account", "usage", "bots", "permissions", "vault"] as const;
-const GROKBOT_PRIMARY_SET = new Set<string>(GROKBOT_PRIMARY_IDS);
-const GROKBOT_PRIMARY_PANES: Pane[] = GROKBOT_PRIMARY_IDS.map((id) => PANES.find((p) => p.id === id)!).filter(Boolean);
-const GROKBOT_MORE_PANES: Pane[] = PANES.filter((p) => !GROKBOT_PRIMARY_SET.has(p.id));
 /** Panes that were folded into others; links elsewhere in the app may still name them. */
 const MOVED_PANES: Record<string, string> = { computer: "machines", "usage-stats": "general", timezone: "general", mcp: "apps" };
 
@@ -80,7 +76,6 @@ function useMobileLayout() {
 
 export function SettingsDialog() {
   const t = useT();
-  const grokBotUi = useGrokBotUi();
   const requested = useApp((s) => s.settingsPane);
   const mobile = useMobileLayout();
   // Desktop always has the nav, so it opens on a pane rather than the phone's Settings home.
@@ -89,11 +84,7 @@ export function SettingsDialog() {
   const content = useRef<HTMLDivElement>(null);
   const overviewScroll = useRef(0);
   const previousPane = useRef(pane);
-  const [moreNavOpen, setMoreNavOpen] = useState(() => !GROKBOT_PRIMARY_SET.has(pane));
   const [navQuery, setNavQuery] = useState("");
-  useEffect(() => {
-    if (!GROKBOT_PRIMARY_SET.has(pane)) setMoreNavOpen(true);
-  }, [pane]);
   const navigatePane = (settingsPane: string) => {
     if (pane === "overview") overviewScroll.current = content.current?.scrollTop ?? 0;
     useApp.setState({ settingsPane });
@@ -118,140 +109,69 @@ export function SettingsDialog() {
     } finally { setPending(false); }
   };
   const paneEntry = PANES.find((p) => p.id === pane);
-  const paneTitle = pane === "bots" && grokBotUi ? "Bot" : paneEntry ? t(paneEntry.labelKey) : t("settings.title");
+  const paneTitle = paneEntry ? t(paneEntry.labelKey) : t("settings.title");
   const modalTitle = pane === "overview"
     ? <span className="sr-only">{t("settings.title")}</span>
     : paneTitle;
-  const framelessDesktop = grokBotUi && !mobile;
   const filteredNavPanes = navQuery.trim() ? PANES.filter((p) => matchesPaneQuery(p, navQuery, t)) : null;
 
   return (
     <SettingsSave.Provider value={save}>
       <Modal
         onClose={() => openDialog(null)}
-        title={framelessDesktop ? undefined : modalTitle}
+        title={modalTitle}
         label={paneTitle}
-        initialFocus={grokBotUi ? content : undefined}
         onBack={mobile && pane !== "overview" ? () => navigatePane("overview") : undefined}
-        className={`settings-modal ${framelessDesktop ? "settings-modal-grokbot h-[min(600px,86vh)] w-[min(820px,92vw)]" : "h-[min(640px,88vh)] w-[min(880px,94vw)]"} ${pane === "appearance" ? "settings-appearance" : ""}`}
+        className={`settings-modal h-[min(640px,88vh)] w-[min(880px,94vw)] ${pane === "appearance" ? "settings-appearance" : ""}`}
       >
         <div className="relative flex h-full min-h-0 flex-col sm:flex-row">
           <nav aria-label={t("settings.categoriesAria")} className="settings-nav scroll-thin flex shrink-0 gap-1 overflow-x-auto border-b border-line p-2 pr-12 sm:block sm:w-[196px] sm:overflow-y-auto sm:border-r sm:border-b-0 sm:p-3">
-            {grokBotUi ? (
-              <>
+            {!mobile && (
+              <div className="mb-2.5 hidden sm:block">
+                <SettingsSearchInput
+                  value={navQuery}
+                  onChange={setNavQuery}
+                  onSubmitFirst={() => { if (filteredNavPanes?.[0]) navigatePane(filteredNavPanes[0].id); }}
+                />
+              </div>
+            )}
+            {filteredNavPanes ? (
+              filteredNavPanes.length > 0 ? (
                 <div className="contents sm:flex sm:flex-col sm:gap-0.5">
-                  {GROKBOT_PRIMARY_PANES.map((p) => (
+                  {filteredNavPanes.map((p) => (
                     <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
                       className={clsx("flex h-9 shrink-0 items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] sm:w-full", pane === p.id ? "bg-active" : "hover:bg-hover")}>
-                      <span className="text-muted">{p.icon}</span>{p.id === "bots" ? "Bot" : t(p.labelKey)}
+                      <span className="text-muted">{p.icon}</span>{t(p.labelKey)}
                     </button>
                   ))}
                 </div>
-                <div className="hidden sm:mt-3 sm:block sm:border-t sm:border-line sm:pt-2">
-                  <button
-                    type="button"
-                    aria-expanded={moreNavOpen}
-                    onClick={() => setMoreNavOpen((v) => !v)}
-                    className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] text-faint hover:bg-hover hover:text-muted"
-                  >
-                    {moreNavOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    <span>{t("common.more")}</span>
-                  </button>
-                  {moreNavOpen && (
-                    <div className="mt-1.5 flex flex-col gap-1">
-                      {!mobile && (
-                        <SettingsSearchInput
-                          value={navQuery}
-                          onChange={setNavQuery}
-                          onSubmitFirst={() => { if (filteredNavPanes?.[0]) navigatePane(filteredNavPanes[0].id); }}
-                          compact
-                        />
-                      )}
-                      <div className="flex flex-col gap-0.5">
-                        {filteredNavPanes ? (
-                          filteredNavPanes.length > 0 ? filteredNavPanes.map((p) => (
-                            <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
-                              className={clsx("flex h-8 shrink-0 items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] sm:w-full", pane === p.id ? "bg-active" : "hover:bg-hover")}>
-                              <span className="text-muted">{p.icon}</span>{p.id === "bots" ? "Bot" : t(p.labelKey)}
-                            </button>
-                          )) : (
-                            <p className="px-2.5 py-2 text-[12px] text-faint">No matching settings</p>
-                          )
-                        ) : (
-                          GROKBOT_MORE_PANES.map((p) => (
-                            <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
-                              className={clsx("flex h-8 shrink-0 items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] sm:w-full", pane === p.id ? "bg-active" : "hover:bg-hover")}>
-                              <span className="text-muted">{p.icon}</span>{t(p.labelKey)}
-                            </button>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </>
+              ) : (
+                <p className="hidden px-2.5 py-3 text-[12.5px] text-faint sm:block">{t("settings.search.noMatch")}</p>
+              )
             ) : (
-              <>
-                {!mobile && (
-                  <div className="mb-2.5 hidden sm:block">
-                    <SettingsSearchInput
-                      value={navQuery}
-                      onChange={setNavQuery}
-                      onSubmitFirst={() => { if (filteredNavPanes?.[0]) navigatePane(filteredNavPanes[0].id); }}
-                    />
-                  </div>
-                )}
-                {filteredNavPanes ? (
-                  filteredNavPanes.length > 0 ? (
-                    <div className="contents sm:flex sm:flex-col sm:gap-0.5">
-                      {filteredNavPanes.map((p) => (
-                        <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
-                          className={clsx("flex h-9 shrink-0 items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] sm:w-full", pane === p.id ? "bg-active" : "hover:bg-hover")}>
-                          <span className="text-muted">{p.icon}</span>{t(p.labelKey)}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="hidden px-2.5 py-3 text-[12.5px] text-faint sm:block">No matching settings</p>
-                  )
-                ) : (
-                  PANE_GROUPS.map((group, index) => (
-                    <div key={index} className={clsx("contents sm:block", index > 0 && "sm:mt-2 sm:border-t sm:border-line sm:pt-2")}>
-                      {group.map((p) => (
-                        <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
-                          className={clsx("flex h-9 shrink-0 items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] sm:w-full", pane === p.id ? "bg-active" : "hover:bg-hover")}>
-                          <span className="text-muted">{p.icon}</span>{t(p.labelKey)}
-                        </button>
-                      ))}
-                    </div>
-                  ))
-                )}
-              </>
+              PANE_GROUPS.map((group, index) => (
+                <div key={index} className={clsx("contents sm:block", index > 0 && "sm:mt-2 sm:border-t sm:border-line sm:pt-2")}>
+                  {group.map((p) => (
+                    <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
+                      className={clsx("flex h-9 shrink-0 items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] sm:w-full", pane === p.id ? "bg-active" : "hover:bg-hover")}>
+                      <span className="text-muted">{p.icon}</span>{t(p.labelKey)}
+                    </button>
+                  ))}
+                </div>
+              ))
             )}
           </nav>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-            {framelessDesktop && (
-              <IconButton
-                onClick={() => openDialog(null)}
-                aria-label="Close"
-                className="grok-settings-close absolute top-3.5 right-3.5 z-10 size-7"
-              >
-                <X size={15} />
-              </IconButton>
-            )}
             {pending && <div role="status" className="shrink-0 px-4 py-2 text-[13px] text-muted">{t("common.saving")}</div>}
             {error && <div role="alert" className="shrink-0 px-4 py-2 text-[13px] text-danger">{t("settings.saveErrorInline", { error })}</div>}
-            <div ref={content} key={pane} tabIndex={grokBotUi ? -1 : undefined} className={clsx("settings-content scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 outline-none", framelessDesktop ? "sm:px-7 sm:py-6" : "sm:px-8 sm:py-6")}>
-              {framelessDesktop && (
-                <h2 className="grok-settings-heading mb-5 text-[20px] font-medium tracking-[-0.01em] text-fg">{paneTitle}</h2>
-              )}
+            <div ref={content} key={pane} className="settings-content scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 outline-none sm:px-8 sm:py-6">
               {!settings ? <div role="status" className="grid h-32 place-items-center"><Spinner /></div> : <fieldset disabled={pending} className="min-w-0">
                 {pane === "overview" && <SettingsHome s={settings} onPane={navigatePane} />}
                 {pane === "account" && <AccountPane s={settings} />}
-                {pane === "general" && (grokBotUi ? <GrokGeneralPane s={settings} onPane={navigatePane} /> : <GeneralPane s={settings} />)}
+                {pane === "general" && <GeneralPane s={settings} />}
                 {pane === "voice" && <VoicePane />}
                 {pane === "models" && <><Group><ModelRows s={settings} /></Group><div className="mt-4 empty:hidden"><ProviderUsageLimits /></div></>}
-                {pane === "bots" && (grokBotUi ? <><Group title="Models"><ModelRows s={settings} /></Group><BotsPane /></> : <BotsPane />)}
+                {pane === "bots" && <BotsPane />}
                 {pane === "skills" && <SkillsView mode="overview" />}
                 {pane === "machines" && <><ThisComputer s={settings} /><MachinesPane save={save} /></>}
                 {pane === "apps" && <AppsPane />}
@@ -276,19 +196,18 @@ function SettingsSearchInput({
   value,
   onChange,
   onSubmitFirst,
-  compact = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSubmitFirst?: () => void;
-  compact?: boolean;
 }) {
+  const t = useT();
   return (
-    <div className={clsx("settings-search flex items-center gap-2 rounded-[10px] border border-line bg-card/70 px-2.5 text-muted focus-within:border-line-strong focus-within:text-fg", compact ? "h-8 text-[12.5px]" : "h-9 text-[13.5px]")}>
-      <Search size={compact ? 13 : 14} className="shrink-0 opacity-70" aria-hidden="true" />
+    <div className="settings-search flex h-9 items-center gap-2 rounded-[10px] border border-line bg-card/70 px-2.5 text-[13.5px] text-muted focus-within:border-line-strong focus-within:text-fg">
+      <Search size={14} className="shrink-0 opacity-70" aria-hidden="true" />
       <input
         type="search"
-        aria-label="Search settings"
+        aria-label={t("settings.search.label")}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
@@ -300,13 +219,13 @@ function SettingsSearchInput({
             onSubmitFirst?.();
           }
         }}
-        placeholder="Search settings…"
+        placeholder={t("settings.search.label") + "…"}
         className="min-w-0 flex-1 bg-transparent text-fg outline-none placeholder:text-faint"
       />
       {value && (
         <button
           type="button"
-          aria-label="Clear settings search"
+          aria-label={t("common.clearSearch")}
           onClick={() => onChange("")}
           className="settings-search-clear grid size-4 shrink-0 place-items-center rounded-full text-faint hover:bg-hover hover:text-fg"
         >
@@ -320,10 +239,8 @@ function SettingsSearchInput({
 /** Phones' Settings home: the same panes as the desktop nav, with search and a summary beside each. */
 function SettingsHome({ s, onPane: pane }: { s: Settings; onPane: (pane: string) => void }) {
   const t = useT();
-  const grokBotUi = useGrokBotUi();
   const { locale } = useLocale();
   const [query, setQuery] = useState("");
-  const [moreOpen, setMoreOpen] = useState(false);
   const timezone = s.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const rules = s.rules.alwaysAsk.length + s.rules.allowWithoutAsking.length;
   const { signingOut, signOut } = useSignOut();
@@ -345,7 +262,6 @@ function SettingsHome({ s, onPane: pane }: { s: Settings; onPane: (pane: string)
     updates: { detail: update ? t("settings.updates.availableDetail", { version: update.version }) : undefined },
     beta: { description: t("settings.labs.desc") },
   };
-  const labelFor = (p: Pane) => (p.id === "bots" && grokBotUi ? "Bot" : t(p.labelKey));
   const accountRow = (
     <button key="account" onClick={() => pane("account")} className="settings-home-row flex w-full items-center gap-3 px-5 py-4 text-left">
       <span className="grid size-10 shrink-0 place-items-center rounded-full border border-line-strong bg-app text-[18px] font-semibold">
@@ -374,40 +290,13 @@ function SettingsHome({ s, onPane: pane }: { s: Settings; onPane: (pane: string)
       {filtered ? (
         <Group>
           {filtered.length === 0 ? (
-            <p className="px-5 py-4 text-[14px] text-muted">No matching settings</p>
+            <p className="px-5 py-4 text-[14px] text-muted">{t("settings.search.noMatch")}</p>
           ) : (
             filtered.map((p) => p.id === "account"
               ? accountRow
-              : <SettingsHomeLink key={p.id} title={labelFor(p)} {...summary[p.id]} onClick={() => pane(p.id)} />)
+              : <SettingsHomeLink key={p.id} title={t(p.labelKey)} {...summary[p.id]} onClick={() => pane(p.id)} />)
           )}
         </Group>
-      ) : grokBotUi ? (
-        <>
-          <Group>{accountRow}</Group>
-          <Group>
-            {GROKBOT_PRIMARY_PANES.filter((p) => p.id !== "account").map((p) => (
-              <SettingsHomeLink key={p.id} icon={p.icon} title={labelFor(p)} {...summary[p.id]} onClick={() => pane(p.id)} />
-            ))}
-          </Group>
-          <Group>
-            <button
-              type="button"
-              aria-expanded={moreOpen}
-              onClick={() => setMoreOpen((v) => !v)}
-              className="settings-home-row flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-hover"
-            >
-              <span className="min-w-0 flex-1">
-                <span className="block text-[14.5px]">More settings</span>
-                <span className="mt-0.5 block text-[13px] leading-5 text-muted">Appearance, Models, Voice, Apps, Machines…</span>
-              </span>
-              {moreOpen ? <ChevronDown size={18} className="shrink-0 text-muted" /> : <ChevronRight size={18} className="shrink-0 text-muted" />}
-            </button>
-            {moreOpen && GROKBOT_MORE_PANES.map((p) => (
-              <SettingsHomeLink key={p.id} icon={p.icon} title={labelFor(p)} {...summary[p.id]} onClick={() => pane(p.id)} />
-            ))}
-          </Group>
-          <Group><SettingsHomeLink title={signingOut ? t("common.signingOut") : t("common.signOut")} disabled={signingOut} onClick={signOut} /></Group>
-        </>
       ) : (
         <>
           {PANE_GROUPS.map((group, index) => (

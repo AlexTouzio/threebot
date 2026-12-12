@@ -1,120 +1,38 @@
 import clsx from "clsx";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { apiRequest } from "../lib/api";
-import { formatTokens, resetsIn } from "../lib/usageApi";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  computeCachePercent,
+  formatTokens,
+  isUsageWarning,
+  resetsIn,
+  type UsageDashboardResponse,
+  type UsageGroupBy,
+  type UsageGroupView,
+  type UsageLabFilter,
+  type UsageSlice,
+} from "../lib/usageApi";
 
-export type UsageLabId = "anthropic" | "google" | "openai" | "xai" | "other";
-export type UsageLabFilter = "all" | UsageLabId;
-export type UsageGroupBy = "source" | "bot" | "lab";
-export type ProviderWindowKind = "weekly" | "session" | "daily" | "monthly" | "other";
-
-export type UsageLabTab = {
-  id: UsageLabFilter;
-  label: string;
-  shortLabel: string;
-  color: string;
-  hasUsage: boolean;
-  hasLimit: boolean;
-  limitPercent: number | null;
-  resetsAt: string | null;
-  totalTokens: number;
-  costUsd: number | null;
-};
-
-export type UsageLimitBar = {
-  providerId: string;
-  providerName: string;
-  driver: string;
-  lab: UsageLabId;
-  windowId: string;
-  windowLabel: string;
-  windowKind: ProviderWindowKind;
-  usedPercent: number;
-  resetsAt: string | null;
-};
-
-export type UsageSlice = {
-  id: string;
-  label: string;
-  color: string;
-  tokens: number;
-  inputTokens: number;
-  cachedTokens: number;
-  outputTokens: number;
-  turns: number;
-  costUsd: number | null;
-  sharePercent: number;
-  limitPercent: number | null;
-  dailyTokens: number[];
-  dailyLimitPercent: number[] | null;
-  dailySharePercent: number[];
-};
-
-export type UsageGroupView = {
-  by: UsageGroupBy;
-  slices: UsageSlice[];
-  dailyTotalTokens: number[];
-  dailyTotalLimitPercent: number[] | null;
-  dailyTotalSharePercent: number[];
-};
-
-export type UsageDashboardView = {
+type UsageDashboardCardProps = {
+  data: UsageDashboardResponse | null;
+  loading: boolean;
+  error: string;
+  onRetry: () => void;
   lab: UsageLabFilter;
-  labLabel: string;
-  since: string;
-  until: string;
-  days: string[];
-  windowMode: "provider_reset" | "rolling";
-  resetsAt: string | null;
-  hasLimit: boolean;
-  limitPercent: number | null;
-  limitLabel: string | null;
-  totalTokens: number;
-  inputTokens: number;
-  cachedTokens: number;
-  outputTokens: number;
-  turns: number;
-  costUsd: number | null;
-  limitBars: UsageLimitBar[];
-  groups: Record<UsageGroupBy, UsageGroupView>;
-};
-
-export type UsageDashboardResponse = {
-  generatedAt: string;
-  timeZone: string;
-  requestedDays: number;
-  ledgerSince: string | null;
-  activeLab: UsageLabFilter;
-  labs: UsageLabTab[];
-  view: UsageDashboardView;
-  views?: Partial<Record<UsageLabFilter, UsageDashboardView>>;
-};
-
-export type UsageDashboardCardProps = {
-  /** Preloaded dashboard response from `GET /api/usage/dashboard`. When omitted, fetches automatically. */
-  data?: UsageDashboardResponse | null;
-  /** Optional controlled lab filter. */
-  lab?: UsageLabFilter;
-  /** Initial lab filter when uncontrolled (defaults to `data.activeLab` or `"all"`). */
-  defaultLab?: UsageLabFilter;
-  /** Initial grouping mode (defaults to `"source"`). */
-  defaultGroupBy?: UsageGroupBy;
-  /** Number of days to request when fetching automatically (defaults to `7`). */
-  days?: number;
-  /** Optional custom fetcher (defaults to `fetchUsageDashboard`). */
-  fetchDashboard?: (params: { lab: UsageLabFilter; days: number }) => Promise<UsageDashboardResponse>;
-  /** Fired whenever the user selects a lab filter pill. */
-  onLabChange?: (lab: UsageLabFilter) => void;
-  /** Fired whenever the user switches the grouping pill (`By source` | `By Bot` | `By lab`). */
-  onGroupByChange?: (by: UsageGroupBy) => void;
-  /** Optional extra className on the card container. */
-  className?: string;
+  onLabChange: (lab: UsageLabFilter) => void;
+  days: 7 | 30;
+  onDaysChange: (days: 7 | 30) => void;
 };
 
 const GROUP_OPTIONS: readonly { id: UsageGroupBy; label: string }[] = [
   { id: "source", label: "By source" },
   { id: "bot", label: "By Bot" },
+  { id: "model", label: "By model" },
   { id: "lab", label: "By lab" },
+];
+
+const RANGE_OPTIONS: readonly { value: 7 | 30; label: string }[] = [
+  { value: 7, label: "7 days" },
+  { value: 30, label: "30 days" },
 ];
 
 const shortDayFormatter = new Intl.DateTimeFormat("en-US", {
@@ -166,15 +84,6 @@ export function formatCurrency(usd: number): string {
   if (usd < 0.01) return "<$0.01";
   if (usd >= 100) return `$${Math.round(usd).toLocaleString("en-US")}`;
   return `$${usd.toFixed(2)}`;
-}
-
-/** Fetch the combined Usage Dashboard payload from the Threebot gateway. */
-export function fetchUsageDashboard({
-  lab = "all",
-  days = 7,
-}: { lab?: UsageLabFilter; days?: number } = {}): Promise<UsageDashboardResponse> {
-  const params = new URLSearchParams({ lab, days: String(days) });
-  return apiRequest<UsageDashboardResponse>(`/api/usage/dashboard?${params.toString()}`);
 }
 
 export type ChartAxis = {
@@ -259,6 +168,11 @@ export type StackedAreaPath = {
   topPoints: Array<{ x: number; y: number; value: number }>;
 };
 
+export type StackedAreaSliceInput = Pick<
+  UsageSlice,
+  "id" | "label" | "color" | "dailyTokens" | "dailyLimitPercent" | "dailySharePercent"
+>;
+
 /** Build crisp, non-overlapping monotone cubic SVG stacked-area & 2px top-stroke paths. */
 export function buildStackedAreaPaths({
   slices,
@@ -268,7 +182,7 @@ export function buildStackedAreaPaths({
   xAt,
   yAt,
 }: {
-  slices: readonly UsageSlice[];
+  slices: readonly StackedAreaSliceInput[];
   dayCount: number;
   mode: "percent" | "tokens";
   maxValue: number;
@@ -509,7 +423,7 @@ function StackedAreaChart({
                 x2={W - padRight}
                 y1={yPos}
                 y2={yPos}
-                stroke={isZero ? "var(--border-strong)" : "var(--border-strong)"}
+                stroke="var(--border-strong)"
                 strokeOpacity={isZero ? 0.85 : 0.45}
                 strokeWidth={1}
                 strokeDasharray={isZero ? undefined : "3 4"}
@@ -633,19 +547,19 @@ function StackedAreaChart({
         })}
       </svg>
 
-      {/* Interactive day breakdown tooltip */}
+      {/* Interactive day breakdown tooltip with in/out detail */}
       {activeDayIndex !== null && activeDayYmd !== null && (
         <div
           role="status"
           data-usage-tooltip="true"
           style={tooltipStyle}
-          className="pointer-events-none absolute z-10 min-w-[168px] rounded-xl border border-line-strong bg-elevated px-3 py-2 text-xs text-fg shadow-lg"
+          className="pointer-events-none absolute z-10 min-w-[200px] rounded-xl border border-line-strong bg-elevated px-3 py-2 text-xs text-fg shadow-lg"
         >
           <div className="mb-1.5 flex items-center justify-between gap-3 border-b border-line pb-1 font-medium">
             <span>{formatShortDay(activeDayYmd)}</span>
             <span className="tabular-nums text-muted">
               {mode === "percent"
-                ? `${formatDetailedPercent(activeDayTotal)}`
+                ? `${formatDetailedPercent(activeDayTotal)}${activeDayTokens > 0 ? ` · ${formatTokens(activeDayTokens)}` : ""}`
                 : `${formatTokens(activeDayTokens)} tokens`}
             </span>
           </div>
@@ -655,6 +569,9 @@ function StackedAreaChart({
             <div className="flex flex-col gap-1">
               {group.slices.map((slice) => {
                 const dayTokens = slice.dailyTokens[activeDayIndex] ?? 0;
+                const dayIn = slice.dailyInputTokens?.[activeDayIndex];
+                const dayOut = slice.dailyOutputTokens?.[activeDayIndex];
+                const hasInOut = typeof dayIn === "number" && typeof dayOut === "number";
                 const dayPct = mode === "percent"
                   ? (slice.dailyLimitPercent?.[activeDayIndex] ?? 0)
                   : (slice.dailySharePercent[activeDayIndex] ?? 0);
@@ -669,8 +586,10 @@ function StackedAreaChart({
                     </span>
                     <span className="shrink-0 font-medium tabular-nums text-fg">
                       {mode === "percent"
-                        ? `${formatDetailedPercent(dayPct)}`
-                        : `${formatTokens(dayTokens)}`}
+                        ? `${formatDetailedPercent(dayPct)}${hasInOut ? ` · ${formatTokens(dayIn)} in · ${formatTokens(dayOut)} out` : ""}`
+                        : hasInOut
+                          ? `${formatTokens(dayIn)} in · ${formatTokens(dayOut)} out`
+                          : `${formatTokens(dayTokens)}`}
                     </span>
                   </div>
                 );
@@ -683,114 +602,31 @@ function StackedAreaChart({
   );
 }
 
-/**
- * Grok-Bot–inspired Usage Dashboard Card powered by T3 Code's `providerUsageLimits`
- * and Threebot's local usage ledger. Adapts automatically to Threebot design tokens.
- */
+/** The panel owns requests and filters shared with the quota list. */
 export function UsageDashboardCard({
-  data: suppliedData,
-  lab: controlledLab,
-  defaultLab,
-  defaultGroupBy = "source",
-  days = 7,
-  fetchDashboard = fetchUsageDashboard,
-  onLabChange,
-  onGroupByChange,
-  className,
+  data, loading, error, onRetry, lab: activeLab, days, onDaysChange, onLabChange,
 }: UsageDashboardCardProps) {
-  const [fetchedState, setFetchedState] = useState<{
-    data: UsageDashboardResponse;
-    days: number;
-    tick: number;
-  } | null>(null);
-  const [loading, setLoading] = useState(!suppliedData);
-  const [error, setError] = useState<string>("");
-  const [reloadTick, setReloadTick] = useState(0);
-
-  const [uncontrolledLab, setUncontrolledLab] = useState<UsageLabFilter>(
-    defaultLab ?? suppliedData?.activeLab ?? "all",
-  );
-  const [groupBy, setGroupBy] = useState<UsageGroupBy>(defaultGroupBy);
+  const [groupBy, setGroupBy] = useState<UsageGroupBy>("source");
   const [hoveredSliceId, setHoveredSliceId] = useState<string | null>(null);
-
-  const data = suppliedData !== undefined ? suppliedData : (fetchedState?.data ?? null);
-  const activeLab: UsageLabFilter = controlledLab ?? uncontrolledLab;
-
-  // Keep uncontrolled lab valid if incoming data no longer has the selected lab tab.
-  useEffect(() => {
-    if (controlledLab !== undefined || !data) return;
-    if (activeLab !== "all" && !data.labs.some((tab) => tab.id === activeLab) && !data.views?.[activeLab]) {
-      setUncontrolledLab(data.activeLab);
-    }
-  }, [activeLab, controlledLab, data]);
-
-  // Autonomous fetch mode when `data` prop isn't provided (or when a tab isn't preloaded in `views`).
-  useEffect(() => {
-    if (suppliedData !== undefined) {
-      setLoading(false);
-      setError("");
-      return;
-    }
-    // Skip re-fetching if we already loaded a fresh response for this tick & window containing `activeLab`.
-    if (
-      fetchedState
-      && fetchedState.tick === reloadTick
-      && fetchedState.days === days
-      && (fetchedState.data.activeLab === activeLab || fetchedState.data.views?.[activeLab])
-    ) {
-      setLoading(false);
-      return;
-    }
-    let live = true;
-    setLoading(true);
-    setError("");
-    fetchDashboard({ lab: activeLab, days })
-      .then((res) => {
-        if (!live) return;
-        setFetchedState({ data: res, days, tick: reloadTick });
-        setLoading(false);
-      })
-      .catch(() => {
-        if (!live) return;
-        setError("Couldn't load usage dashboard.");
-        setLoading(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [suppliedData, activeLab, days, fetchDashboard, reloadTick, fetchedState]);
-
-  const activeView: UsageDashboardView | null = useMemo(() => {
-    if (!data) return null;
-    if (data.views?.[activeLab]) return data.views[activeLab]!;
-    if (data.activeLab === activeLab) return data.view;
-    return data.view;
-  }, [data, activeLab]);
+  const activeView = data?.views?.[activeLab] ?? data?.view;
+  const showLabTabs = (data?.labs.filter(tab => tab.id !== "all").length ?? 0) > 1;
 
   const handleLabSelect = (nextLab: UsageLabFilter) => {
     setHoveredSliceId(null);
-    if (controlledLab === undefined) setUncontrolledLab(nextLab);
-    onLabChange?.(nextLab);
+    onLabChange(nextLab);
   };
 
   const handleGroupChange = (nextGroup: UsageGroupBy) => {
     setHoveredSliceId(null);
     setGroupBy(nextGroup);
-    onGroupByChange?.(nextGroup);
   };
-
-  const concreteLabs = useMemo(
-    () => (data?.labs ?? []).filter((tab) => tab.id !== "all"),
-    [data?.labs],
-  );
-  const showLabTabs = concreteLabs.length > 1;
 
   if (!data && loading) {
     return (
       <section
         aria-label="Usage dashboard"
         data-usage-dashboard="loading"
-        className={clsx("w-full rounded-[20px] border border-line bg-card p-5 text-fg sm:p-6", className)}
+        className="w-full rounded-[20px] border border-line bg-card p-5 text-fg sm:p-6"
       >
         <div className="flex animate-pulse flex-col gap-4">
           <div className="flex items-center justify-between gap-3">
@@ -809,31 +645,31 @@ export function UsageDashboardCard({
       <section
         aria-label="Usage dashboard"
         data-usage-dashboard="error"
-        className={clsx("w-full rounded-[20px] border border-line bg-card p-5 text-fg sm:p-6", className)}
+        className="w-full rounded-[20px] border border-line bg-card p-5 text-fg sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted" role="alert">
-          <span>{error || "Usage data is currently unavailable."}</span>
-          {suppliedData === undefined && (
-            <button
-              type="button"
-              onClick={() => setReloadTick((n) => n + 1)}
-              className="rounded-full border border-line bg-pill-soft px-3 py-1 text-xs font-medium text-fg hover:bg-hover"
-            >
-              Retry
+        <span>{error || "Usage data is currently unavailable."}</span>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="rounded-full border border-line bg-pill-soft px-3 py-1 text-xs font-medium text-fg hover:bg-hover"
+          >
+            Retry
             </button>
-          )}
         </div>
       </section>
     );
   }
 
-  const groupView = activeView.groups[groupBy] ?? activeView.groups.source;
+  const availableGroups = GROUP_OPTIONS.filter((opt) => Boolean(activeView.groups[opt.id]));
+  const effectiveGroupBy: UsageGroupBy = activeView.groups[groupBy] ? groupBy : "source";
+  const groupView = activeView.groups[effectiveGroupBy] ?? activeView.groups.source;
   const chartMode: "percent" | "tokens" = activeView.hasLimit ? "percent" : "tokens";
   const dateRangeLabel = `${formatShortDay(activeView.since)} – ${formatShortDay(activeView.until)}`;
   const resetPillLabel = activeView.resetsAt ? formatResetDate(activeView.resetsAt, data.timeZone) : "";
   const resetTitle = activeView.resetsAt ? resetsIn(activeView.resetsAt) : undefined;
+  const heroWarning = activeView.hasLimit && isUsageWarning(activeView.limitPercent);
 
-  // Build hero figure & subtitle cleanly for both limit-backed and fallback token/USD modes.
   const heroFigure = activeView.hasLimit && activeView.limitPercent !== null
     ? formatPercent(activeView.limitPercent)
     : `${formatTokens(activeView.totalTokens)} tokens`;
@@ -847,6 +683,15 @@ export function UsageDashboardCard({
       ]
         .filter(Boolean)
         .join(" · ");
+
+  const cachePct = activeView.cachePercent ?? computeCachePercent(activeView.cachedTokens, activeView.totalTokens);
+  const tokenDetailLine = activeView.totalTokens > 0
+    ? activeView.hasLimit
+      ? `${formatTokens(activeView.totalTokens)} tokens · ${formatTokens(activeView.inputTokens)} in · ${formatTokens(activeView.outputTokens)} out · ${cachePct}% from cache`
+      : `${formatTokens(activeView.inputTokens)} in · ${formatTokens(activeView.outputTokens)} out · ${cachePct}% from cache`
+    : "";
+  const ledgerSinceDay = data.ledgerSince ? data.ledgerSince.slice(0, 10) : "";
+  const showLedgerSince = Boolean(ledgerSinceDay && ledgerSinceDay > activeView.since);
 
   // Compute horizontal stacked progress bar segments.
   const barSegments = groupView.slices
@@ -862,11 +707,6 @@ export function UsageDashboardCard({
     && barSegments.length === 0;
 
   const hasAnyChartData = groupView.slices.length > 0 && activeView.days.length > 0;
-  const showLimitBarsStrip = activeView.limitBars.length > 0 && (
-    (activeLab === "all" && concreteLabs.length > 1)
-    || activeView.limitBars.length > 1
-    || !activeView.hasLimit
-  );
 
   return (
     <section
@@ -874,58 +714,81 @@ export function UsageDashboardCard({
       data-usage-dashboard="ready"
       data-usage-mode={chartMode}
       data-active-lab={activeLab}
-      data-group-by={groupBy}
-      className={clsx(
-        "w-full rounded-[20px] border border-line bg-card p-5 text-fg sm:p-6",
-        className,
-      )}
+      data-group-by={effectiveGroupBy}
+      data-usage-days={days}
+      className="w-full rounded-[20px] border border-line bg-card p-5 text-fg sm:p-6"
     >
-      {/* Top Row: Lab filter tabs (when multiple labs are active) + subtle reset countdown pill */}
-      {(showLabTabs || resetPillLabel) && (
+      {/* Top Row: Lab filter tabs + single Period range switch + reset date pill */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
-          {showLabTabs ? (
-            <div
-              role="tablist"
-              aria-label="Filter by provider lab"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {data.labs.map((tab) => {
-                const selected = tab.id === activeLab;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    data-lab-tab={tab.id}
-                    onClick={() => handleLabSelect(tab.id)}
-                    className={clsx(
-                      "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors",
-                      selected
-                        ? "bg-pill text-pill-fg"
-                        : "bg-pill-soft text-muted hover:bg-hover hover:text-fg",
-                    )}
-                  >
-                    {tab.id !== "all" && (
-                      <span
-                        aria-hidden="true"
-                        className="inline-block size-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: selected ? "currentColor" : tab.color }}
-                      />
-                    )}
-                    <span>{tab.shortLabel}</span>
-                    {tab.id !== "all" && tab.limitPercent !== null && (
-                      <span className={clsx("tabular-nums", selected ? "opacity-80" : "text-faint")}>
-                        {formatPercent(tab.limitPercent)}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="text-xs font-medium text-muted">{activeView.labLabel}</div>
-          )}
+        {showLabTabs ? (
+          <div
+            role="tablist"
+            aria-label="Filter by provider lab"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {data.labs.map((tab) => {
+              const selected = tab.id === activeLab;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  data-lab-tab={tab.id}
+                  onClick={() => handleLabSelect(tab.id)}
+                  className={clsx(
+                    "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                    selected
+                      ? "bg-pill text-pill-fg"
+                      : "bg-pill-soft text-muted hover:bg-hover hover:text-fg",
+                  )}
+                >
+                  {tab.id !== "all" && (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block size-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: selected ? "currentColor" : tab.color }}
+                    />
+                  )}
+                  <span>{tab.shortLabel}</span>
+                  {tab.id !== "all" && tab.limitPercent !== null && (
+                    <span className={clsx("tabular-nums", selected ? "opacity-80" : "text-faint")}>
+                      {formatPercent(tab.limitPercent)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="text-xs font-medium text-muted">{activeView.labLabel}</div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Period"
+            className="inline-flex shrink-0 items-center rounded-full border border-line bg-pill-soft p-0.5"
+          >
+            {RANGE_OPTIONS.map((opt) => {
+              const pressed = days === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={pressed}
+                  data-usage-range={opt.value}
+                  onClick={() => onDaysChange(opt.value)}
+                  className={clsx(
+                    "rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
+                    pressed ? "bg-card-inner text-fg shadow-xs" : "text-muted hover:text-fg",
+                  )}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
 
           {resetPillLabel && (
             <span
@@ -937,29 +800,53 @@ export function UsageDashboardCard({
             </span>
           )}
         </div>
-      )}
+      </div>
 
-      {/* Hero Row: Big figure + subtitle on the left, segmented switch on the right */}
+      {/* Hero Row: Big figure + subtitle + in/out & cache detail on the left, grouping switch on the right */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <div
-            data-usage-hero="true"
-            className="text-[32px] font-semibold leading-none tracking-tight tabular-nums text-fg sm:text-[38px]"
-          >
-            {heroFigure}
+          <div className="flex flex-wrap items-baseline gap-2.5">
+            <div
+              data-usage-hero="true"
+              className="text-[32px] font-semibold leading-none tracking-tight tabular-nums text-fg sm:text-[38px]"
+            >
+              {heroFigure}
+            </div>
+            {heroWarning && (
+              <span
+                data-usage-warning="true"
+                className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                style={{
+                  color: "var(--usage-warn)",
+                  backgroundColor: "color-mix(in srgb, var(--usage-warn) 14%, transparent)",
+                }}
+              >
+                Almost used
+              </span>
+            )}
           </div>
           <div data-usage-subtitle="true" className="mt-1.5 text-[13.5px] text-muted">
             {heroSubtitle}
           </div>
+          {tokenDetailLine && (
+            <div data-usage-token-detail="true" className="mt-1 text-xs text-muted tabular-nums">
+              {tokenDetailLine}
+            </div>
+          )}
+          {showLedgerSince && (
+            <div data-usage-ledger-since="true" className="mt-0.5 text-xs text-faint">
+              Counting since {formatShortDay(ledgerSinceDay)}
+            </div>
+          )}
         </div>
 
         <div
           role="group"
           aria-label="Group usage by"
-          className="inline-flex shrink-0 items-center rounded-full border border-line bg-pill-soft p-1"
+          className="inline-flex shrink-0 flex-wrap items-center rounded-full border border-line bg-pill-soft p-1"
         >
-          {GROUP_OPTIONS.map((opt) => {
-            const pressed = groupBy === opt.id;
+          {availableGroups.map((opt) => {
+            const pressed = effectiveGroupBy === opt.id;
             return (
               <button
                 key={opt.id}
@@ -1021,20 +908,20 @@ export function UsageDashboardCard({
             style={{
               width: `${Math.min(100, activeView.limitPercent!)}%`,
               minWidth: "4px",
-              backgroundColor: "var(--accent)",
+              backgroundColor: heroWarning ? "var(--usage-warn)" : "var(--accent)",
             }}
             className="h-full rounded-full transition-all duration-200"
           />
         )}
       </div>
 
-      {/* Multi-column colored dot legend */}
+      {/* Multi-column colored dot legend with in/out token detail */}
       {groupView.slices.length > 0 ? (
         <div
           data-usage-legend="true"
           className={clsx(
             "mt-4 grid gap-x-5 gap-y-2.5",
-            groupView.slices.length <= 2 ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3",
+            groupView.slices.length <= 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3",
           )}
         >
           {groupView.slices.map((slice) => {
@@ -1042,11 +929,10 @@ export function UsageDashboardCard({
             const primaryMetric = activeView.hasLimit && slice.limitPercent !== null
               ? formatPercent(slice.limitPercent)
               : formatPercent(slice.sharePercent);
-            const secondaryMetric = activeView.hasLimit
-              ? formatTokens(slice.tokens)
-              : slice.costUsd !== null
-                ? `${formatTokens(slice.tokens)} · ${formatCurrency(slice.costUsd)}`
-                : formatTokens(slice.tokens);
+            const inOutDetail = `${formatTokens(slice.inputTokens)} in · ${formatTokens(slice.outputTokens)} out`;
+            const secondaryMetric = !activeView.hasLimit && slice.costUsd !== null
+              ? `${inOutDetail} · ${formatCurrency(slice.costUsd)}`
+              : inOutDetail;
 
             return (
               <div
@@ -1055,21 +941,27 @@ export function UsageDashboardCard({
                 onMouseEnter={() => setHoveredSliceId(slice.id)}
                 onMouseLeave={() => setHoveredSliceId(null)}
                 style={{ opacity: dimmed ? 0.45 : 1 }}
-                className="flex min-w-0 items-center justify-between gap-2 rounded-lg px-1 py-0.5 transition-opacity"
+                className="flex min-w-0 flex-col gap-0.5 rounded-lg px-1 py-0.5 transition-opacity"
               >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    data-usage-dot={slice.id}
-                    className="inline-block size-2.5 shrink-0 rounded-[3px]"
-                    style={{ backgroundColor: slice.color }}
-                  />
-                  <span className="truncate text-[13.5px] text-muted">{slice.label}</span>
-                </span>
-                <span className="flex shrink-0 items-baseline gap-1.5 tabular-nums">
-                  <span className="text-[13.5px] font-medium text-fg">{primaryMetric}</span>
-                  <span className="hidden text-xs text-faint sm:inline">{secondaryMetric}</span>
-                </span>
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      data-usage-dot={slice.id}
+                      className="inline-block size-2.5 shrink-0 rounded-[3px]"
+                      style={{ backgroundColor: slice.color }}
+                    />
+                    <span className="truncate text-[13.5px] text-muted" title={slice.label}>
+                      {slice.label}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-[13.5px] font-medium tabular-nums text-fg">
+                    {primaryMetric}
+                  </span>
+                </div>
+                <div className="pl-[18px] text-xs text-faint tabular-nums">
+                  {secondaryMetric}
+                </div>
               </div>
             );
           })}
@@ -1082,7 +974,7 @@ export function UsageDashboardCard({
         </p>
       )}
 
-      {/* Crisp Pure-SVG 7-Day Stacked Area Chart */}
+      {/* Crisp Pure-SVG Stacked Area Chart */}
       {hasAnyChartData && (
         <StackedAreaChart
           days={activeView.days}
@@ -1093,47 +985,6 @@ export function UsageDashboardCard({
         />
       )}
 
-      {/* Optional Per-Lab / Provider Limit Bars Strip */}
-      {showLimitBarsStrip && (
-        <div
-          data-usage-limit-bars="true"
-          className="mt-5 flex flex-col gap-2 border-t border-line pt-4"
-        >
-          {activeView.limitBars.slice(0, 6).map((bar) => {
-            const pct = Math.round(bar.usedPercent);
-            const warn = bar.usedPercent >= 80;
-            return (
-              <div
-                key={`${bar.providerId}:${bar.windowId}`}
-                data-usage-limit-bar={`${bar.providerId}:${bar.windowId}`}
-                className="grid grid-cols-[minmax(0,1fr)_minmax(72px,130px)_40px] items-center gap-3 text-xs"
-              >
-                <div className="flex min-w-0 items-baseline gap-1.5 truncate">
-                  <span className="truncate font-medium text-fg">{bar.providerName}</span>
-                  <span className="shrink-0 text-muted">· {bar.windowLabel}</span>
-                </div>
-                <div
-                  role="meter"
-                  aria-label={`${bar.providerName} ${bar.windowLabel}`}
-                  aria-valuenow={pct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  className="h-1.5 w-full overflow-hidden rounded-full bg-active"
-                >
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${Math.min(100, Math.max(pct > 0 ? 2 : 0, pct))}%`,
-                      backgroundColor: warn ? "var(--usage-warn, #ff9f0a)" : "var(--accent)",
-                    }}
-                  />
-                </div>
-                <span className="text-right font-medium tabular-nums text-fg">{pct}%</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
     </section>
   );
 }

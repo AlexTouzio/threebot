@@ -6,18 +6,16 @@ import { botRole } from "../lib/botRoles";
 import { SkillsView } from "./SkillsView";
 import { subagentStatus, threadIdentity } from "../lib/threadFamily";
 import { IconButton, Pill } from "./ui";
-import { botThreadStatus, openDialog, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
+import { botMainThreadKey, botThreadStatus, openDialog, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
 import { ComputerScreen, DesktopCard, useBotTabs, useDesktop } from "./Computer";
 import type { Bot } from "../lib/types";
-import { chatDraft } from "../lib/chatDrafts";
+import { appendPrompt } from "../lib/chatDrafts";
 import { taskForBot } from "../lib/routineAlerts";
 import { AvatarDialog, DetailsOverviewTab } from "./details/DetailsOverviewTab";
 import { RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
 import { DetailsMemoryTab } from "./details/DetailsMemoryTab";
 import { DetailsInstructionsTab } from "./details/DetailsInstructionsTab";
 import { DetailsLibraryTab } from "./details/DetailsLibraryTab";
-import { GrokBotDetailsPanel } from "./details/GrokBotDetailsPanel";
-import { useGrokBotUi } from "../lib/useUiStyle";
 import { useT } from "../i18n";
 
 export { scheduleText } from "../lib/routines";
@@ -38,14 +36,14 @@ const DETAILS_TABS = [
 
 export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }) {
   const t = useT();
-  const grokBotUi = useGrokBotUi();
   const threads = useApp((s) => s.threads);
   useApp((s) => s.threadData);
   const width = useApp((s) => s.detailsWidth);
   const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
+  const mainKey = botMainThreadKey(bot);
   const identity = threadId ? threadIdentity(bot, threadId, threads) : bot;
   // Beta → "Settle Bot threads in T3 Code" settles every quiet Bot, so on the main thread settled just means idle.
-  const mainSettledByBeta = useApp((s) => s.settings?.beta?.settleBotThreads === true) && threadId === bot.mainThreadId;
+  const mainSettledByBeta = useApp((s) => s.settings?.beta?.settleBotThreads === true) && threadId === mainKey;
   const [showRoutines, setShowRoutines] = useState(false);
   // Skills is a page of its own, like a routine: one sub-page at a time, and nothing is fetched until it opens.
   const [showSkills, setShowSkills] = useState(false);
@@ -119,9 +117,8 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
   };
 
   const routineChat = (text: string) => {
-    const draftBox = chatDraft(bot, bot.mainThreadId);
-    draftBox.setText([draftBox.getSnapshot().text, text].filter(Boolean).join("\n\n"));
-    if (bot.mainThreadId) selectThread(bot, bot.mainThreadId);
+    appendPrompt(bot, text);
+    if (mainKey) selectThread(bot, mainKey);
     setRoutine(null);
     setDetailsOpen(false);
   };
@@ -131,7 +128,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
     setEditing(null);
   };
 
-  const role = !archived && threadId === bot.mainThreadId ? botRole(bot) : null;
+  const role = !archived && threadId === mainKey ? botRole(bot) : null;
 
   const openSkills = (from: "desktop" | "mobile") => {
     skillsOrigin.current = from;
@@ -177,28 +174,6 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
 
   return (
     <aside ref={drawer} className={clsx("bot-details flex h-full shrink-0 flex-col border-l border-line bg-details", (showRoutines || openRoutine) && "routine-page")} style={{ width }} aria-label={t("bots.details.aria")}>
-      {grokBotUi && !openRoutine && !showSkills ? (
-        <GrokBotDetailsPanel
-          bot={bot}
-          threadId={threadId}
-          archived={archived}
-          identity={identity}
-          tasks={tasks}
-          editing={editing}
-          draft={draft}
-          onStartEditName={() => { setEditing("name"); setDraft(bot.name); }}
-          onDraftChange={setDraft}
-          onCommitEdit={commit}
-          onOpenAvatar={() => setPicker(true)}
-          onOpenSkills={openSkills}
-          onOpenRoutine={setRoutine}
-          onCreateRoutine={() => routineChat("Set up a routine")}
-          onClose={closePanel}
-          desktopSkillsRef={desktopSkills}
-          mobileSkillsRef={mobileSkills}
-        />
-      ) : (
-        <>
       <div className="details-header flex h-[52px] shrink-0 items-center justify-end px-3">
         <IconButton onClick={() => { if (openRoutine) { const go = () => setRoutine(null); if (leaveRoutine.current) leaveRoutine.current(go); else go(); return; } if (showSkills) { backToDetails(); return; } if (tab !== "details" || showRoutines) { useApp.setState({ detailsTab: "details" }); setShowRoutines(false); } else setDetailsOpen(false); }} title={t("common.back")} aria-label={t("common.back")} className="details-back mr-auto hidden"><ChevronLeft size={20} /></IconButton>
         <span className="details-page-title hidden flex-1 text-center text-[17px] font-medium">{openRoutine ? t("bots.routines.singular") : tab === "library" ? t("bots.tabs.library") : tab === "computer" ? t("bots.tabs.computer") : tab === "memory" ? t("bots.tabs.memory") : tab === "instructions" ? t("bots.tabs.instructions") : showSkills ? t("bots.skills.title") : showRoutines ? t("bots.routines.title") : ""}</span>
@@ -211,13 +186,13 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
       ) : (
         <div className="details-content scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-6">
           <div className={clsx("details-profile flex flex-col items-center pt-1 pb-4", (tab !== "details" || showRoutines) && "details-profile-mobile-hidden")}>
-            <button disabled={archived || threadId !== bot.mainThreadId} onClick={() => setPicker(true)} title={t("bots.avatar.changeTitle")} className="rounded-full transition-transform enabled:hover:scale-105">
+            <button disabled={archived || threadId !== mainKey} onClick={() => setPicker(true)} title={t("bots.avatar.changeTitle")} className="rounded-full transition-transform enabled:hover:scale-105">
               <Avatar shape={identity.shape} color={identity.color} material={identity.material} picture={identity.avatarImage} petdex={identity.avatarPetdex} size={88} role={role} />
             </button>
             {editing === "name" ? (
               <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} className="mt-3 w-full bg-transparent text-center text-[18px] font-medium outline-none" />
             ) : (
-              <button disabled={archived || threadId !== bot.mainThreadId} onClick={() => { setEditing("name"); setDraft(bot.name); }} className="mt-3 max-w-full rounded-lg px-2 text-[18px] font-medium [overflow-wrap:anywhere] enabled:hover:bg-hover">
+              <button disabled={archived || threadId !== mainKey} onClick={() => { setEditing("name"); setDraft(bot.name); }} className="mt-3 max-w-full rounded-lg px-2 text-[18px] font-medium [overflow-wrap:anywhere] enabled:hover:bg-hover">
                 {identity.name}
               </button>
             )}
@@ -230,7 +205,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
                 {archived ? t("bots.details.archivedBot") : bot.label || t("bots.details.addLabel")}
               </button>
             )}
-            {!archived && threadId === bot.mainThreadId && <Pill variant="soft" className="profile-edit mt-3 hidden" onClick={() => openDialog({ kind: "rename-bot", slug: bot.slug })}>{t("common.edit")}</Pill>}
+            {!archived && threadId === mainKey && <Pill variant="soft" className="profile-edit mt-3 hidden" onClick={() => openDialog({ kind: "rename-bot", slug: bot.slug })}>{t("common.edit")}</Pill>}
           </div>
 
           <div className="details-tabs mb-4 flex justify-center gap-1" role="tablist" aria-label={t("bots.tabs.aria")}>
@@ -282,8 +257,6 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
           </div>
         </div>
       )}
-        </>
-      )}
       {picker && <AvatarDialog key={bot.slug} bot={bot} onClose={() => setPicker(false)} />}
     </aside>
   );
@@ -296,14 +269,15 @@ function ComputerTab({ bot }: { bot: Bot }) {
 
 function BrowserTab({ bot }: { bot: Bot }) {
   const t = useT();
-  const tabs = useBotTabs(bot.mainThreadId);
+  const threadId = botMainThreadKey(bot);
+  const tabs = useBotTabs(threadId);
   const tab = tabs?.[tabs.length - 1];
   const open = () => openDialog({ kind: "computer", slug: bot.slug });
   return (
     <div>
       <button onClick={open} className="block w-full overflow-hidden rounded-2xl border border-line bg-card text-left">
-        {tab && bot.mainThreadId ? (
-          <ComputerScreen threadId={bot.mainThreadId} tabId={tab.tabId} interactive={false} className="pointer-events-none aspect-[16/10] w-full" />
+        {tab && threadId ? (
+          <ComputerScreen threadId={threadId} tabId={tab.tabId} interactive={false} className="pointer-events-none aspect-[16/10] w-full" />
         ) : (
           <div className="grid aspect-[16/10] place-items-center text-center text-[13px] text-muted">
             <div>

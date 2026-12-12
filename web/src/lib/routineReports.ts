@@ -1,8 +1,8 @@
 // A routine that runs outside the Bot's chat leaves one line in that chat: the last run's report,
 // read from the conversation it ran in. It is never a model turn, so it cannot wake the Bot.
-import { threadClient } from "./t3";
+import { threadClient, threadKey, threadTarget } from "./t3";
 import { routineHistory, threadMode } from "./routines";
-import { routineOwner, routinePlace, type RoutineRecord } from "./routineAlerts";
+import { isLocalRoutineTask, routineOwner, routinePlace, type RoutineRecord } from "./routineAlerts";
 import { isSilentRoutinePass } from "../../../shared/routine-pass.mts";
 import type { Bot, ScheduledTask, ThreadShell, TurnItem } from "./types";
 
@@ -23,6 +23,10 @@ type Threads = Record<string, ThreadShell | undefined>;
 type ProjectionMessage = { id: string; runId?: string | null; scheduledTaskId?: string | null };
 type ProjectionRun = { id: string; userMessageId?: string | null; status?: string | null; requestedAt?: string | null; startedAt?: string | null; completedAt?: string | null };
 type Projection = { messages?: ProjectionMessage[]; turnItems?: TurnItem[]; runs?: ProjectionRun[] };
+
+export function routineThreadKey(task: ScheduledTask, id = task.threadId) {
+  return id ? threadKey({ threadId: id, environmentId: isLocalRoutineTask(task) ? undefined : task.environmentId }) : null;
+}
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
@@ -52,7 +56,7 @@ export function ownConversationRoutines(bot: Bot, tasks: ScheduledTask[], thread
       // A bound conversation must be known and have run. A routine just moved there has not; the
       // run T3 recorded happened somewhere else, and attributing it to this thread would be false.
       if (task.threadId) {
-        const thread = threads[task.threadId];
+        const thread = threads[routineThreadKey(task)!];
         if (!thread || thread.archivedAt || !thread.latestRunId) return false;
       }
       return true;
@@ -63,7 +67,7 @@ export function ownConversationRoutines(bot: Bot, tasks: ScheduledTask[], thread
 
 /** What a report depends on: the task, its conversation's run state, and a new-thread run's target. */
 export function reportKey(task: ScheduledTask, thread: ThreadShell | undefined, threadId: string | null = task.threadId ?? null) {
-  return [task.id, threadId ?? "", task.lastRunAt, task.runCount ?? 0, task.lastRunStatus, thread?.latestRunId ?? "", thread?.activityRunStatus ?? thread?.status ?? "", thread?.latestRunCompletedAt ?? "", thread?.pendingRuntimeRequest?.id ?? ""].join(":");
+  return [task.environmentId ?? "", task.id, threadId ?? "", task.lastRunAt, task.runCount ?? 0, task.lastRunStatus, thread?.latestRunId ?? "", thread?.activityRunStatus ?? thread?.status ?? "", thread?.latestRunCompletedAt ?? "", thread?.pendingRuntimeRequest?.id ?? ""].join(":");
 }
 // Keyed by the run that produced it: a new run or its reply gets a new key, so the cache never serves a stale line.
 const reports = new Map<string, RoutineReport | null>();
@@ -86,7 +90,8 @@ const latestThreads = new Map<string, { key: string; value: { threadId: string; 
 // dispatch. A small allowance covers the timestamp rounding between the task and its run.
 const DISPATCH_SKEW_MS = 5_000;
 async function newThreadRun(task: ScheduledTask): Promise<{ threadId: string; runId: string; status: string } | null> {
-  if (threadMode(task) !== "new_thread" || (task.runCount ?? 0) <= 0 || !task.lastRunAt) return null;
+  // The gateway history ledger covers this machine only. An equal task ID on a peer is unrelated.
+  if (!isLocalRoutineTask(task) || threadMode(task) !== "new_thread" || (task.runCount ?? 0) <= 0 || !task.lastRunAt) return null;
   const cacheKey = `${task.id}:${task.lastRunAt}`;
   const cached = latestThreads.get(task.id);
   if (cached?.key === cacheKey) return cached.value;
@@ -114,7 +119,7 @@ async function newThreadRun(task: ScheduledTask): Promise<{ threadId: string; ru
 /** The report of one routine. Text is attributable or absent; it is never another run's reply. */
 export async function readRoutineReport(task: ScheduledTask, thread?: ThreadShell, resolved?: { threadId: string; runId: string; status: string } | null): Promise<RoutineReport | null> {
   const historyRun = task.threadId || resolved ? null : await newThreadRun(task);
-  const target = task.threadId ?? resolved?.threadId ?? historyRun?.threadId ?? null;
+  const target = routineThreadKey(task, task.threadId ?? resolved?.threadId ?? historyRun?.threadId ?? null);
   const key = reportKey(task, thread, target);
   const cached = reports.get(key);
   if (cached !== undefined) return cached;
@@ -134,7 +139,7 @@ export async function readRoutineReport(task: ScheduledTask, thread?: ThreadShel
   }
   let projection: Projection | null = null;
   try {
-    projection = await threadClient(target).call<Projection>("orchestration.getThreadProjection", { threadId: target });
+    projection = await threadClient(target).call<Projection>("orchestration.getThreadProjection", { threadId: threadTarget(target).threadId });
   } catch {
     // Not cached: a failed read gets another chance on the next chat load. Say that the result
     // could not be read instead of borrowing a state from the thread, which may be a manual turn.
@@ -193,7 +198,7 @@ export async function readRoutineReport(task: ScheduledTask, thread?: ThreadShel
 
 export async function readRoutineReports(bot: Bot, tasks: ScheduledTask[], threads: Threads, bots: Bot[] = [bot], records: Record<string, RoutineRecord> = {}, limit = 5): Promise<RoutineReport[]> {
   const settled = await Promise.allSettled(ownConversationRoutines(bot, tasks, threads, bots, records, limit).map(async (task) => {
-    const report = await readRoutineReport(task, task.threadId ? threads[task.threadId] : undefined);
+    const report = await readRoutineReport(task, task.threadId ? threads[routineThreadKey(task)!] : undefined);
     return report ? { ...report, bot: bot.slug } : null;
   }));
   return settled.flatMap((result) => (result.status === "fulfilled" && result.value ? [result.value] : []));

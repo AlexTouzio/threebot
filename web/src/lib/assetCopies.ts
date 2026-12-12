@@ -10,6 +10,7 @@
 // anything a browser could execute (HTML, SVG, XML) stays on its signed, sandboxed URL. Documents are
 // never kept; opening or downloading an original always signs it afresh.
 
+import { threadTarget } from "./t3";
 import { cacheStopped, forgetRecords, onRecordsDropped, readAsset, writeAsset } from "./threadCache";
 
 /** One stored picture. `bytes` duplicates the Blob's size so the index can budget without reading it. */
@@ -67,7 +68,10 @@ onRecordsDropped((ids) => revokeAssetHandles(ids));
 /** A stable key for one asset: the attachment id, or where the picture came from. */
 export function assetKey(resource: Record<string, unknown>, scope?: string): string | null {
   if (typeof resource._tag !== "string") return null;
-  if (typeof resource.attachmentId === "string" && resource.attachmentId) return `attachment:${resource.attachmentId}`;
+  if (typeof resource.attachmentId === "string" && resource.attachmentId) {
+    const environment = scope && threadTarget(scope).environmentId;
+    return environment ? `remote-attachment:${encodeURIComponent(environment)}:${resource.attachmentId}` : `attachment:${resource.attachmentId}`;
+  }
   if (resource._tag === "tool-output-image" && typeof resource.itemId === "string") return `tool-image:${String(resource.threadId ?? scope ?? "")}:${resource.itemId}:${String(resource.index ?? 0)}`;
   if (resource._tag === "workspace-file" && typeof resource.path === "string") return `workspace:${String(resource.threadId ?? scope ?? "")}:${resource.path}`;
   return null;

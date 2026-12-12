@@ -65,6 +65,7 @@ const bundle = await buildOnce({
             export * from ${JSON.stringify(`${src}lib/openVsxThemes.ts`)};
             export * from ${JSON.stringify(`${src}lib/customThemePackage.ts`)};
             export * from ${JSON.stringify(`${src}lib/themeEngine.ts`)};
+            export * from ${JSON.stringify(`${src}lib/t3ThemeSync.ts`)};
             export { ThemeCustomizer } from ${JSON.stringify(`${src}components/ThemeCustomizer.tsx`)};
           `
           : undefined,

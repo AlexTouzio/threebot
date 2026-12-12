@@ -1,0 +1,22 @@
+name: T3 Code compatibility
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "31 6 * * 1"
+permissions:
+  contents: read
+jobs:
+  installed-t3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - name: Install T3 Code using Threebot's installer
+        run: node --input-type=module -e "import { installT3 } from './server/t3-setup.mts'; await installT3();"
+      - name: Exercise the installed T3 Code in a temporary profile
+        run: npm run check:t3

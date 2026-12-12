@@ -1,0 +1,91 @@
+// Exercise Threebot's production paths against an installed T3. The only server
+// we talk to is the disposable one we launch here. No message or model turn.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { run } from "../server/release.mts";
+import { findT3Binary, provisionManagedT3, spawnCommand } from "../server/profile-t3-manager.mts";
+import { createRemoteBotOnEnvironment } from "../server/remote-bots.mts";
+import { createT3Adapter, firstStreamValue } from "../server/t3-adapter.mts";
+import { T3Client } from "../server/t3rpc.mts";
+
+async function check(client: T3Client, environmentId: string, root: string) {
+  await client.connect();
+  const adapter = createT3Adapter({ connect: async () => client, descriptor: async () => null });
+  const config = await client.call("server.getConfig");
+  assert.ok(Array.isArray(config.providers), "Expected server.getConfig providers");
+  assert.ok(Array.isArray((await firstStreamValue(client, "scheduledTasks.subscribe", {}, frame => frame)).tasks), "Expected scheduled tasks");
+  console.log("Connected, read providers and subscribed to routines");
+
+  const { projectId, mainThreadId: threadId } = await createRemoteBotOnEnvironment({
+    pool: { adapter: () => adapter, call: (id, method, input, timeout) => {
+      assert.equal(id, environmentId);
+      return adapter.call(method, input, timeout);
+    } },
+    targetEnvironmentId: environmentId, bot: { name: "Compatibility check" }, workspaceRoot: join(root, "workspace"),
+  });
+  const shell = await adapter.getShellSnapshot();
+  assert.ok(shell.projects?.some((project: { id: string }) => project.id === projectId));
+  assert.ok(shell.threads?.some((thread: { id: string }) => thread.id === threadId));
+  assert.equal((await adapter.getThreadProjection(threadId))?.thread?.projectId, projectId);
+  assert.ok(Array.isArray((await adapter.getShellSnapshot(true)).threads), "Expected archived threads");
+  console.log("Created a project, launched an empty thread and checked shell and thread projections");
+
+  const body = "Threebot attachment check";
+  const meta = { type: "file", name: "check.txt", mimeType: "text/plain", sizeBytes: Buffer.byteLength(body) };
+  const upload = await client.call("attachments.createUploadUrl", meta);
+  const localUrl = (path: string) => {
+    const url = new URL(path, client.baseUrl);
+    assert.ok(url.origin === client.baseUrl, "Expected a local T3 attachment URL");
+    return url;
+  };
+  const request = { signal: AbortSignal.timeout(15_000), redirect: "error" as const };
+  const sent = await fetch(localUrl(upload.relativeUrl), { ...request, method: "POST", body, headers: { "content-type": meta.mimeType } });
+  assert.equal(sent.ok, true, "Upload returned HTTP " + sent.status);
+  const download = await client.call("assets.createUrl", { resource: { _tag: "attachment", attachmentId: upload.attachmentId, disposition: "attachment" } });
+  const result = await fetch(localUrl(download.relativeUrl), request);
+  assert.equal(result.ok, true, "Download returned HTTP " + result.status);
+  assert.equal(await result.text(), body);
+  console.log("Uploaded and downloaded a text attachment");
+
+  const snapshot = await firstStreamValue(client, "orchestration.subscribeThread", {
+    threadId, requestCompletionMarker: true, acceptBoundedSnapshot: true, acceptCompactTurnItems: true,
+  }, frame => frame);
+  assert.equal(snapshot.kind, "snapshot");
+  assert.equal(snapshot.projection.thread.id, threadId);
+  assert.ok(Number.isSafeInteger(snapshot.snapshotSequence));
+  assert.ok(Array.isArray(snapshot.projection.turnItems ?? snapshot.projection.visibleTurnItems));
+  const command = { commandId: randomUUID(), type: "thread.visit", threadId, visitedAt: new Date().toISOString() };
+  const receipt = await client.dispatch(command);
+  assert.ok(Number.isSafeInteger(receipt.sequence));
+  assert.equal((await client.dispatch(command)).sequence, receipt.sequence, "Command replay must return the original sequence");
+  console.log("Received a bounded stream snapshot and replayed a read receipt");
+}
+
+const cli = findT3Binary();
+if (!cli) throw new Error("Install T3 Code or set THREEBOT_T3_BIN to the CLI to run this check.");
+const binary = resolve(cli);
+const cwd = process.cwd();
+const root = await mkdtemp(join(tmpdir(), "threebot-compat-"));
+try {
+  process.chdir(root);
+  Object.assign(process.env, { HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, DO_NOT_TRACK: "1" });
+  const version = spawnCommand(binary, ["--version"]);
+  const label = await run(version.command, version.args, {
+    windowsVerbatimArguments: version.windowsVerbatimArguments, windowsHide: true, timeout: 10_000,
+  }).catch(() => "");
+  console.log("Testing", label.trim().split("\n")[0] || "installed T3 Code (version unavailable)");
+  const server = await provisionManagedT3({ t3Bin: binary, profileDir: root, readyTimeoutMs: 60_000 });
+  const client = new T3Client({ baseUrl: server.t3Url, token: server.token, timeoutMs: 15_000 });
+  try {
+    await check(client, server.environmentId, root);
+  } finally {
+    client.close();
+    await server.stop();
+  }
+} finally {
+  process.chdir(cwd);
+  await rm(root, { recursive: true, force: true, maxRetries: 5 });
+}

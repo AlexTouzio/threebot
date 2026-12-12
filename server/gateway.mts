@@ -40,7 +40,7 @@ import { createMcpServers } from "./mcp-servers.mts";
 import { createMcpTokenBroker } from "./mcp-token-broker.mts";
 import { listMemoryNotes, readMemoryFiles, readMemoryNote } from "./memory.mts";
 import { commitProposalToMemory, createMemoryGuardRoutes, createPendingMemoryStore } from "./memory-guard.mts";
-import { listScheduledTasks, memoryTidyPrompt, setMemoryTidy } from "./memory-tidy.mts";
+import { memoryTidyPrompt, setMemoryTidy } from "./memory-tidy.mts";
 import { createPreviewBroker } from "./preview-broker.mts";
 import { createProfileT3Guard, isLocalProfileRequest } from "./profiles.mts";
 import { createProjects } from "./projects.mts";
@@ -88,6 +88,7 @@ import { sandboxConfig } from "./sandbox.mts";
 import { createGatewaySecretMasker, createServerRevealStore } from "./secret-mask.mts";
 import { createSiteIcons } from "./site-icons.mts";
 import { createT3Adapter } from "./t3-adapter.mts";
+import { createSharedT3Streams } from "./t3-observations.mts";
 import { createProviderAuthSessions, createT3ExtendedRpc } from "./t3-extended-rpc.mts";
 import { proxyT3, upgradeT3 } from "./t3-proxy.mts";
 import { createSharedT3Client, T3Client } from "./t3rpc.mts";
@@ -237,6 +238,7 @@ const t3Ext = createT3ExtendedRpc({
 });
 const providerAuth = createProviderAuthSessions({ rpc: t3Ext });
 const environmentPool = createEnvironmentPool({ localConnect: t3rpc, localDescriptor, localId: localEnvironmentId, resolveEnvironment });
+const localStreams = createSharedT3Streams({ connect: t3rpc });
 
 const appUrl = (process.env.APP_URL ?? "").replace(/\/$/, "");
 const version = currentVersion();
@@ -352,7 +354,7 @@ const botWorkspace = createBotWorkspace({
   here, dataRoot, botsRoot: cfg.botsRoot, appDir, port: cfg.port, botMcpUrl: cfg.botMcpUrl, botMcpToken,
   vaultKeyFile: cfg.vaultKeyFile, db, events, executorConfig, executorLabOn, environmentPool, projectsClient,
   fileSnapshots, mcpTokenBroker, requireLocalT3, localEnvironmentId,
-  shellThreads: (omitIdleSubagents, environmentId) => botEnvs.shellThreads(omitIdleSubagents, environmentId),
+  shellThreads: (omitIdleSubagents, environmentId) => botEnvs.shellThreads(omitIdleSubagents, environmentId, { fresh: true }),
   listMachines: (opts) => cluster.machines.list(opts),
   getSettings: settingsStore.getSettings, settingsOrDefaults: settingsStore.settingsOrDefaults,
   scheduleSync: nodeSync.scheduleSync, recordAudit, runProvisionerNow: () => provisioner?.runNow(),
@@ -361,6 +363,7 @@ const botWorkspace = createBotWorkspace({
 const botEnvs = createBotEnvironments({
   pool: environmentPool, listBots: botWorkspace.listBots, rooms, localEnvironmentId, remoteOnly,
   settleEnabled: async () => (await settingsStore.settingsOrDefaults()).beta.settleBotThreads,
+  localStreams,
 });
 
 const environmentForThread = (threadId: string) => botEnvs.environmentForRoomPayload({ threadId });
@@ -380,7 +383,7 @@ const devServers = createDevServerScanner(botWorkspace.listBots);
 const updateRoutes = createUpdateRoutes({
   appDir, dataRoot, version, selfUpdating, secondaryProfile,
   getUpdateChannel: settingsStore.getUpdateChannel, setUpdateChannel: settingsStore.setUpdateChannel,
-  busyThreads: async () => busyBotThreads(await botEnvs.shellThreads(), await botWorkspace.listBots()),
+  busyThreads: async () => busyBotThreads(await botEnvs.shellThreads(true, "local", { fresh: true }), await botWorkspace.listBots()),
   send, readBody, requireJson,
 });
 const monitors = createGatewayMonitors({
@@ -604,14 +607,11 @@ const usageDashboardRoutes = createUsageDashboardRoutes({
   refreshUsage: () => monitors.usagePass.refresh(),
   getLastUsagePassAt: () => monitors.usagePass.lastPassAt,
   listBots: () => botWorkspace.mainBots.list(),
-  readProviderUsageLimits: async () => {
+  // New T3 versions expose live windows separately. Config also carries provider
+  // metadata and is the source of limits on versions without that RPC.
+  readProviderUsageLimits: async () => remoteOnly || !localToken ? null : t3Ext.usageLimits(),
+  readProviderConfig: async () => {
     if (remoteOnly || !localToken) return null;
-    try {
-      const limits = await t3Ext.usageLimits();
-      if (limits.length > 0) return limits;
-    } catch {
-      // Older T3 Code lacks `server.getProviderUsageLimits`; fall back to `server.getConfig().providers`.
-    }
     const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
     return withTimeout(client.call("server.getConfig", {}, 5_000), 5_000, "T3 timed out");
   },
@@ -634,10 +634,14 @@ const gatewayRooms = createGatewayRooms({
 });
 const vaultRoutes = createVaultRoutes({ vault, send, readBody, requireJson });
 const pushRoutes = createPushRoutes({ pushStore, sendBotImage, getLocale: settingsStore.resolveLocale, send, readBody, requireJson });
-const routineHistoryRoutes = createRoutineHistoryRoutes({ rpc: t3rpc, file: path.join(appDir, "routine-history.json"), db, maskObject: secretMasker.maskObject });
+const routineHistoryRoutes = createRoutineHistoryRoutes({
+  rpc: t3rpc, streams: localStreams, readProjection: environmentPool.observeThreadProjectionForClient,
+  file: path.join(appDir, "routine-history.json"), db, maskObject: secretMasker.maskObject,
+});
 // External memory retain: idle until a provider is chosen and a Bot opts in (see external-memory.mts).
 const externalMemory = createExternalMemoryWorker({
-  rpc: t3rpc, getSettings: () => settingsStore.getSettings(), listBots: botWorkspace.listBots, vault,
+  rpc: t3rpc, streams: localStreams, readProjection: environmentPool.observeThreadProjectionForClient,
+  getSettings: () => settingsStore.getSettings(), listBots: botWorkspace.listBots, vault,
   file: path.join(appDir, "external-memory.json"),
 });
 const externalMemoryRoutes = createExternalMemoryRoutes({
@@ -647,7 +651,9 @@ const externalMemoryRoutes = createExternalMemoryRoutes({
 const routineAlertRoutes = createRoutineAlertRoutes({ store: routinePrefs, botExists: async (slug) => (await botWorkspace.getBot(slug)) !== null, readBody });
 const routineProgressRoutes = createRoutineProgressRoutes({
   getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
-  listTasks: async () => (await listScheduledTasks(await withTimeout(t3rpc(), 10_000, "T3 timed out"))).map(({ id, projectId, threadId, lastRunStatus }) => ({ id, projectId, threadId, lastRunStatus })),
+  listTasks: async () => (await botEnvs.usageRoutines("local", { fresh: true, timeoutMs: 5_000 }))
+    .filter((task): task is typeof task & { id: string } => typeof task?.id === "string")
+    .map(({ id, projectId, threadId, lastRunStatus }) => ({ id, projectId, threadId, lastRunStatus })),
   localEnvironmentId, readBody,
 });
 const catalogRoutes = createCatalogRoutes({ catalog: createCatalogService(), send, readBody, requireJson });
@@ -752,7 +758,7 @@ const createLocalProvisioner = () => startProvisioner({
 provisioner = !remoteOnly && localToken ? createLocalProvisioner() : null;
 
 const pushNotifier = createPushNotifier({
-  connect: t3rpc, bots: botWorkspace.listBots, send: (payload: PushPayload) => pushStore.send(payload),
+  connect: t3rpc, streams: localStreams, bots: botWorkspace.listBots, send: (payload: PushPayload) => pushStore.send(payload),
   preview: async (threadId, stamp) => (await threadPreviews({ [threadId]: stamp ?? new Date().toISOString() }).catch(() => null))?.[threadId] ?? null,
   routines: { alerts: (taskId) => routinePrefs.get(taskId) },
   maskText: secretMasker.maskText, locale: () => settingsStore.resolveLocale(),
@@ -876,10 +882,13 @@ const keepActive = () => {
   if (!remoteOnly && !localToken) return;
   void botEnvs.keepBotThreadsActive().catch((error) => console.error("[auto-settle]", (error as Error).message ?? error));
 };
-setTimeout(keepActive, 5_000).unref();
-setInterval(keepActive, 3_600_000).unref();
-setTimeout(settleBots, 5_000).unref();
-setInterval(settleBots, 60_000).unref();
+const maintenanceTimers = [
+  setTimeout(keepActive, 5_000),
+  setInterval(keepActive, 3_600_000),
+  setTimeout(settleBots, 5_000),
+  setInterval(settleBots, 60_000),
+];
+for (const timer of maintenanceTimers) timer.unref();
 
 botWorkspace.refreshAllAgentsMd().catch((e) => console.error("refreshing AGENTS.md failed", e));
 botWorkspace.startMemoryWatcher();
@@ -899,7 +908,19 @@ await auth.bootTailnet();
 if (!secondaryProfile) auth.remoteAccess.boot().catch((e) => console.error("remote access", e));
 
 const pidFile = path.join(dataRoot, "gateway.pid");
+let stopping = false;
 function stopGateway() {
+  if (stopping) return;
+  stopping = true;
+  server.close();
+  server.closeAllConnections();
+  for (const socket of auth.upgraded) socket.destroy();
+  pushNotifier.stop();
+  routineHistoryRoutes.close();
+  localStreams.close();
+  monitors.stopTimers();
+  for (const timer of maintenanceTimers) clearTimeout(timer);
+  provisioner?.stop();
   profileRoutes.stop();
   environmentPool.closeAll();
   events.closeAll();
@@ -907,6 +928,13 @@ function stopGateway() {
   try { db.close(); } catch {}
   if (!secondaryProfile) {
     try { if (readFileSync(pidFile, "utf8").trim() === String(process.pid)) unlinkSync(pidFile); } catch {}
+  }
+  if (secondaryProfile && process.platform === "win32") {
+    // Let libuv finish closing the IPC channel and pending I/O. Forcing exit
+    // inside "disconnect" can abort the process on Windows. The parent allows 2s.
+    process.exitCode = 0;
+    setTimeout(() => process.exit(0), 1_000).unref();
+    return;
   }
   process.exit(0);
 }

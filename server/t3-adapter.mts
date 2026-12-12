@@ -1,6 +1,26 @@
 // Typed boundary over T3Client: isolates T3 Code protocol details and capability detection.
 import type { T3Client } from "./t3rpc.mts";
+import { isProjectEnrichmentSnapshot } from "./t3-observations.mts";
 import { withTimeout } from "./timeout.mts";
+
+/** Read a snapshot from a long-lived RPC, releasing the subscription on every exit. */
+export async function firstStreamValue<T>(client: Pick<T3Client, "stream">, tag: string, input: object,
+  pick: (frame: any) => T | undefined, timeoutMs = 15_000): Promise<T> {
+  let handle: ReturnType<T3Client["stream"]> | undefined;
+  try {
+    return await withTimeout(new Promise<T>((resolve, reject) => {
+      handle = client.stream(tag, input, frame => {
+        try {
+          const value = pick(frame);
+          if (value !== undefined) resolve(value);
+        } catch (error) { reject(error); }
+      });
+      void handle.done.then(() => reject(new Error(`T3 ended ${tag} before its snapshot`)), reject);
+    }), timeoutMs, `Timed out waiting for ${tag}`);
+  } finally {
+    try { handle?.cancel(); } catch { /* socket already closed */ }
+  }
+}
 
 export type T3Capabilities = {
   freshContext: boolean;
@@ -136,8 +156,13 @@ export function createT3Adapter({
     return call<T3ThreadProjection | null>("orchestration.getThreadProjection", { threadId });
   }
 
-  async function getShellSnapshot(archived = false): Promise<T3ShellSnapshot> {
-    return (await call<T3ShellSnapshot>(archived ? "orchestration.getArchivedShellSnapshot" : "orchestration.getShellSnapshot", {})) ?? {};
+  async function getShellSnapshot(archived = false, timeoutMs = 15_000): Promise<T3ShellSnapshot> {
+    if (archived) return (await call<T3ShellSnapshot>("orchestration.getArchivedShellSnapshot", {}, timeoutMs)) ?? {};
+    // The active shell is a stream on both stable and nightly T3. The archived shell is a separate RPC.
+    const client = await withTimeout(connect(), Math.min(10_000, timeoutMs), "T3 timed out");
+    return firstStreamValue(client, "orchestration.subscribeShell", { omitIdleSubagents: true },
+      frame => frame.kind === "snapshot" && !isProjectEnrichmentSnapshot(frame) && Array.isArray(frame.snapshot?.threads) && Array.isArray(frame.snapshot.projects)
+        ? frame.snapshot : undefined, timeoutMs);
   }
 
   async function getUsageSummary(params: { sinceDay: string; untilDay: string; timeZone: string; provisional?: boolean }): Promise<{ buckets?: unknown } | null> {

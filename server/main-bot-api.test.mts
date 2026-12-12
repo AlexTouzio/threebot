@@ -52,7 +52,8 @@ async function gateway(root: string, t3Url = 'http://127.0.0.1:1', allowGlobalCo
       let output = '';
       child.stderr.on('data', (chunk) => { stderr += String(chunk); });
       await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error(`fixture gateway did not start: ${stderr}`)), 5000);
+        // A cold Node process loading the gateway competes with the other server test workers.
+        const timeout = setTimeout(() => reject(new Error(`fixture gateway did not start: ${stderr}`)), 20_000);
         child.once('error', (error) => { clearTimeout(timeout); reject(error); });
         child.once('exit', (code) => { clearTimeout(timeout); reject(new Error(`fixture gateway exited ${code}: ${stderr}`)); });
         child.stdout.on('data', (chunk) => {

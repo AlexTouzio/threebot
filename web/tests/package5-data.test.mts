@@ -9,7 +9,11 @@ const { parseProviderUsage, peakUsage, resetsIn, parseSkills, parseFileSearch, i
 
 test('quota windows preserve actual provider percent, reset and availability without inventing entitlements', () => {
   const rows = parseProviderUsage({ providers: [{ instanceId: 'codex', driver: 'codex', displayName: 'Codex', usageLimits: { checkedAt: '2026-10-31T00:00:00Z', windows: [{ id: 'weekly', label: 'Weekly', usedPercent: 53, resetsAt: '2026-11-04T00:00:00Z' }, { id: 'bad', label: 'Future', usedPercent: 900 }], resetCredits: { availableCount: 1 }, externalUsage: { url: 'javascript:unsafe' } } }, { instanceId: 'other', displayName: 'Other', usageLimits: { unavailable: { reason: 'unsupported' }, windows: [] } }] });
-  assert.deepEqual(rows[0], { id: 'codex', name: 'Codex', kind: 'codex', windows: [{ id: 'weekly', label: 'Weekly', percent: 53, resetsAt: '2026-11-04T00:00:00Z' }], checkedAt: '2026-10-31T00:00:00Z', unavailable: false, resetCredits: 1, externalUrl: null });
+  const { id, name, driver, windows, checkedAt, unavailable, resetCredits, externalUrl } = rows[0];
+  assert.deepEqual({ id, name, driver, checkedAt, unavailable, resetCredits, externalUrl },
+    { id: 'codex', name: 'Codex', driver: 'codex', checkedAt: '2026-10-31T00:00:00Z', unavailable: false, resetCredits: 1, externalUrl: null });
+  assert.deepEqual(windows.map(({ id, label, usedPercent, resetsAt }) => ({ id, label, usedPercent, resetsAt })),
+    [{ id: 'weekly', label: 'Weekly', usedPercent: 53, resetsAt: '2026-11-04T00:00:00Z' }]);
   assert.equal(rows[1].unavailable, true); assert.deepEqual(rows[1].windows, []);
   assert.throws(() => parseProviderUsage({}));
 });
@@ -86,14 +90,18 @@ test('backend search retains owner thread, deduplicates content hits and rejects
 });
 
 
-test('a legacy transport refuses remote file search before sending any local RPC', { skip: 'threadClient' in transport }, async () => {
-  const original = transport.t3.call;
-  let calls = 0;
-  transport.t3.call = async () => { calls++; return { entries: [], truncated: false }; };
-  try {
-    await assert.rejects(searchLibrary({ workspaceRoot: '/remote/bot', threadId: 'environment:peer:remote-thread' }, 'report', false), /environment-scoped transport/);
-    assert.equal(calls, 0);
-  } finally { transport.t3.call = original; }
+test('linked Library search runs on the owning machine and keeps results scoped', async (t) => {
+  t.mock.method(transport.T3Client.prototype, 'connect', () => {});
+  const local = t.mock.method(transport.t3, 'call', async () => assert.fail('unexpected local RPC'));
+  const remote = t.mock.method(transport.environmentT3('peer'), 'call', async () => ({
+    entries: [{ path: 'report.html', kind: 'file' }], truncated: false,
+  }));
+  const workspace = { workspaceRoot: '/remote/bot', threadId: 'environment:peer:remote-thread' };
+  const result = await searchLibrary(workspace, 'report', false);
+  assert.equal(local.mock.callCount(), 0);
+  assert.equal(remote.mock.callCount(), 1);
+  assert.deepEqual(remote.mock.calls[0].arguments, ['projects.searchEntries', { cwd: '/remote/bot', query: 'report', limit: 100, kind: 'file' }]);
+  assert.equal(result.entries[0].resource.threadId, workspace.threadId);
 });
 
 test('usage hides disabled providers, reads resets the native way and finds the peak limit', () => {

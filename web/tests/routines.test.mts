@@ -1144,3 +1144,20 @@ test('gate script capability and learned refusals are scoped per owning environm
   remoteClient.call=prevRemoteCall;
  }
 });
+
+test("a routine on another machine reads that machine's projection and opens the scoped thread", async () => {
+  const task = { ...original, id: "shared-id", threadId: "same", threadMode: "continue", environmentId: "env-remote" };
+  const key = r.routineThreadKey(task);
+  const remote = r.environmentT3("env-remote");
+  const remoteReads = [];
+  remote.call = async (method, payload) => {
+    remoteReads.push([method, payload.threadId]);
+    return { messages: [{ id: "m", runId: "r", scheduledTaskId: task.id }], runs: [{ id: "r", status: "completed" }], turnItems: [{ type: "assistant_message", runId: "r", text: "Remote report" }] };
+  };
+  const remoteBot = { ...bot, activeEnvironmentId: task.environmentId };
+  const [report] = await r.readRoutineReports(remoteBot, [task], { [key]: own(key), same: own("same", { archivedAt: "yesterday" }) });
+  assert.equal(report.summary, "Remote report");
+  assert.equal(report.threadId, "environment:env-remote:same");
+  assert.deepEqual(remoteReads, [["orchestration.getThreadProjection", "same"]]);
+  assert.deepEqual(calls, []);
+});

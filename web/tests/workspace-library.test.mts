@@ -291,7 +291,35 @@ test('Markdown file contents use the signed response and resolve links relative 
 });
 
 
-test('Library lists workspace files and Pages without a file search control', async () => {
+test('Library uses the Bot’s active machine for listing, search and transcript subscriptions', async () => {
+  mock.method(loaded.T3Client.prototype, 'connect', () => {});
+  const remote = loaded.environmentT3('library-remote');
+  const seen = [];
+  mock.method(remote, 'call', async (tag) => {
+    seen.push(tag);
+    return { entries: [{ name: 'remote.csv', path: 'library/remote.csv', kind: 'file' }], truncated: false };
+  });
+  mock.method(remote, 'stream', (tag, body) => {
+    seen.push([tag, body.threadId]);
+    return { cancel() {}, done: Promise.resolve(), live: () => true };
+  });
+  const local = useApp.getState().threadData.main;
+  useApp.setState({ threadData: { main: { ...local, items: { m: message('[local](https://local.example/)') } } } });
+  await mount(h(Library, { bot: { ...bot, activeEnvironmentId: 'library-remote' } }));
+  assert.ok(seen.includes('projects.listEntries'));
+  assert.ok(seen.some(row => row[0] === 'orchestration.subscribeThread' && row[1] === 'main'));
+  assert.ok(container.textContent.includes('remote.csv'));
+  assert.equal(container.querySelector('a[href*="local.example"]'), null);
+  const input = container.querySelector('input[type="search"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'quarterly');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  assert.match(container.textContent, /Nothing matches.*quarterly/);
+  assert.deepEqual(calls, [], 'no RPC to the local machine');
+});
+
+test('Library lists workspace files and Pages with in-memory search', async () => {
   const reads = [];
   rpc = async (tag, payload) => {
     reads.push({tag,payload});

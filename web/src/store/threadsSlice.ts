@@ -1,17 +1,20 @@
 import { api } from "../lib/api";
-import { queueOutboxMessage, flushOutbox } from "../lib/outbox";
+import { queueOutboxMessage, flushOutbox, outboxSnapshot } from "../lib/outbox";
+import { checkDestination, dispatchMessage } from "../lib/messageDelivery";
+import { isRetryableStatus, UploadError, uploadFileWithProgress, type UploadTaskContext } from "../lib/uploadQueue";
 import { revokeAssetHandles } from "../lib/assetCopies";
 import { deleteThreadSnapshots } from "../lib/fileSnapshots";
 import { isDrawingJob } from "../lib/avatarDrawing";
 import { isWorkflowStep, listedThreads } from "../lib/workflowSteps";
 import { chatOnScreen, threadNeedsRead } from "../lib/notificationDots";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
-import { canStartSideChat, sideChatTitle } from "../lib/sideChats";
+import { canStartSideChat, isSideChat, sideChatTitle } from "../lib/sideChats";
 import {
-  environmentHttp, environmentPrefix, environmentT3, t3, t3http, threadClient, threadKey,
+  dispatchThread, environmentHttp, environmentPrefix, environmentT3, t3, t3http, threadClient, threadKey,
   threadTarget, uuid, type StreamHandle, type ThreadTarget,
 } from "../lib/t3";
 import { threadGroupsSetting } from "../lib/threadGroups";
+import { createStreamHub } from "../lib/streamHub";
 import { forgetRecords, readView, ROOM_VIEW_BYTES, writeView } from "../lib/threadCache";
 import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
 import { setLiveThreads, shellWithCard } from "../lib/t3Cards";
@@ -38,7 +41,11 @@ export {
 };
 
 let shellSub: StreamHandle | null = null;
-const remoteShellSubs = new Map<string, { handle: StreamHandle; cleanup: () => void }>();
+// One shell stream per directly paired machine, shared by the sidebar, Work and every Bot view.
+const shellStreams = createStreamHub<{ archive: number }>();
+const remoteShellKey = (environmentId: string) => `shell:${environmentId}`;
+const remoteShellLive = (environmentId: string | undefined) => !!environmentId && shellStreams.has(remoteShellKey(environmentId));
+const remoteShellLeases = new Map<string, () => void>();
 
 /** Maintain live shell subscriptions for every online directly paired remote T3 environment. */
 export function syncRemoteShells(machines: Machine[] | null | undefined) {
@@ -48,74 +55,101 @@ export function syncRemoteShells(machines: Machine[] | null | undefined) {
       .map((m) => m.environmentId),
   );
   // Stop streams for environments that went offline, unpaired, or disappeared.
-  for (const [envId, sub] of remoteShellSubs) {
-    if (!activeDirect.has(envId)) {
-      sub.handle.cancel();
-      sub.cleanup();
-      remoteShellSubs.delete(envId);
-    }
+  for (const [envId, release] of remoteShellLeases) {
+    if (activeDirect.has(envId)) continue;
+    remoteShellLeases.delete(envId);
+    release();
   }
-  const scopeKey = (envId: string, id: string) => threadKey({ environmentId: envId, threadId: id });
   for (const envId of activeDirect) {
-    if (remoteShellSubs.has(envId)) continue;
-    const client = environmentT3(envId);
-    const open = () => {
-      const existing = remoteShellSubs.get(envId);
-      existing?.handle.cancel();
-      const handle = client.stream("orchestration.subscribeShell", { omitIdleSubagents: true }, (it) => {
-        if (it.kind === "snapshot") {
-          const snap = it.snapshot;
-          const projEntries = (snap.projects as ProjectShell[]).map((p) => [scopeKey(envId, p.id), { ...p, environmentId: envId }] as const);
-          if (isProjectEnrichment(it)) {
-            set((s) => ({ projects: { ...s.projects, ...Object.fromEntries(projEntries) } }));
-            return;
-          }
-          const threadEntries = listedThreads(snap.threads as ThreadShell[]).map((t) => [scopeKey(envId, t.id), { ...t, environmentId: envId }] as const);
-          set((s) => ({
-            projects: { ...s.projects, ...Object.fromEntries(projEntries) },
-            threads: { ...s.threads, ...Object.fromEntries(threadEntries) },
-          }));
-        } else if (it.kind === "project.updated") {
-          set((s) => ({ projects: { ...s.projects, [scopeKey(envId, it.project.id)]: { ...it.project, environmentId: envId } } }));
-        } else if (it.kind === "project.removed") {
-          set((s) => {
-            const projects = { ...s.projects };
-            delete projects[scopeKey(envId, it.projectId)];
-            return { projects };
-          });
-        } else if (it.kind === "thread.updated") {
-          if (isWorkflowStep(it.thread)) return;
-          const key = scopeKey(envId, it.thread.id);
-          const scoped: ThreadShell = { ...it.thread, environmentId: envId };
-          if (it.location === "archive") {
-            set((s) => ({ archivedThreads: { ...s.archivedThreads, [key]: scoped }, threads: { ...s.threads, [key]: scoped } }));
-            return;
-          }
-          set((s) => {
-            const archivedThreads = { ...s.archivedThreads };
-            delete archivedThreads[key];
-            return { archivedThreads, threads: { ...s.threads, [key]: scoped } };
-          });
-        } else if (it.kind === "thread.removed") {
-          const key = scopeKey(envId, it.threadId);
-          set((s) => {
-            const threads = { ...s.threads };
-            delete threads[key];
-            const archivedThreads = { ...s.archivedThreads };
-            delete archivedThreads[key];
-            return { threads, archivedThreads };
-          });
-        }
-      });
-      const current = remoteShellSubs.get(envId);
-      if (current) current.handle = handle;
-      else remoteShellSubs.set(envId, { handle, cleanup: () => {} });
-    };
-    const off = client.onReconnect(() => { if (remoteShellSubs.has(envId)) { open(); void readThreadGroupsSetting(envId); } });
-    remoteShellSubs.set(envId, { handle: { cancel: () => {}, done: Promise.resolve(), live: () => false }, cleanup: off });
-    open();
+    if (remoteShellLeases.has(envId)) continue;
+    const lease = shellStreams.retain(remoteShellKey(envId), {
+      client: environmentT3(envId),
+      data: { archive: 0 },
+      open: (entry) => openRemoteShell(envId, entry.data),
+      reconnected: () => {
+        void readThreadGroupsSetting(envId);
+        const pending = new Set(outboxSnapshot().map(entry => entry.threadId));
+        for (const id of pending) if (threadTarget(id).environmentId === envId) void flushPendingOutbox(id);
+      },
+    });
+    remoteShellLeases.set(envId, lease.release);
     void readThreadGroupsSetting(envId);
   }
+}
+
+function openRemoteShell(envId: string, state: { archive: number }): StreamHandle {
+  const client = environmentT3(envId);
+  const scopeKey = (id: string) => threadKey({ environmentId: envId, threadId: id });
+  // Side chats are selected by parent and child ID directly, including avatar jobs.
+  const scoped = (thread: ThreadShell) => isSideChat(thread) ? scopedShell(thread, envId) : { ...thread, environmentId: envId };
+  // Archived threads stay Work's done rows. Read after a snapshot or a removal; a newer read wins.
+  const readArchive = () => {
+    const generation = ++state.archive;
+    void client.call<{ threads: ThreadShell[] }>("orchestration.getArchivedShellSnapshot", {}).then(({ threads }) => {
+      if (generation !== state.archive || !remoteShellLive(envId)) return;
+      const archived = listedThreads(threads ?? []).filter((thread) => !isDrawingJob(thread)).map((thread) => [scopeKey(thread.id), scoped(thread)] as const);
+      // A thread live in the shell wins over an archive read that raced its unarchive.
+      set((s) => {
+        const fresh = archived.filter(([key]) => !s.threads[key] || s.threads[key].archivedAt);
+        return { archivedThreads: { ...s.archivedThreads, ...Object.fromEntries(fresh) }, threads: { ...s.threads, ...Object.fromEntries(fresh) } };
+      });
+    }).catch(() => {});
+  };
+  return client.stream("orchestration.subscribeShell", { omitIdleSubagents: true }, (it) => {
+    if (it.kind === "snapshot") {
+      const snap = it.snapshot;
+      const projEntries = ((snap.projects ?? []) as ProjectShell[]).map((p) => [scopeKey(p.id), { ...p, environmentId: envId }] as const);
+      if (isProjectEnrichment(it)) {
+        set((s) => ({ projects: { ...s.projects, ...Object.fromEntries(projEntries) } }));
+        return;
+      }
+      const archived = listedThreads((snap.archivedThreads ?? []) as ThreadShell[]).map((t) => [scopeKey(t.id), scoped(t)] as const);
+      const threadEntries = listedThreads(snap.threads as ThreadShell[]).map((t) => [scopeKey(t.id), scoped(t)] as const);
+      set((s) => {
+        // Authoritative for this machine's listed threads, as this machine's own snapshot is for its own:
+        // a thread gone while disconnected leaves; archived, family and Bot main threads stay.
+        const main = mainThreadIds(s);
+        const kept = Object.entries(s.threads).filter(([id, thread]) => threadTarget(id).environmentId !== envId || thread.archivedAt || storeShared.familyThreadIds.has(id) || main.has(id));
+        return {
+          projects: { ...s.projects, ...Object.fromEntries(projEntries) },
+          archivedThreads: { ...s.archivedThreads, ...Object.fromEntries(archived) },
+          threads: { ...Object.fromEntries(kept), ...Object.fromEntries(archived), ...Object.fromEntries(threadEntries) },
+        };
+      });
+      readArchive();
+    } else if (it.kind === "project.updated") {
+      set((s) => ({ projects: { ...s.projects, [scopeKey(it.project.id)]: { ...it.project, environmentId: envId } } }));
+    } else if (it.kind === "project.removed") {
+      set((s) => {
+        const projects = { ...s.projects };
+        delete projects[scopeKey(it.projectId)];
+        return { projects };
+      });
+    } else if (it.kind === "thread.updated") {
+      if (isWorkflowStep(it.thread)) return;
+      const key = scopeKey(it.thread.id);
+      const thread = scoped(it.thread);
+      if (it.location === "archive") {
+        set((s) => ({ archivedThreads: { ...s.archivedThreads, [key]: thread }, threads: { ...s.threads, [key]: thread } }));
+        return;
+      }
+      set((s) => {
+        const archivedThreads = { ...s.archivedThreads };
+        delete archivedThreads[key];
+        return { archivedThreads, threads: { ...s.threads, [key]: thread } };
+      });
+    } else if (it.kind === "thread.removed") {
+      const key = scopeKey(it.threadId);
+      set((s) => {
+        const threads = { ...s.threads };
+        delete threads[key];
+        const archivedThreads = { ...s.archivedThreads };
+        delete archivedThreads[key];
+        return { threads, archivedThreads };
+      });
+      readArchive();
+    }
+  });
 }
 
 /**
@@ -144,7 +178,7 @@ export function subscribeShell() {
       set((s) => ({
         projects: { ...s.projects, ...Object.fromEntries(snap.projects.map((p: ProjectShell) => [p.id, p])) },
         // This machine's snapshot says nothing about another machine's threads: a live remote shell stream's stay.
-        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => remoteShellSubs.has(threadTarget(id).environmentId ?? "") || storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listedThreads(snap.threads as ThreadShell[]).map((t) => [t.id, t])) },
+        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => remoteShellLive(threadTarget(id).environmentId) || storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listedThreads(snap.threads as ThreadShell[]).map((t) => [t.id, t])) },
       }));
       schedulePreviews();
       closeAnsweredNotifications();
@@ -214,9 +248,9 @@ export async function recordVoiceCall(threadId: string, seconds: number) {
 }
 
 // ---------- thread subscriptions & local copy ----------
+// One transcript stream per conversation, however many views hold it, through the shared hub.
 // `quiet`: only a prefetch holds it, so a failure is nobody's to hear about.
-const threadSubs = new Map<string, { handle: StreamHandle; refs: number; bounded: boolean; quiet?: boolean }>();
-const environmentReconnects = new Set<string>();
+const threadSubs = createStreamHub<{ bounded: boolean; quiet?: boolean }>();
 const threadSequences = new Map<string, number>();
 const completeThreads = new Set<string>();
 const snapshotGenerations = new Map<string, number>();
@@ -391,37 +425,26 @@ export async function loadOlderMessages(threadId: string): Promise<boolean> {
 }
 
 export function watchThread(threadId: string, bounded = true) {
-  const existing = threadSubs.get(threadId);
-  if (existing) {
-    existing.refs++;
-    existing.quiet = false;
-    if (existing.bounded && !bounded) {
-      existing.handle.cancel();
-      existing.bounded = false;
-      existing.handle = subscribedThread(threadId, false);
+  const environmentId = threadTarget(threadId).environmentId;
+  const lease = threadSubs.retain(threadId, {
+    client: threadClient(threadId),
+    data: { bounded },
+    open: (entry) => subscribedThread(threadId, entry.data.bounded),
+    // This machine's streams are restored by resubscribeThreads once its session is back; another machine's on its reconnect.
+    reconnect: !!environmentId,
+  });
+  const mine = lease.entry;
+  if (!lease.fresh) {
+    mine.data.quiet = false;
+    if (mine.data.bounded && !bounded) {
+      mine.data.bounded = false;
+      threadSubs.reopen(threadId);
     }
-  } else {
-    const environmentId = threadTarget(threadId).environmentId;
-    if (environmentId && !environmentReconnects.has(environmentId)) {
-      environmentReconnects.add(environmentId);
-      threadClient(threadId).onReconnect(() => {
-        for (const [key, sub] of threadSubs) if (threadTarget(key).environmentId === environmentId && !sub.handle.live()) {
-          sub.handle.cancel(); sub.handle = subscribedThread(key, sub.bounded);
-        }
-      });
-    }
-    threadSubs.set(threadId, { handle: subscribedThread(threadId, bounded), refs: 1, bounded });
   }
-  const mine = threadSubs.get(threadId);
   return () => {
-    const sub = threadSubs.get(threadId);
     // A failed prefetch's subscription is dropped and may be replaced: never release another one.
-    if (!sub || sub !== mine) return;
-    if (--sub.refs <= 0) {
-      flushThreadItems();
-      sub.handle.cancel();
-      threadSubs.delete(threadId);
-    }
+    if (threadSubs.get(threadId) === mine && mine.refs <= 1) flushThreadItems();
+    lease.release();
   };
 }
 
@@ -438,7 +461,7 @@ export function prefetchBotThread(bot: Pick<Bot, "mainThreadId" | "environmentId
   // An open subscription (a chat, or an earlier prefetch) is already warm; linked-only machines are not streamed.
   if (!key || s.offline || threadSubs.has(key) || linkedOnly(key)) return false;
   const release = watchThread(key);
-  threadSubs.get(key)!.quiet = true;
+  threadSubs.get(key)!.data.quiet = true;
   if (!s.threadMeta?.[key]) void loadThreadMeta(key);
   setTimeout(release, PREFETCH_HOLD_MS);
   return true;
@@ -450,7 +473,7 @@ function subscribedThread(threadId: string, bounded: boolean) {
     const sub = threadSubs.get(threadId);
     if (sub?.handle !== handle) return;
     // Only a prefetch held it: forget it quietly, so opening the chat subscribes afresh.
-    if (sub.quiet) { threadSubs.delete(threadId); return; }
+    if (sub.data.quiet) { threadSubs.drop(threadId); return; }
     // Still `loaded`: the chat shows what it has instead of a spinner that never ends.
     patchThread(threadId, (data) => ({ ...data, loaded: true, loadError: true }));
     toast(error instanceof Error ? error.message : "Couldn't read this conversation");
@@ -459,19 +482,17 @@ function subscribedThread(threadId: string, bounded: boolean) {
 }
 
 export function retryThread(threadId: string) {
-  const sub = threadSubs.get(threadId);
-  if (!sub) return;
-  sub.handle.cancel();
   // The error stays until the new subscription syncs (which clears it) or fails again; what's loaded stays shown.
-  sub.handle = subscribedThread(threadId, sub.bounded);
+  threadSubs.reopen(threadId);
 }
 
 export function resubscribeThreads() {
-  for (const [threadId, sub] of threadSubs) {
-    if (threadTarget(threadId).environmentId || sub.handle.live()) continue;
-    sub.handle.cancel();
-    sub.handle = subscribedThread(threadId, sub.bounded);
-  }
+  threadSubs.reopenDead((threadId) => !threadTarget(threadId).environmentId);
+}
+
+/** For tests and diagnostics: transcript and remote shell streams held through the shared hub. */
+export function subscriptionStats() {
+  return { threads: threadSubs.stats(), shells: shellStreams.stats(), threadKeys: threadSubs.keys(), shellKeys: shellStreams.keys() };
 }
 
 export function conversationStatus(threadId: string, s = get()) {
@@ -491,7 +512,9 @@ export function botThreadStatus(bot: Pick<Bot, "mainThreadId">, threadId: string
 
 export function selectThread(bot: Bot, threadId: string, fromSearch = false) {
   flushThreadItems();
-  set({ selected: botReferenceKey(bot), selectedThreadId: threadId === bot.mainThreadId ? null : threadId, exchangeBotSlug: null, page: null, projectItemId: null, ...(fromSearch ? { dialog: null, searchResultRevision: get().searchResultRevision + 1 } : {}) });
+  const mainKey = botMainThreadKey(bot);
+  if (threadId === bot.mainThreadId && mainKey) threadId = mainKey;
+  set({ selected: botReferenceKey(bot), selectedThreadId: threadId === mainKey ? null : threadId, exchangeBotSlug: null, page: null, projectItemId: null, ...(fromSearch ? { dialog: null, searchResultRevision: get().searchResultRevision + 1 } : {}) });
   if (linkedOnly(threadId)) return;
   // Opening a chat in a hidden tab or behind a modal is not reading it.
   if (chatIsOnScreen(bot, threadId)) visitThread(threadId).catch(() => {});
@@ -507,7 +530,7 @@ function chatIsOnScreen(bot: Bot, threadId: string): boolean {
 }
 
 function visitThread(threadId: string) {
-  return threadClient(threadId).dispatch({ type: "thread.visit", threadId: threadTarget(threadId).threadId, visitedAt: new Date().toISOString() });
+  return dispatchThread({ type: "thread.visit", threadId, visitedAt: new Date().toISOString() });
 }
 
 export async function markThreadRead(threadId: string) {
@@ -533,7 +556,7 @@ export async function markVisibleThreadRead(): Promise<boolean> {
 }
 
 export async function markThreadUnread(threadId: string) {
-  await threadClient(threadId).dispatch({ type: "thread.mark-unread", threadId: threadTarget(threadId).threadId });
+  await dispatchThread({ type: "thread.mark-unread", threadId });
 }
 
 const familyLoads = new Map<string, Promise<void>>();
@@ -560,44 +583,50 @@ export function loadThreadFamily(threadId: string): Promise<void> {
   return request;
 }
 
-export async function uploadAttachment(file: File, environmentId?: string): Promise<Attachment> {
+export async function uploadAttachment(file: File, environmentId?: string, task?: UploadTaskContext): Promise<Attachment> {
   const type = file.type.startsWith("image/") ? "image" : "file";
-  const { attachmentId, relativeUrl } = await environmentT3(environmentId).call("attachments.createUploadUrl", { type, name: file.name, mimeType: file.type || "application/octet-stream", sizeBytes: file.size });
-  const res = await fetch(`${environmentPrefix(environmentId)}${relativeUrl}`, { method: "POST", body: file, headers: { "content-type": file.type || "application/octet-stream" } });
-  if (!res.ok) throw new Error(`upload failed (${res.status})`);
-  return { type, id: attachmentId, ...(environmentId ? { environmentId } : {}), name: file.name, mimeType: file.type || "application/octet-stream", sizeBytes: file.size, previewUrl: type === "image" ? URL.createObjectURL(file) : undefined };
+  const meta = { type, name: file.name, mimeType: file.type || "application/octet-stream", sizeBytes: file.size } as const;
+  const { attachmentId, relativeUrl } = await environmentT3(environmentId).call("attachments.createUploadUrl", meta, { timeoutMs: 30_000 });
+  task?.signal.throwIfAborted();
+  const url = environmentPrefix(environmentId) + relativeUrl;
+  if (task && typeof XMLHttpRequest === "function") {
+    await uploadFileWithProgress({ url, file, ...task, timeoutMs: 300_000 });
+  } else {
+    const res = await fetch(url, { method: "POST", body: file, headers: { "content-type": meta.mimeType }, signal: task?.signal });
+    if (!res.ok) throw new UploadError(`Upload failed (${res.status})`, { status: res.status, retryable: isRetryableStatus(res.status) });
+  }
+  task?.signal.throwIfAborted();
+  return { ...meta, id: attachmentId, ...(environmentId ? { environmentId } : {}), previewUrl: !task && type === "image" ? URL.createObjectURL(file) : undefined };
 }
 
-export async function sendMessage(slug: string, text: string, attachments: Attachment[] = [], threadId = get().bots[slug]?.mainThreadId, messageId = uuid(), fresh = false) {
+function offline() {
+  return get().offline || (typeof navigator !== "undefined" && navigator.onLine === false);
+}
+
+export async function sendMessage(slug: string, text: string, attachments: Attachment[] = [], threadId: string | null | undefined = undefined, messageId = uuid(), fresh = false, replace?: (id: string) => void) {
+  if (threadId === undefined) {
+    const bot = get().bots[slug];
+    threadId = bot && botMainThreadKey(bot);
+  }
   if (!threadId) throw new Error("This Bot has no conversation yet");
-  if (attachments.some((attachment) => attachment.environmentId !== threadTarget(threadId).environmentId)) throw new Error("Upload attachments to the conversation’s machine before sending");
-  if ((typeof navigator !== "undefined" && navigator.onLine === false) || get().offline) {
-    queueOutboxMessage({ id: messageId, threadId, text, attachments, fresh });
-    toast("Offline — message queued and will send when connected");
+  const entry = { id: messageId, threadId, text: formatOutgoingMessageText(text, get().threads[threadId]), attachments, fresh };
+  if (offline() || outboxSnapshot().some(item => item.threadId === threadId)) {
+    checkDestination(entry);
+    queueOutboxMessage(entry);
+    if (!offline()) void flushPendingOutbox(threadId);
     return;
   }
-  await dispatchMessage(threadId, text, attachments, messageId, fresh);
+  await dispatchMessage(entry, replace);
 }
 
-async function dispatchMessage(threadId: string, text: string, attachments: Attachment[], messageId: string, fresh: boolean) {
-  const body = formatOutgoingMessageText(text, get().threads[threadId]);
-  await threadClient(threadId).dispatch({
-    commandId: messageId, type: "message.dispatch", threadId: threadTarget(threadId).threadId, messageId,
-    text: body, attachments: attachments.map(({ previewUrl: _p, environmentId: _environment, ...a }) => a),
-    createdBy: "user", creationSource: "web", deliveryIntent: "steer", dispatchMode: { type: "start_immediately" },
-    ...(fresh ? { freshContext: true } : {}),
-  }, { timeoutMs: 30_000 });
-}
-
-export async function flushPendingOutbox() {
-  if (get().connection !== "open" || get().offline || navigator.onLine === false) return 0;
-  return flushOutbox((entry) => dispatchMessage(entry.threadId, entry.text, entry.attachments, entry.id, entry.fresh));
+export function flushPendingOutbox(threadId?: string) {
+  return flushOutbox(dispatchMessage, () => get().connection === "open" && !offline(), threadId);
 }
 
 export async function interrupt(threadId: string) {
   const t = get().threads[threadId];
   const runId = t?.activeRunId ?? t?.latestRunId;
-  if (runId) await threadClient(threadId).dispatch({ type: "run.interrupt", threadId: threadTarget(threadId).threadId, runId });
+  if (runId) await dispatchThread({ type: "run.interrupt", threadId, runId });
 }
 
 export function canStartFresh(threadId: string | null, state = get()) {
@@ -612,16 +641,16 @@ export async function forceStopThread(threadId: string, runId: string) {
 
 export function selectEnvironmentThread(bot: Bot, target: ThreadTarget) { selectThread(bot, threadKey(target)); }
 export async function setThreadDone(threadId: string, done: boolean) {
-  await threadClient(threadId).dispatch({ type: done ? "thread.settle" : "thread.unsettle", threadId: threadTarget(threadId).threadId, ...(!done ? { reason: "user" } : {}) });
+  await dispatchThread({ type: done ? "thread.settle" : "thread.unsettle", threadId, ...(!done ? { reason: "user" } : {}) });
   await reconcileThread(threadId);
 }
 export async function setThreadAutoSettle(threadId: string, enabled: boolean) {
-  await threadClient(threadId).dispatch({ type: "thread.auto-settle.set", threadId: threadTarget(threadId).threadId, enabled });
+  await dispatchThread({ type: "thread.auto-settle.set", threadId, enabled });
   await reconcileThread(threadId);
 }
 export async function snoozeThread(threadId: string, snoozedUntil: string | null) {
   if (snoozedUntil && (!Number.isFinite(Date.parse(snoozedUntil)) || Date.parse(snoozedUntil) <= Date.now())) throw new Error("Choose a future snooze time");
-  await threadClient(threadId).dispatch({ type: snoozedUntil ? "thread.snooze" : "thread.unsnooze", threadId: threadTarget(threadId).threadId, ...(snoozedUntil ? { snoozedUntil } : { reason: "user" }) });
+  await dispatchThread({ type: snoozedUntil ? "thread.snooze" : "thread.unsnooze", threadId, ...(snoozedUntil ? { snoozedUntil } : { reason: "user" }) });
   await reconcileThread(threadId);
 }
 async function reconcileThread(key: string) {
@@ -631,7 +660,7 @@ async function reconcileThread(key: string) {
   set((s) => { const archivedThreads = { ...s.archivedThreads }; if (thread.archivedAt) archivedThreads[key] = thread; else delete archivedThreads[key]; return { archivedThreads, threads: { ...s.threads, [key]: thread } }; });
 }
 export async function archiveThread(threadId: string, archived: boolean) {
-  await threadClient(threadId).dispatch({ type: archived ? "thread.archive" : "thread.unarchive", threadId: threadTarget(threadId).threadId });
+  await dispatchThread({ type: archived ? "thread.archive" : "thread.unarchive", threadId });
   await reconcileThread(threadId);
 }
 export async function loadArchivedThreads() {
@@ -695,17 +724,19 @@ export function closeSideChat() {
   set({ sideChat: null });
   if (!get().threads[open.threadId]) return;
   void markThreadRead(open.threadId).catch(() => {});
-  void t3.dispatch({ type: "thread.delete", threadId: open.threadId, onlyIfUnused: true }).catch(() => {});
+  void dispatchThread({ type: "thread.delete", threadId: open.threadId, onlyIfUnused: true }).catch(() => {});
 }
 
 export async function bringBackSideChat(threadId: string, parentThreadId: string, runId: string) {
-  await t3.dispatch({ type: "thread.merge_back", createdBy: "user", creationSource: "web", sourceThreadId: threadId, targetThreadId: parentThreadId, sourcePoint: { type: "run", runId } });
+  const source = threadTarget(threadId), parent = threadTarget(parentThreadId);
+  if (source.environmentId !== parent.environmentId) throw new Error("A side chat must belong to its parent’s machine");
+  await threadClient(threadId).dispatch({ type: "thread.merge_back", createdBy: "user", creationSource: "web", sourceThreadId: source.threadId, targetThreadId: parent.threadId, sourcePoint: { type: "run", runId } });
 }
 
 export async function deleteSideChat(threadId: string) {
-  await t3.dispatch({ type: "thread.delete", threadId });
+  await dispatchThread({ type: "thread.delete", threadId });
   forgetThreadCopy([threadId]);
-  void deleteThreadSnapshots(threadId);
+  if (!threadTarget(threadId).environmentId) void deleteThreadSnapshots(threadId);
   if (get().sideChat?.threadId === threadId) set({ sideChat: null });
 }
 

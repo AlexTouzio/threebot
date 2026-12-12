@@ -1,6 +1,6 @@
 import { isCustomColor } from "../../../shared/avatar-color.mts";
 import { api } from "../lib/api";
-import { botMainThreadKey } from "../lib/botThreads";
+import { botMainThreadKey, botScopedKey } from "../lib/botThreads";
 import { pendingCardFor, withPendingCard } from "../lib/t3Cards";
 import { loadLegacyValidator } from "../lib/objectAvatars";
 import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTitle, fixPrompt, type DrawingOption } from "../lib/avatarDrawing";
@@ -8,7 +8,7 @@ import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
 import { isLocalRoutineTask, loadRoutineAlerts, loadRoutineRuns, saveRoutineAlerts, type RoutineRecord, type RoutineRunRef } from "../lib/routineAlerts";
 import { keepTasksOf, mergeTasks } from "../lib/remoteTasks";
-import { environmentT3, t3, threadClient, threadKey, threadTarget, uuid, type StreamHandle } from "../lib/t3";
+import { dispatchThread, environmentT3, t3, threadClient, threadTarget, uuid, type StreamHandle } from "../lib/t3";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, ScheduledTask, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
 import { deadline, GATEWAY_PATIENCE_MS, get, keepBoot, PREVIEWS_KEY, set, storeShared, useApp, type BotStatus, type State } from "./context";
 import { signedOut } from "./authSlice";
@@ -202,18 +202,14 @@ export async function deleteTask(id: string) {
 export { botMainThreadKey };
 
 export function botProject(bot: Bot, s = get()) {
-  if (!bot.projectId) return undefined;
-  const env = bot.activeEnvironmentId ?? bot.environmentId;
-  const scoped = env && env !== "local" ? s.projects[threadKey({ environmentId: env, threadId: bot.projectId })] : undefined;
-  return scoped ?? s.projects[bot.projectId];
+  return bot.projectId ? s.projects[botScopedKey(bot, bot.projectId)] : undefined;
 }
 
 export function mainThread(bot: Bot, s = get()) {
-  if (!bot.mainThreadId) return undefined;
   const key = botMainThreadKey(bot);
-  const thread = (key ? s.threads[key] : undefined) ?? s.threads[bot.mainThreadId];
-  // T3's move and feedback cards wait on the user without a pending request on the shell.
-  return withPendingCard(thread, thread ? pendingCardFor(s, key && s.threads[key] ? key : bot.mainThreadId) : null);
+  if (!key) return undefined;
+  const thread = s.threads[key];
+  return withPendingCard(thread, thread ? pendingCardFor(s, key) : null);
 }
 
 export function botReferenceKey(bot: Bot) {
@@ -268,13 +264,17 @@ export function runtimeMode(s = get()) {
 }
 
 export function archivedInT3(bot: Bot, projects: Record<string, ProjectShell>) {
-  return !bot.primary && !!bot.projectId && !!projects[bot.projectId]?.archivedAt;
+  return !bot.primary && !!bot.projectId && !!projects[botScopedKey(bot, bot.projectId)]?.archivedAt;
 }
 
 export async function unarchiveBotProject(bot: Bot) {
   if (!bot.projectId) return;
-  await t3.call("projects.mutate", { type: "project.update", commandId: uuid(), projectId: bot.projectId, archived: false });
-  set((s) => { const project = bot.projectId ? s.projects[bot.projectId] : undefined; return project ? { projects: { ...s.projects, [project.id]: { ...project, archivedAt: null } } } : {}; });
+  const key = botScopedKey(bot, bot.projectId);
+  await threadClient(key).call("projects.mutate", { type: "project.update", commandId: uuid(), projectId: bot.projectId, archived: false });
+  set((s) => {
+    const project = s.projects[key];
+    return project ? { projects: { ...s.projects, [key]: { ...project, archivedAt: null } } } : {};
+  });
 }
 
 // ---------- bot mutations ----------
@@ -321,7 +321,7 @@ export function updateBot(slug: string, patch: Partial<Bot>) {
     if (isCustomColor(patch.color)) rememberColor(patch.color);
     publishBots(await api.bots());
     if (patch.name && bot.projectId && !bot.adopted) {
-      await t3.call("projects.mutate", { type: "project.update", commandId: uuid(), projectId: bot.projectId, title: patch.name }).catch(() => {});
+      await threadClient(botScopedKey(bot, bot.projectId)).call("projects.mutate", { type: "project.update", commandId: uuid(), projectId: bot.projectId, title: patch.name }).catch(() => {});
     }
   });
 }
@@ -358,32 +358,39 @@ export function deleteBot(slug: string) {
     const { bots } = await api.deleteBot(slug);
     publishBots(bots);
     keepBoot({ botsRoot: get().botsRoot, executorUrl: get().executorUrl, settings: get().settings, bots, historical: Object.values(get().historicalBots) });
-    forgetThreadCopy(Object.values(get().threads).filter((thread) => thread.id === bot.mainThreadId || (bot.projectId && thread.projectId === bot.projectId)).map((thread) => thread.id).concat(bot.mainThreadId ? [bot.mainThreadId] : []));
+    const main = botMainThreadKey(bot);
+    const project = bot.projectId && botScopedKey(bot, bot.projectId);
+    const copies = new Set(main ? [main] : []);
+    if (project) {
+      const owner = threadTarget(project).environmentId;
+      for (const [key, thread] of Object.entries(get().threads)) {
+        if (thread.projectId === bot.projectId && threadTarget(key).environmentId === owner) copies.add(key);
+      }
+    }
+    forgetThreadCopy([...copies]);
     set((s) => ({ selected: s.selected === slug ? null : s.selected, selectedThreadId: s.selected === slug ? null : s.selectedThreadId, exchangeBotSlug: s.exchangeBotSlug === slug ? null : s.exchangeBotSlug }));
     if (bot.mainThreadId) set((s) => ({ historicalBots: { ...s.historicalBots, [`archived:${bot.mainThreadId}`]: { ...bot, hidden: true, pinned: false, primary: false, creator: false, notifications: false } } }));
-    if (bot.mainThreadId) await t3.dispatch({ type: "thread.stop", threadId: bot.mainThreadId }).catch(() => {});
-    if (bot.projectId) await t3.call("projects.mutate", { type: "project.delete", commandId: uuid(), projectId: bot.projectId, force: true }).catch((e) => console.warn(e));
+    if (main) await dispatchThread({ type: "thread.stop", threadId: main }).catch(() => {});
+    if (project) await threadClient(project).call("projects.mutate", { type: "project.delete", commandId: uuid(), projectId: bot.projectId, force: true }).catch((e) => console.warn(e));
   });
 }
 
 export async function setBotModel(slug: string, model: ModelSelection) {
   const bot = get().bots[slug];
   if (!bot?.projectId) return;
-  await t3.call("projects.mutate", { type: "project.update", commandId: uuid(), projectId: bot.projectId, defaultModelSelection: model });
-  if (bot.mainThreadId) await t3.dispatch({ type: "thread.model-selection.set", threadId: bot.mainThreadId, modelSelection: model });
+  const client = threadClient(botScopedKey(bot, bot.projectId));
+  await client.call("projects.mutate", { type: "project.update", commandId: uuid(), projectId: bot.projectId, defaultModelSelection: model });
+  if (bot.mainThreadId) await client.dispatch({ type: "thread.model-selection.set", threadId: bot.mainThreadId, modelSelection: model });
 }
 
 // ---------- avatar drawing & model helpers ----------
-const DRAWING_JOB_TITLE_CONST = "Avatar drawing";
-void DRAWING_JOB_TITLE_CONST;
-
 export function avatarDrawingModel(bot: Bot, s = get()) {
-  const own = (bot.mainThreadId ? s.threads[bot.mainThreadId]?.modelSelection : null) ?? (bot.projectId ? s.projects[bot.projectId]?.defaultModelSelection : null) ?? defaultModel(s);
+  const own = mainThread(bot, s)?.modelSelection ?? botProject(bot, s)?.defaultModelSelection ?? defaultModel(s);
   return drawingModel(s.providers, s.settings?.avatarDrawingModel, own ?? null);
 }
 
 export async function startAvatarDrawing(bot: Bot, description: string, options = DRAWING_OPTIONS) {
-  const main = bot.mainThreadId ? get().threads[bot.mainThreadId] : undefined;
+  const main = mainThread(bot);
   if (!get().runtimeFeatures.sideChats || !bot.projectId || (main?.archivedAt || main?.lineage.relationshipToParent === "subagent")) {
     throw new Error("Drawing needs a newer T3 Code, with side chats.");
   }
@@ -391,19 +398,21 @@ export async function startAvatarDrawing(bot: Bot, description: string, options 
   if (!model) throw new Error("No model is available to draw with.");
   const { drawingsOf, DRAWING_JOB_TITLE } = await import("../lib/avatarDrawing");
   await discardAvatarDrawing(drawingsOf(get().threads, bot));
+  const client = threadClient(botScopedKey(bot, bot.projectId));
   const jobId = uuid();
   const actor = { createdBy: "user", creationSource: "web" };
   try {
-    await t3.dispatch({ type: "thread.create", ...actor, threadId: jobId, projectId: bot.projectId, title: DRAWING_JOB_TITLE, modelSelection: model, runtimeMode: runtimeMode(), interactionMode: "default", branch: null, worktreePath: null }, { timeoutMs: 30_000 });
-    await t3.dispatch({ type: "thread.archive", threadId: jobId });
+    await client.dispatch({ type: "thread.create", ...actor, threadId: jobId, projectId: bot.projectId, title: DRAWING_JOB_TITLE, modelSelection: model, runtimeMode: runtimeMode(), interactionMode: "default", branch: null, worktreePath: null }, { timeoutMs: 30_000 });
+    await client.dispatch({ type: "thread.archive", threadId: jobId });
     const started = await Promise.allSettled(Array.from({ length: options }, async (_, index) => {
-      const threadId = uuid();
-      await t3.dispatch({ type: "thread.fork", ...actor, sourceThreadId: jobId, targetThreadId: threadId, sourcePoint: { type: "latest_stable" }, sideChat: true, title: drawingTitle(description) }, { timeoutMs: 30_000 });
+      const targetThreadId = uuid();
+      const threadId = botScopedKey(bot, targetThreadId);
+      await client.dispatch({ type: "thread.fork", ...actor, sourceThreadId: jobId, targetThreadId, sourcePoint: { type: "latest_stable" }, sideChat: true, title: drawingTitle(description) }, { timeoutMs: 30_000 });
       try {
         if (!await threadArrives(threadId)) throw new Error("The drawing didn't reach this device. Try again.");
         await sendMessage(bot.slug, drawingPrompt(description, index + 1, options), [], threadId);
       } catch (error) {
-        await t3.dispatch({ type: "thread.delete", threadId }).catch(() => {});
+        await client.dispatch({ type: "thread.delete", threadId: targetThreadId }).catch(() => {});
         throw error;
       }
       return threadId;
@@ -412,7 +421,7 @@ export async function startAvatarDrawing(bot: Bot, description: string, options 
     if (!running.length) throw (started[0] as PromiseRejectedResult).reason;
     superviseDrawing(running);
   } catch (error) {
-    void t3.dispatch({ type: "thread.delete", threadId: jobId }).catch(() => {});
+    void client.dispatch({ type: "thread.delete", threadId: jobId }).catch(() => {});
     throw error;
   }
 }
@@ -432,7 +441,7 @@ export function readDrawingOption(thread: ThreadShell): Promise<DrawingOption> {
       if (option.status !== "ready") { await loadLegacyValidator(); option = read(); }
       const { retry, ...result } = option;
       if (retry === undefined) return result;
-      const bot = Object.values(get().bots).find((candidate) => candidate.projectId === thread.projectId);
+      const bot = Object.values(get().bots).find((candidate) => candidate.projectId === thread.projectId && threadTarget(botScopedKey(candidate, thread.projectId)).environmentId === threadTarget(thread.id).environmentId);
       if (!bot) return { status: "failed", thread, error: retry };
       await sendMessage(bot.slug, fixPrompt(retry), [], thread.id);
       return result;
@@ -464,13 +473,13 @@ function superviseDrawing(threadIds: string[]) {
 }
 
 export async function discardAvatarDrawing(options: ThreadShell[]) {
-  const mains = new Set(Object.values(get().bots).map((bot) => bot.mainThreadId));
+  const mains = new Set(Object.values(get().bots).map(botMainThreadKey));
   const jobs = new Set(options.map((thread) => thread.lineage.parentThreadId).filter((id): id is string => !!id && !mains.has(id)));
   await Promise.all(options.map(async (thread) => {
     if (get().threads[thread.id]?.activeRunId) await interrupt(thread.id).catch(() => {});
-    await t3.dispatch({ type: "thread.delete", threadId: thread.id });
+    await dispatchThread({ type: "thread.delete", threadId: thread.id });
   }));
-  for (const job of jobs) await t3.dispatch({ type: "thread.delete", threadId: job }).catch(() => {});
+  for (const job of jobs) await dispatchThread({ type: "thread.delete", threadId: job }).catch(() => {});
   const gone = new Set(options.map((thread) => thread.id));
   set((s) => ({ threads: Object.fromEntries(Object.entries(s.threads).filter(([id]) => !gone.has(id))) }));
 }
@@ -537,8 +546,8 @@ async function persistSettings(patch: Partial<Settings>) {
     const mode = runtimeMode();
     await Promise.all(
       Object.values(get().bots)
-        .filter((b) => b.mainThreadId)
-        .map((b) => t3.dispatch({ type: "thread.runtime-mode.set", threadId: b.mainThreadId, runtimeMode: mode }).catch(() => {})),
+        .map(botMainThreadKey)
+        .map((threadId) => threadId && dispatchThread({ type: "thread.runtime-mode.set", threadId, runtimeMode: mode }).catch(() => {})),
     );
   }
 }

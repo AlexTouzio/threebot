@@ -3,7 +3,7 @@ import { Pencil, RefreshCw, Sparkles, TriangleAlert } from "lucide-react";
 import { Pill, Spinner } from "./ui";
 import { RichMarkdown } from "./RichMarkdown";
 import { selectThread, setDetailsOpen, toast, useApp } from "../store";
-import { chatDraft } from "../lib/chatDrafts";
+import { appendPrompt } from "../lib/chatDrafts";
 import { memoryApi, type MemoryFile, type MemoryFiles, type TidyFrequency } from "../lib/memory";
 import { measureMemorySnapshot, type MemoryProximity, type MemoryScope, type MemorySnapshotStats, type MemoryTruncation } from "../../../shared/memory-snapshot.mts";
 import { findTidyTask, tidyScheduleText, tidyState } from "../lib/memoryTidy";
@@ -59,8 +59,7 @@ export function MemoryTab({ bot }: { bot: Bot }) {
 
   const tidy = () => {
     if (!bot.mainThreadId) { toast("This Bot has no main conversation yet."); return; }
-    const draft = chatDraft(bot, bot.mainThreadId);
-    draft.setText([draft.getSnapshot().text, files?.tidyPrompt || "Tidy your memory file: merge duplicates, group related lines under headings, and remove anything stale or contradictory. Tell me what you changed."].filter(Boolean).join("\n\n"));
+    appendPrompt(bot, files?.tidyPrompt || "Tidy your memory file: merge duplicates, group related lines under headings, and remove anything stale or contradictory. Tell me what you changed.");
     selectThread(bot, bot.mainThreadId);
     setDetailsOpen(false);
   };

@@ -65,7 +65,7 @@ export type XhrUploadResponse = {
   responseText: string;
 };
 
-function isRetryableStatus(status: number): boolean {
+export function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 429 || (status >= 500 && status <= 599);
 }
 
@@ -416,8 +416,8 @@ export function createUploadQueue<TResult = XhrUploadResponse>(options: UploadQu
     void options.upload(item.file, { id: item.id, signal: controller.signal, onProgress }).then(
       (result) => {
         activeCount = Math.max(0, activeCount - 1);
-        if (item.controller === controller) item.controller = null;
-        if (disposed || item.status === "canceled") return;
+        if (disposed || item.controller !== controller) { pump(); return; }
+        item.controller = null;
         item.status = "completed";
         item.progress = 100;
         item.error = null;
@@ -427,12 +427,11 @@ export function createUploadQueue<TResult = XhrUploadResponse>(options: UploadQu
       },
       (cause: unknown) => {
         activeCount = Math.max(0, activeCount - 1);
-        if (item.controller === controller) item.controller = null;
-        if (disposed || item.status === "canceled" || controller.signal.aborted) {
-          emit();
+        if (disposed || item.controller !== controller) {
           pump();
           return;
         }
+        item.controller = null;
         const message = cause instanceof Error && cause.message ? cause.message : "Upload failed.";
         item.error = message;
         item.progress = 0;

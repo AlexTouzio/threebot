@@ -12,6 +12,7 @@ import { IconButton, Pill, Spinner } from "./ui";
 import { ChatAttachmentList, PendingAttachments } from "./ChatAttachments";
 import { ComposerActions } from "./ComposerActions";
 import { usePendingAttachments } from "../lib/pendingAttachments";
+import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
 import { ensureRoom, loadRoom, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
@@ -397,6 +398,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
       )}
       {actionError && <p role="alert" className="shrink-0 px-5 pb-1 text-[12.5px] text-danger">{actionError}</p>}
       <RoomComposer
+        key={room.id}
         roomId={room.id}
         members={room.members}
         mentionPolicy={room.settings.mentionPolicy}
@@ -432,6 +434,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
   const [focused, setFocused] = useState(false);
   const [sending, setSending] = useState(false);
+  const sendPending = useRef(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState("");
@@ -464,11 +467,9 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
 
   // The draft belongs to the room, not to this mount: going back or reloading keeps it, files included.
   useEffect(() => {
-    const uploading = attachments.items
-      .filter((item) => item.state === "uploading")
-      .map(({ attachment }) => ({ type: attachment.type, id: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes }));
-    writeRoomDraft(roomId, { text, attachments: attachments.ready.map(({ type, id, name, mimeType, sizeBytes }) => ({ type, id, name, mimeType, sizeBytes })), uploading });
-  }, [roomId, text, attachments.items, attachments.ready]);
+    const uploading = attachments.selection.filter(item => item.state !== "ready").map(item => metadata(item.attachment));
+    writeRoomDraft(roomId, { text, attachments: attachments.ready.map(metadata), uploading });
+  }, [roomId, text, attachments.selection, attachments.ready]);
 
   // A draft that came back from disk may contain files whose upload died with the page. They
   // cannot be resumed, so the composer says so instead of dropping them silently.
@@ -534,7 +535,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
 
   const submit = async () => {
     // Enter reaches this too, so the offline guard belongs here and not only on the Send button.
-    if (offline || savedCopy) return;
+    if (offline || savedCopy || sendPending.current) return;
     const trimmed = text.trim();
     if ((!trimmed && attachments.ready.length === 0) || sending || resetting || attachments.busy) return;
     const names = members.map((member) => member.name);
@@ -545,19 +546,27 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
       const member = members.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
       return member ? [member.slug] : [];
     })));
+    sendPending.current = true;
     setSending(true);
     setError("");
     try {
       await sendRoomMessage(roomId, trimmed, mentions, null, attachments.ready);
-      setText("");
-      attachments.clear();
-      clearRoomDraft(roomId);
+      // Only acknowledge the submitted selection. The user can keep writing while we wait.
+      if (!ta.current) {
+        const saved = readRoomDraft(roomId);
+        if (saved.text === text && !saved.uploading.length && saved.attachments.length === attachments.ready.length
+          && saved.attachments.every((file, i) => file.id === attachments.ready[i].id)) clearRoomDraft(roomId);
+        return;
+      }
+      setText(current => current === text ? "" : current);
+      for (const attachment of attachments.ready) attachments.remove(attachment.id);
       setMention(null);
       dismissed.current = null;
       requestAnimationFrame(() => ta.current?.focus({ preventScroll: true }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("rooms.composer.sendError"));
     } finally {
+      sendPending.current = false;
       setSending(false);
     }
   };
@@ -641,7 +650,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
               <Pill variant="danger" disabled={resetting} onClick={() => void startOver()}>{resetting && <Spinner />} {t("rooms.composer.startOver")}</Pill>
             </div>
           )}
-          <PendingAttachments items={attachments.items} onRemove={attachments.remove} onAnnotate={attachments.replace} />
+          <PendingAttachments items={attachments.items} onRemove={attachments.remove} onRetry={attachments.retry} onAnnotate={attachments.replace} />
           {offline && (
             <p className="px-3 pt-1.5 text-[11.5px] text-muted">{t("chat.composer.offlineDraftNotice")}</p>
           )}

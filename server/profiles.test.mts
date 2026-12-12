@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -646,6 +647,19 @@ if (args[0] === "serve") {
   assert.equal((await readFile(path.join(root, "profiles", "custom-id", "t3-token"), "utf8")).trim(), "managed-token");
 
   const url = profileUrl(profile);
+  // A crash also closes the port. Verify both child exits, including the
+  // restored gateway, without changing the supervisor's public interface.
+  const exits: (number | null)[] = [];
+  const children = channel("child_process");
+  const gatewayPath = fileURLToPath(new URL("./gateway.mjs", import.meta.url));
+  const observeChild = (event: unknown) => {
+    const child = (event as { process: ChildProcess }).process;
+    child.once("exit", code => {
+      if (child.spawnargs.includes(gatewayPath)) exits.push(code);
+    });
+  };
+  children.subscribe(observeChild);
+  t.after(() => { children.unsubscribe(observeChild); });
   let mgr: ReturnType<typeof startProfileGateways> | undefined;
   try {
     mgr = startProfileGateways({
@@ -683,6 +697,7 @@ if (args[0] === "serve") {
     await editProfile(root, primaryPort, "custom-id", { archived: true });
     mgr.sync(readProfiles(root, primaryPort));
     await mgr.stopAndWait("custom-id");
+    assert.deepEqual(exits, [0, 0], "both profile gateways shut down normally");
     await mgr.stop();
     mgr = undefined;
     await removeProfile(root, primaryPort, "custom-id");

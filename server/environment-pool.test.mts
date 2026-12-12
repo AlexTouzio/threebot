@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createT3Adapter } from "./t3-adapter.mts";
 import { createEnvironmentPool } from "./environment-pool.mts";
 import type { T3Client } from "./t3rpc.mts";
 
@@ -92,4 +93,111 @@ test("unreachable local T3 does not block calls to an online remote environment"
 
   await assert.rejects(pool.call("local", "ping", {}), /local T3 down/);
   assert.deepEqual(await pool.call("env-m5", "ping", {}), { from: "https://m5.ts.net", tag: "ping", payload: {} });
+});
+
+test("observeThreadProjection coalesces concurrent reads per machine/client without caching or affecting direct fresh calls", async () => {
+  const local = fakeClient("local");
+  const nas = fakeClient("nas");
+  const pending = new Map<string, Array<(value: unknown) => void>>();
+  let localProjCalls = 0;
+  let nasProjCalls = 0;
+
+  (local.client as any).call = (tag: string, payload: Record<string, unknown> = {}) => {
+    local.calls.push({ tag, payload });
+    if (tag === "orchestration.getThreadProjection") {
+      const seq = ++localProjCalls;
+      return new Promise((resolve) => {
+        const key = `local:${payload.threadId}`;
+        const list = pending.get(key) ?? [];
+        list.push((v) => resolve(v ?? { env: "local", threadId: payload.threadId, seq }));
+        pending.set(key, list);
+      });
+    }
+    return Promise.resolve({ from: "local", tag, payload });
+  };
+  (nas.client as any).call = (tag: string, payload: Record<string, unknown> = {}) => {
+    nas.calls.push({ tag, payload });
+    if (tag === "orchestration.getThreadProjection") {
+      const seq = ++nasProjCalls;
+      return new Promise((resolve) => {
+        const key = `nas:${payload.threadId}`;
+        const list = pending.get(key) ?? [];
+        list.push((v) => resolve(v ?? { env: "nas", threadId: payload.threadId, seq }));
+        pending.set(key, list);
+      });
+    }
+    return Promise.resolve({ from: "nas", tag, payload });
+  };
+
+  let created = 0;
+  const pool = createEnvironmentPool({
+    localConnect: async () => local.client,
+    localDescriptor: async () => ({ environmentId: "env-local" }),
+    localId: async () => "env-local",
+    resolveEnvironment: async (id) => {
+      if (id === "env-nas") return { baseUrl: "https://nas.ts.net", token: "tok-nas" };
+      return { baseUrl: "http://127.0.0.1:3773", token: "tok-local" };
+    },
+    createClient: () => {
+      created++;
+      return created === 1 ? nas.client : fakeClient("nas-reconnected").client;
+    },
+  });
+
+  // Concurrent local observers (via null, "local", and localId) coalesce into ONE call,
+  // while remote machine with the SAME raw threadId stays completely isolated,
+  // AND direct fresh call() / adapter().getThreadProjection() bypasses coalescing!
+  const o1 = pool.observeThreadProjection("local", "same-id");
+  const o2 = pool.observeThreadProjection("env-local", "same-id");
+  const o3 = pool.observeThreadProjection(null, "same-id");
+  const oNas = pool.observeThreadProjection("env-nas", "same-id");
+  const freshDirect = pool.call("local", "orchestration.getThreadProjection", { threadId: "same-id" });
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(localProjCalls, 2, "three concurrent local observers share 1 call + 1 direct fresh call = 2");
+  assert.equal(nasProjCalls, 1, "remote machine with same raw threadId stays isolated");
+
+  for (const resolvers of pending.values()) while (resolvers.length) resolvers.shift()!(undefined);
+  const [r1, r2, r3, rNas, rFresh] = await Promise.all([o1, o2, o3, oNas, freshDirect]);
+  assert.deepEqual(r1, { env: "local", threadId: "same-id", seq: 1 });
+  assert.deepEqual(r2, r1);
+  assert.deepEqual(r3, r1);
+  assert.deepEqual(rNas, { env: "nas", threadId: "same-id", seq: 1 });
+  assert.deepEqual(rFresh, { env: "local", threadId: "same-id", seq: 2 });
+
+  // Sequential observer call after completion is NOT cached (fresh RPC).
+  const oNext = pool.observeThreadProjection("local", "same-id");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(localProjCalls, 3);
+  pending.get("local:same-id")!.shift()!(undefined);
+  assert.deepEqual(await oNext, { env: "local", threadId: "same-id", seq: 3 });
+
+  // Invalidating a remote machine isolates the new client cleanly.
+  pool.invalidate("env-nas");
+  const afterInvalidate = await pool.observeThreadProjection("env-nas", "same-id");
+  assert.deepEqual(afterInvalidate, { from: "nas-reconnected", tag: "orchestration.getThreadProjection", payload: { threadId: "same-id" } });
+
+  pool.closeAll();
+});
+
+test("active shell reads skip repository enrichment, release the stream and keep the archive RPC separate", async () => {
+  const { client, calls } = fakeClient("remote");
+  let releases = 0;
+  client.stream = (tag, input, emit) => {
+    assert.equal(tag, "orchestration.subscribeShell");
+    assert.deepEqual(input, { omitIdleSubagents: true });
+    emit({ kind: "snapshot", resolvedRepositoryIdentityRoots: {}, snapshot: { threads: [], projects: [] } });
+    emit({ kind: "snapshot", snapshot: { threads: [{ id: "thread" }], projects: [{ id: "project" }] } });
+    return { done: Promise.resolve(), cancel: () => { releases++; } };
+  };
+  const adapter = createT3Adapter({ connect: async () => client, descriptor: async () => null });
+  assert.equal((await adapter.getShellSnapshot()).threads?.[0].id, "thread");
+  assert.equal(releases, 1);
+  await adapter.getShellSnapshot(true);
+  assert.deepEqual(calls.map(call => call.tag), ["orchestration.getArchivedShellSnapshot"]);
+  client.stream = () => ({ done: Promise.resolve(), cancel: () => { releases++; } });
+  await assert.rejects(adapter.getShellSnapshot(), /ended.*before its snapshot/);
+  client.stream = () => ({ done: new Promise(() => {}), cancel: () => { releases++; } });
+  await assert.rejects(adapter.getShellSnapshot(false, 20), /Timed out/);
+  assert.equal(releases, 3);
 });

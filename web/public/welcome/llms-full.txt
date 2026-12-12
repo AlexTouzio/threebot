@@ -8,7 +8,7 @@
 - Docs: https://threebot.dev/docs/
 - Short summary: https://threebot.dev/llms.txt
 - Repository: https://github.com/swk-tools/threebot
-- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.49)
+- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.50)
 - License: MIT. Threebot is an independent project, not affiliated with or endorsed by T3 Tools Inc., xAI, OpenClaw, or Nous Research.
 
 ---
@@ -609,7 +609,7 @@ Open **Settings → Appearance** on desktop or mobile to configure all visual op
 
 - **Theme:** One **System / Light / Dark** control. System follows your OS appearance automatically.
 - **Color theme:** One picker lists the built-in palettes (including **Grok Bot**, with adaptive Light and Dark modes) and every theme you've installed from Open VSX, imported from VS Code, or imported as a Threebot theme package.
-- **Interface style:** Choose **Match theme**, **Threebot**, or **Grok Bot** to switch between Threebot's default layout and Grok Bot's full structural UI — flat 3-column split, pinned 3-column sidebar, floating frosted header with **Share**, `Message <Bot>` capsule composer, **Activity / Library** right panel with **Manage** gear, frameless 6-tab Settings with expandable **More**, inline 13-shape / 12-color New Bot modal, and mobile Grok Bot layouts.
+- **Interface style** changes window borders, chat bubbles and spacing. Choose **Match theme**, **Threebot**, or **Grok Bot**. All three keep the same sidebar, Share menu, Settings, and five Details tabs. Find **Teach a task** in the composer menu and search from **Details → Library**.
 - **Match T3 Code theme:** Turn on **Match T3 Code theme** to mirror the theme, appearance, and fonts you already use in T3 Code, keeping side-by-side Bot chats and T3 threads visually seamless.
 
 #### Open VSX Theme Browser
@@ -1982,6 +1982,14 @@ known. The app asks for permission when the user sends a message or turns on **S
 Notifications** (Details links to that pane); the pane shows permission, subscription, the device
 count, a test notification and the exact failure reason, and the test reaches only the device that
 asks. Each Bot keeps its own Notifications switch in Details.
+
+#### Keeping up with T3 Code
+
+Threebot reads live conversations from `orchestration.subscribeShell` and uses `orchestration.getArchivedShellSnapshot` for archived threads. A machine and a thread ID together identify a conversation. Attachments, downloads, goals and retries follow that identity. T3 owns command receipts. When the connection drops before a receipt arrives, a retry carries the same command ID.
+
+Open **Settings → Usage** to compare sources, Bots, models and labs for seven or thirty days. Threebot combines the Bot ledger, T3's account summary and provider windows in the gateway. It reads limits from provider configuration on T3 versions that lack a separate limits RPC. **Settings → Models** reuses the same data. The sidebar can read live provider status without loading account history.
+
+In a source checkout, run `npm run check:t3` with T3 Code installed. Set `THREEBOT_T3_BIN` to test another CLI. The check creates a disposable T3 server on loopback, reads provider and routine data, creates a temporary project and empty thread, transfers a text attachment and verifies that replaying a read receipt returns the same sequence. It sends no prompt. The weekly **T3 Code compatibility** job runs this check against the official installer. The normal CI fixture covers older responses and disconnected environments.
 
 ---
 

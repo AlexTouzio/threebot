@@ -25,14 +25,14 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { ChatAttachmentList } from ${JSON.stringify(src + "components/ChatAttachments.tsx")};
-      export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};` : undefined }],
+      export { t3, T3Client, environmentT3 } from ${JSON.stringify(src + "lib/t3.ts")};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:attachment-presentation", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const entry = entryChunk(bundle);
 assert.ok(entry);
 const directory = await mkdtemp(join(tmpdir(), "bot-attachment-presentation-"));
 const filename = join(directory, "components.mjs"); await writeFile(filename, entry.code);
-const { createElement: h, act, createRoot, ChatAttachmentList, t3 } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, ChatAttachmentList, t3, T3Client, environmentT3 } = await import(pathToFileURL(filename).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 let root, host, calls, downloads, fetches;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -132,3 +132,19 @@ for (const [mimeType, selector] of [["application/pdf", null], ["video/mp4", "vi
     assert.deepEqual(calls, [{ _tag: "attachment", attachmentId: "extensionless", disposition: "inline" }]);
   });
 }
+
+test("linked-machine photos use their own signer for the tile, full screen and download", async () => {
+  mock.method(T3Client.prototype, "connect", () => {});
+  const remote = environmentT3("nas");
+  remote.call = t3.call;
+  t3.call = () => { throw new Error("local transport must not be used"); };
+  await act(async () => {
+    root.render(h(ChatAttachmentList, { threadId: "environment:nas:chat", attachments: [{ id: "shared-id", name: "night.png", type: "image" }] }));
+    await flush();
+  });
+  assert.equal(button("Open night.png").querySelector("img").getAttribute("src"), "/t3/environments/nas/assets/current-1");
+  await click("Open night.png");
+  assert.equal(document.querySelector('[role="dialog"] img').getAttribute("src"), "/t3/environments/nas/assets/current-2");
+  await click("Close"); await click("Download night.png");
+  assert.equal(downloads[0].href, "/t3/environments/nas/assets/current-3");
+});

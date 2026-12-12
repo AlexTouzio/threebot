@@ -3,12 +3,14 @@
 // Everything talks to the machine's own T3 Code through the environment pool; nothing here touches local files,
 // so the gateway decides where the Bot's record lives and wires these in.
 import { randomUUID } from "node:crypto";
+import type { T3Adapter } from "./t3-adapter.mts";
 import type { Machine } from "./machines.mts";
 import type { BotPatch } from "./main-bot.mts";
 import type { BotPlacement, BotPolicy } from "./bot-placement.mts";
 
 /** The part of the environment pool this needs (EnvironmentPool satisfies it). */
 export type RemotePool = {
+  adapter: (environmentId: string) => Pick<T3Adapter, "getShellSnapshot">;
   call: <T = unknown>(environmentId: string | null | undefined, tag: string, payload?: object, timeoutMs?: number) => Promise<T>;
   http?: <T = unknown>(environmentId: string | null | undefined, route: string, init?: RequestInit) => Promise<T>;
 };
@@ -33,7 +35,7 @@ export type TakenProject = { environmentId: string; projectId: string };
 
 type ShellProject = { id?: string; title?: string; workspaceRoot?: string; deletedAt?: string | null; archivedAt?: string | null; [key: string]: unknown };
 type ShellThread = {
-  id?: string; projectId?: string; title?: string; archivedAt?: string | null; deletedAt?: string | null; worktreePath?: string | null;
+  id?: string; projectId?: string | null; title?: string | null; archivedAt?: string | null; deletedAt?: string | null; worktreePath?: string | null;
   updatedAt?: string | null; latestUserMessageAt?: string | null; lineage?: { parentThreadId?: string | null; sideChat?: unknown } | null;
 };
 
@@ -92,7 +94,7 @@ export function threadChoices(threads: ShellThread[], projectId: string, workspa
 /** A machine's projects and threads: the shell snapshot, or `/api/projects` from T3 Code without one. */
 async function machineShell(pool: RemotePool, environmentId: string, timeoutMs: number): Promise<{ projects: ShellProject[]; threads: ShellThread[] | null }> {
   try {
-    const snapshot = await pool.call<{ projects?: ShellProject[]; threads?: ShellThread[] } | null>(environmentId, "orchestration.getShellSnapshot", {}, timeoutMs);
+    const snapshot = await pool.adapter(environmentId).getShellSnapshot(false, timeoutMs);
     if (snapshot && Array.isArray(snapshot.projects)) return { projects: snapshot.projects, threads: Array.isArray(snapshot.threads) ? snapshot.threads : null };
   } catch (error) {
     if (!pool.http) throw error;

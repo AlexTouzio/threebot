@@ -12,7 +12,8 @@ import { Avatar } from "./Avatar";
 import { useWorkRows } from "./useWorkOverview";
 import { PendingThreadCards } from "./RunControls";
 import { ThreadGroupHeading, ThreadPlaceDetail } from "./ThreadGroupHeading";
-import { useFormat, useT, type Formatters, type MessageKey, type TranslateFn } from "../i18n";
+import { timeAgo } from "../lib/projects";
+import { useFormat, useT, type MessageKey, type TranslateFn } from "../i18n";
 
 const groups = [
   { id: "needs", labelKey: "nav.needsYou" },
@@ -30,18 +31,6 @@ const STATUS_KEY: Record<WorkState["status"], MessageKey> = {
   Completed: "common.completed",
   Cancelled: "common.cancelled",
 };
-
-function formatTimeAgo(iso: string, now: number, t: TranslateFn, format: Formatters) {
-  const seconds = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
-  if (seconds < 45) return t("projects.timeAgo.justNow");
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return t("projects.timeAgo.minutes", { count: minutes });
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return t("projects.timeAgo.hours", { count: hours });
-  const days = Math.round(hours / 24);
-  if (days < 7) return t("projects.timeAgo.days", { count: days });
-  return format.formatDate(iso, { month: "short", day: "numeric" });
-}
 
 function elapsed(at: string, now: number, t: TranslateFn) {
   const minutes = Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
@@ -75,7 +64,7 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
   if (target.environmentId) route.set("environment", target.environmentId);
   const threadLink = `/api/thread-link?environmentId=${encodeURIComponent(target.environmentId ?? "")}&threadId=${encodeURIComponent(target.threadId)}`;
   const href = row.inApp ? `?${route}` : threadLink;
-  const detail = row.group === "working" && at ? elapsed(at, now, t) : row.group === "done" || row.status === "Failed" ? formatTimeAgo(row.at, now, t, format) : null;
+  const detail = row.group === "working" && at ? elapsed(at, now, t) : row.group === "done" || row.status === "Failed" ? timeAgo(row.at, now, t, format) : null;
   return <li className="min-w-0 border-b border-line last:border-b-0">
     <a href={href} target={row.inApp ? undefined : "_blank"} rel={row.inApp ? undefined : "noreferrer"} data-work-row className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={(event) => {
       if (row.inApp && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {

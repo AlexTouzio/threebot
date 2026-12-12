@@ -5,30 +5,76 @@ import type { EnvironmentPool } from "./environment-pool.mts";
 import { remoteThreads, type BotWork } from "./machine-alerts.mts";
 import type { Bot } from "./main-bot.mts";
 import type { RoomsStore } from "./rooms.mts";
-import type { T3Client } from "./t3rpc.mts";
+import { isProjectEnrichmentSnapshot, type SharedT3Streams } from "./t3-observations.mts";
 import type { ThreadProjection } from "./thread-meta.mts";
 import { withTimeout } from "./timeout.mts";
 import type { UsageRoutine } from "./usage-pass.mts";
 
+export type ScheduledTaskRecord = UsageRoutine & {
+  title?: string;
+  lastRunAt?: string | null;
+  lastRunStatus?: string | null;
+  runCount?: number;
+  [key: string]: unknown;
+};
+
 /** Look up and maintain the threads each Bot owns on its active T3 machine. */
-export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentId, remoteOnly, settleEnabled }: {
+export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentId, remoteOnly, settleEnabled, localStreams }: {
   pool: EnvironmentPool;
   listBots: () => Promise<Bot[]>;
   rooms: Pick<RoomsStore, "list">;
   localEnvironmentId: () => Promise<string | null>;
   remoteOnly: boolean;
   settleEnabled: () => Promise<boolean>;
+  /** Optional shared persistent local streams (push + routine history); reused only when live & authoritative on the same client. */
+  localStreams?: SharedT3Streams;
 }) {
-  async function firstOf<T>(tag: string, payload: object, pick: (event: any) => T | undefined, environmentId = "local"): Promise<T> {
-    const client = await withTimeout(pool.connect(environmentId), 10000, "T3 timed out");
-    let stream: ReturnType<T3Client["stream"]> | undefined;
-    return withTimeout(new Promise<T>((resolve, reject) => {
-      stream = client.stream(tag, payload, (event) => { const value = pick(event); if (value !== undefined) resolve(value); });
-      stream!.done.then(() => reject(new Error(`T3 ended ${tag}`)), reject);
-    }), 15000, "T3 timed out").finally(() => { try { stream?.cancel(); } catch {} });
+  async function shellThreads(
+    omitIdleSubagents = true,
+    environmentId = "local",
+    options?: { fresh?: boolean; timeoutMs?: number },
+  ): Promise<(BotThread & { updatedAt?: string | null })[]> {
+    const fresh = options?.fresh === true;
+    const timeoutMs = options?.timeoutMs ?? 15_000;
+    if (!fresh && omitIdleSubagents && localStreams && (await pool.keyOf(environmentId)) === "local") {
+      const client = await withTimeout(pool.connect("local"), Math.min(10_000, timeoutMs), "T3 timed out");
+      const live = localStreams.currentShellThreads(client);
+      if (live !== null) return live as unknown as (BotThread & { updatedAt?: string | null })[];
+    }
+    return pool.readFirstStream<(BotThread & { updatedAt?: string | null })[]>({
+      environmentId,
+      tag: "orchestration.subscribeShell",
+      payload: { omitIdleSubagents },
+      pick: (event) => event?.kind === "snapshot" && !isProjectEnrichmentSnapshot(event)
+        ? (Array.isArray(event.snapshot?.threads) ? event.snapshot.threads : [])
+        : undefined,
+      key: `shell:omitIdleSubagents=${Boolean(omitIdleSubagents)}`,
+      fresh,
+      timeoutMs,
+    });
   }
-  const shellThreads = (omitIdleSubagents = true, environmentId = "local") => firstOf<(BotThread & { updatedAt?: string | null })[]>("orchestration.subscribeShell", { omitIdleSubagents }, (event) => event.kind === "snapshot" ? event.snapshot?.threads ?? [] : undefined, environmentId);
-  const usageRoutines = (environmentId = "local") => firstOf<UsageRoutine[]>("scheduledTasks.subscribe", {}, (event) => Array.isArray(event.tasks) ? event.tasks : undefined, environmentId);
+
+  async function usageRoutines(
+    environmentId = "local",
+    options?: { fresh?: boolean; timeoutMs?: number },
+  ): Promise<ScheduledTaskRecord[]> {
+    const fresh = options?.fresh === true;
+    const timeoutMs = options?.timeoutMs ?? 15_000;
+    if (!fresh && localStreams && (await pool.keyOf(environmentId)) === "local") {
+      const client = await withTimeout(pool.connect("local"), Math.min(10_000, timeoutMs), "T3 timed out");
+      const live = localStreams.currentTasks(client);
+      if (live !== null) return live as ScheduledTaskRecord[];
+    }
+    return pool.readFirstStream<ScheduledTaskRecord[]>({
+      environmentId,
+      tag: "scheduledTasks.subscribe",
+      payload: {},
+      pick: (event) => Array.isArray(event?.tasks) ? event.tasks : undefined,
+      key: "tasks",
+      fresh,
+      timeoutMs,
+    });
+  }
 
   async function botsByEnvironment() {
     const bots = await listBots();
@@ -69,10 +115,9 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
   }
 
   // Main and room threads have an explicit placement. Side conversations only appear in the T3 shell.
-  // Share concurrent shell reads when a preview batch includes several side conversations.
-  const readingShell = new Map<string, ReturnType<typeof shellThreads>>();
+  // Concurrent shell and projection reads coalesce per machine/client inside `pool`.
   async function previewProjection(threadId: string): Promise<ThreadProjection | null> {
-    const projection = (env: string) => pool.call<ThreadProjection | null>(env, "orchestration.getThreadProjection", { threadId });
+    const projection = (env: string) => pool.observeThreadProjection<ThreadProjection | null>(env, threadId);
     const known = await environmentForRoomPayload({ threadId });
     if (known) return projection(known);
     if (!remoteOnly) {
@@ -82,12 +127,7 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
     const groups = await botsByEnvironment();
     groups.delete("local");
     return Promise.any([...groups].map(async ([env, bots]) => {
-      let pending = readingShell.get(env);
-      if (!pending) {
-        pending = shellThreads(false, env).finally(() => readingShell.delete(env));
-        readingShell.set(env, pending);
-      }
-      const thread = (await pending).find((candidate) => candidate.id === threadId);
+      const thread = (await shellThreads(false, env)).find((candidate) => candidate.id === threadId);
       if (!thread || !botThreadOwner(bots)(thread)) throw new Error("Thread not found on this machine");
       return projection(env);
     }));
@@ -142,7 +182,7 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
     const bots = (await listBots()).filter((bot): bot is Bot & { mainThreadId: string } => Boolean(bot.mainThreadId));
     if (!bots.length) return [];
     const settled = await Promise.allSettled(bots.map(async (bot) => {
-      const projection = await pool.call<Parameters<typeof remoteThreads>[0]>(activeEnvironmentOf(bot), "orchestration.getThreadProjection", { threadId: bot.mainThreadId });
+      const projection = await pool.observeThreadProjection<Parameters<typeof remoteThreads>[0]>(activeEnvironmentOf(bot), bot.mainThreadId);
       return { bot, threads: remoteThreads(projection, environmentId) };
     }));
     const out: BotWork[] = [];

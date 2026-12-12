@@ -61,7 +61,7 @@ const bundle = await buildOnce({
           ? `
             export { createElement, act } from "react";
             export { createRoot } from "react-dom/client";
-            export { useGrokBotUi, useUiStyle } from ${JSON.stringify(`${src}lib/useUiStyle.ts`)};
+            export { ChatComposer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
             export { Details } from ${JSON.stringify(`${src}components/Details.tsx`)};
             export { SettingsDialog } from ${JSON.stringify(`${src}components/SettingsDialog.tsx`)};
             export { NewBotDialog } from ${JSON.stringify(`${src}components/NewBotDialog.tsx`)};
@@ -82,7 +82,7 @@ const dir = await mkdtemp(join(tmpdir(), "threebot-grokbot-ui-"));
 const entry = join(dir, "bundle.mjs");
 await writeFile(entry, entryChunk(bundle).code);
 const mod = await import(pathToFileURL(entry).href);
-const { createElement: h, act, createRoot, useGrokBotUi, Details, SettingsDialog, NewBotDialog, Sidebar, useApp } = mod;
+const { createElement: h, act, createRoot, ChatComposer, Details, SettingsDialog, NewBotDialog, Sidebar, useApp } = mod;
 
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -158,168 +158,189 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test("useGrokBotUi reacts live to html[data-ui-style] changes", async () => {
-  function Probe() {
-    return h("div", { "data-testid": "probe" }, useGrokBotUi() ? "grokbot" : "default");
-  }
-  await act(async () => root.render(h(Probe)));
-  assert.equal(host.querySelector('[data-testid="probe"]')?.textContent, "default");
-
+/**
+ * Interface style is presentation only. Each test runs the same assertions with the Threebot and Grok
+ * Bot styles, so a palette or style can never relocate navigation, swap an editor or hide a feature.
+ */
+const STYLES = ["default", "grokbot"] as const;
+const useStyle = (style: (typeof STYLES)[number]) => { document.documentElement.dataset.uiStyle = style; };
+const reset = async () => {
+  await act(async () => root.unmount());
+  document.body.innerHTML = "";
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+};
+const setInput = async (el: HTMLInputElement, value: string) => {
   await act(async () => {
-    document.documentElement.dataset.uiStyle = "grokbot";
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+    el.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+};
+const labels = (selector: string, scope: ParentNode = document) => [...scope.querySelectorAll(selector)].map((el) => el.textContent?.trim());
+const controlNames = (scope: ParentNode) => [...scope.querySelectorAll("button, input, select, textarea, [role='tab']")]
+  .map((el) => el.getAttribute("aria-label") || el.textContent?.trim() || el.tagName);
+
+test("switching interface style live keeps every Sidebar, Details and Settings control in place", async () => {
+  const snapshot = async () => {
+    await act(async () => root.render(h("div", null, h(Sidebar), h(Details, { bot: sampleBot, threadId: "thread-1" }), h(SettingsDialog))));
+    return controlNames(document.body);
+  };
+  useStyle("default");
+  const before = await snapshot();
+  await act(async () => {
+    useStyle("grokbot");
     window.dispatchEvent(new window.Event("threebot:theme-prefs-changed"));
   });
-  assert.equal(host.querySelector('[data-testid="probe"]')?.textContent, "grokbot");
+  const after = await snapshot();
+  assert.deepEqual(after, before);
+  assert.ok(before.length > 20, "the snapshot covers real controls");
 });
 
-test("Details renders Grok Bot Activity/Library/Manage panel in grokbot UI mode", async () => {
-  document.documentElement.dataset.uiStyle = "grokbot";
-  await act(async () => root.render(h(Details, { bot: sampleBot, threadId: "thread-1" })));
+test("Details offers the same five tabs, Library search and profile editing in both styles", async () => {
+  for (const style of STYLES) {
+    useStyle(style);
+    useApp.setState({ detailsTab: "details" });
+    await reset();
+    await act(async () => root.render(h(Details, { bot: sampleBot, threadId: "thread-1" })));
+    assert.deepEqual(labels('[role="tab"]', host), ["Details", "Instructions", "Library", "Computer", "Memory"], style);
+    assert.ok(host.querySelector('button[title="Change avatar"]'), `${style}: avatar control`);
+    assert.ok(host.textContent?.includes("Routines"), `${style}: routines`);
+    assert.equal(host.querySelector('[aria-label^="Manage "]'), null, `${style}: no style-only Manage view`);
 
-  const tabs = [...host.querySelectorAll('[role="tab"]')].map((el) => el.textContent?.trim());
-  assert.deepEqual(tabs, ["Activity", "Library"]);
-  assert.ok(host.textContent?.includes("Routines"));
-  assert.ok(host.textContent?.includes("Suggested"));
-  assert.ok(host.textContent?.includes("Bot's computer"));
-  assert.ok(host.textContent?.includes("Voice chat"));
-
-  // Switch to Library tab and verify Grok Bot live search box appears.
-  const libraryTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.trim() === "Library")!;
-  await act(async () => libraryTab.click());
-  assert.ok(host.querySelector('input[aria-label="Search library"]'));
-
-  // Open Manage view via top-left gear button and confirm Threebot tabs are preserved.
-  const manageBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Manage Grok"]')!;
-  await act(async () => manageBtn.click());
-  assert.ok(host.textContent?.includes("Manage Grok"));
-  const manageTabs = [...host.querySelectorAll('[role="tab"]')].map((el) => el.textContent?.trim());
-  assert.deepEqual(manageTabs, ["General", "Instructions", "Memory"]);
-});
-
-test("SettingsDialog renders frameless 6-tab Grok Bot layout with expandable More", async () => {
-  document.documentElement.dataset.uiStyle = "grokbot";
-  await act(async () => root.render(h(SettingsDialog)));
-
-  const navButtons = [...document.querySelectorAll(".settings-nav button")].map((b) => b.textContent?.trim());
-  assert.deepEqual(navButtons, ["General", "Account", "Usage", "Bot", "Permissions", "Vault", "More"]);
-  assert.ok(document.body.textContent?.includes("Theme"));
-  assert.ok(document.body.textContent?.includes("Accent"));
-  assert.ok(document.body.textContent?.includes("Customize…"));
-
-  // Clicking More reveals Threebot's extended settings panes including Appearance.
-  const moreBtn = [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find((b) => b.textContent?.trim() === "More")!;
-  await act(async () => moreBtn.click());
-  const expanded = [...document.querySelectorAll(".settings-nav button")].map((b) => b.textContent?.trim());
-  assert.ok(expanded.includes("Appearance"));
-  assert.ok(expanded.includes("Models"));
-  assert.ok(expanded.includes("Labs"));
-});
-
-test("NewBotDialog renders Grok Bot inline 13-shape and 12-color picker", async () => {
-  document.documentElement.dataset.uiStyle = "grokbot";
-  await act(async () => root.render(h(NewBotDialog)));
-
-  assert.ok(document.body.textContent?.includes("Create new Bot"));
-  assert.equal(document.querySelectorAll(".grok-shape-tile").length, 13);
-  assert.equal(document.querySelectorAll(".grok-color-dot").length, 12);
-  assert.ok(document.querySelector('input[placeholder="Name your Bot"]'));
-});
-
-test("Sidebar in Grok Bot mode hides Threebot roster chrome and opens new-bot on +", async () => {
-  document.documentElement.dataset.uiStyle = "grokbot";
-  await act(async () => root.render(h(Sidebar)));
-
-  assert.equal(host.textContent?.includes("Bot Map"), false);
-  assert.equal(host.textContent?.includes("No rooms yet"), false);
-  assert.equal(host.querySelector('[aria-label="Collapse sidebar"]'), null);
-
-  const newBtn = host.querySelector<HTMLButtonElement>(".new-bot-button")!;
-  await act(async () => newBtn.click());
-  assert.equal(useApp.getState().dialog, "new-bot");
-});
-
-test("GrokGeneralPane renders inline Timezone, Voice language, and live Updates check", async () => {
-  document.documentElement.dataset.uiStyle = "grokbot";
-  const fetched: string[] = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = (async (url: string | URL) => {
-    const s = String(url);
-    fetched.push(s);
-    if (s.startsWith("/api/system")) {
-      return Response.json({ version: "0.1.49", updateAvailable: false, latest: null });
-    }
-    return Response.json({});
-  }) as typeof fetch;
-  try {
-    await act(async () => root.render(h(SettingsDialog)));
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-    assert.ok(document.querySelector('select[aria-label="Theme"]'));
-    assert.ok(document.querySelector('select[aria-label="Accent"]'));
-    assert.ok(document.querySelector('select[aria-label="Timezone"]'));
-    assert.ok(document.querySelector('select[aria-label="Voice language"]'));
-    assert.ok(document.body.textContent?.includes("Version 0.1.49"));
-    const checkBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Check for updates")!;
-    assert.ok(checkBtn);
-    await act(async () => checkBtn.click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-    assert.ok(fetched.some((u) => u.includes("/api/system?check=1")));
-  } finally {
-    globalThis.fetch = origFetch;
+    const libraryTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.trim() === "Library")!;
+    await act(async () => libraryTab.click());
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search library"]');
+    assert.ok(search, `${style}: Library search`);
+    assert.deepEqual(labels('[aria-label="Library filters"] [role="tab"]', host), ["All", "Pages", "Media", "Links", "Files"]);
+    await setInput(search!, "quarterly");
+    assert.equal(search!.value, "quarterly", `${style}: Library search is editable`);
   }
 });
 
-test("PermissionsPane in Grok Bot mode matches Ask first / Never ask cards and Auto-review notice", async () => {
-  document.documentElement.dataset.uiStyle = "grokbot";
-  useApp.setState({
-    settingsPane: "permissions",
-    settings: {
-      ...sampleSettings,
-      autoReview: false,
-      rules: { alwaysAsk: ["Ask before purchasing"], allowWithoutAsking: ["Read project files"] },
-    },
-  });
-  await act(async () => root.render(h(SettingsDialog)));
+test("Settings uses one grouped nav with search, one General pane and one Models home in both styles", async () => {
+  const expectedNav = ["Account", "General", "Usage", "Vault", "Permissions", "Models", "Bots", "Skills", "Machines", "Apps", "Voice", "Appearance", "Notifications", "Remote access", "Updates", "Labs"];
+  for (const style of STYLES) {
+    useStyle(style);
+    useApp.setState({ settingsPane: "general" });
+    await reset();
+    await act(async () => root.render(h(SettingsDialog)));
+    assert.deepEqual(labels(".settings-nav button:not(.settings-search-clear)"), expectedNav, style);
+    assert.ok(document.querySelector('input[aria-label="Search settings"]'), `${style}: settings search`);
+    for (const label of ["Language", "Timezone", "Keyboard shortcuts"]) assert.ok(document.querySelector(`select[aria-label="${label}"]`), `${style}: ${label}`);
+    // Theme and voice settings each live in their own pane, never duplicated into General.
+    assert.equal(document.querySelector('select[aria-label="Theme"]'), null, style);
+    assert.equal(document.querySelector('select[aria-label="Voice language"]'), null, style);
 
-  assert.ok(document.body.textContent?.includes("Review mode"));
-  assert.ok(document.body.textContent?.includes("Rules only apply with Auto-review"));
-  assert.ok(document.body.textContent?.includes("Ask first"));
-  assert.ok(document.body.textContent?.includes("Never ask"));
-  assert.ok(document.body.textContent?.includes("Ask before purchasing"));
-  assert.ok(document.body.textContent?.includes("Read project files"));
-  assert.equal(document.querySelectorAll(".grok-rule-card").length, 2);
+    await act(async () => { useApp.setState({ settingsPane: "bots" }); });
+    assert.equal(document.body.textContent?.includes("Set up providers"), false, `${style}: model rows live only in Models`);
+    await act(async () => { useApp.setState({ settingsPane: "models" }); });
+    assert.ok(document.body.textContent?.includes("Set up providers"), `${style}: Models pane`);
+  }
 });
 
-test("Settings live search filters panes by keyword in Default and Grok Bot modes", async () => {
-  // Default desktop mode: search input is at top of nav.
-  useApp.setState({ settingsPane: "general", dialog: "settings" });
-  await act(async () => root.render(h(SettingsDialog)));
+test("New Bot has the same fields, shortcuts and avatar picker in both styles", async () => {
+  for (const style of STYLES) {
+    useStyle(style);
+    await reset();
+    await act(async () => root.render(h(NewBotDialog)));
+    assert.ok(document.body.textContent?.includes("Create New Bot"), style);
+    assert.ok(document.querySelector('input[aria-label="Name your Bot"]'), style);
+    assert.ok(document.querySelector('input[aria-label="What is it for?"]'), style);
+    for (const text of ["Browse Templates", "Create"]) assert.ok([...document.querySelectorAll("button")].some((b) => b.textContent?.trim().endsWith(text)), `${style}: ${text}`);
+    assert.ok(document.querySelector(".new-bot-from-project"), `${style}: start from a project`);
+    assert.ok(document.querySelector('[aria-label="Edit Bot avatar"]'), `${style}: avatar editor`);
+    await act(async () => document.querySelector<HTMLButtonElement>(".new-bot-more-toggle")!.click());
+    assert.equal(document.querySelectorAll(".new-bot-sheet .avatar-shapes button").length, 14, `${style}: shape quick picker`);
+    assert.ok(document.querySelector('select[aria-label="Section"]'), `${style}: section`);
+  }
+});
 
-  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
-  assert.ok(search);
-  const setInput = async (el: HTMLInputElement, value: string) => {
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(el, value);
-      el.dispatchEvent(new window.Event("input", { bubbles: true }));
-      el.dispatchEvent(new window.Event("change", { bubbles: true }));
+test("Sidebar keeps create menu, collapse, workspace rows, rooms and account actions in both styles", async () => {
+  for (const style of STYLES) {
+    useStyle(style);
+    useApp.setState({ dialog: null });
+    await reset();
+    await act(async () => root.render(h(Sidebar)));
+    assert.ok(host.querySelector('[aria-label="Collapse sidebar"]'), `${style}: collapse`);
+    assert.ok(host.textContent?.includes("Bot Map"), `${style}: Bot Map row`);
+    assert.ok(host.textContent?.includes("Work"), `${style}: Work row`);
+    assert.ok(host.querySelector('[aria-label="Apps"]'), `${style}: Apps`);
+
+    await act(async () => host.querySelector<HTMLButtonElement>(".new-bot-button")!.click());
+    const createItems = labels('[role="menuitem"]');
+    for (const item of ["New Bot", "Browse Templates", "New Room"]) assert.ok(createItems.some((label) => label?.startsWith(item)), `${style}: ${item}`);
+    const newBot = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.trim().startsWith("New Bot"))!;
+    await act(async () => newBot.click());
+    assert.equal(useApp.getState().dialog, "new-bot", style);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Account menu"], .sidebar-account-footer button')!.click());
+    const accountItems = labels('[role="menuitem"]');
+    for (const item of ["Settings", "Usage", "Apps", "Get Threebot for mobile", "What's new", "More", "Sign out"]) assert.ok(accountItems.some((label) => label?.startsWith(item)), `${style}: account ${item} in ${accountItems.join(", ")}`);
+  }
+});
+
+test("Permissions uses one rule editor and explains when rules are inactive, in both styles", async () => {
+  for (const style of STYLES) {
+    useStyle(style);
+    useApp.setState({
+      settingsPane: "permissions",
+      settings: { ...sampleSettings, autoReview: false, rules: { alwaysAsk: ["Ask before purchasing"], allowWithoutAsking: ["Read project files"] } },
     });
-  };
+    await reset();
+    await act(async () => root.render(h(SettingsDialog)));
+    const text = document.body.textContent ?? "";
+    for (const expected of ["Always Ask", "Allow without Asking", "Ask before purchasing", "Read project files", "Rules only apply with Auto-review"]) assert.ok(text.includes(expected), `${style}: ${expected}`);
+    assert.equal(document.querySelectorAll('[aria-label="Edit rule"]').length, 2, style);
+  }
+});
 
-  await setInput(search, "tailscale");
-  const navLabels = () => [...document.querySelectorAll(".settings-nav button:not(.settings-search-clear)")].map((b) => b.textContent?.trim());
-  assert.deepEqual(navLabels(), ["Remote access"]);
+test("Composer offers Teach a task in both styles and keeps it out of side chats", async () => {
+  for (const style of STYLES) {
+    useStyle(style);
+    await reset();
+    await act(async () => root.render(h(ChatComposer, { key: style, bot: sampleBot, threadId: "thread-1", working: false, embedded: false, offline: false, inVoiceChat: false, onVoiceChat: () => {} })));
+    const textarea = host.querySelector("textarea")!;
+    assert.equal(textarea.placeholder, "Ask Grok", style);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Composer actions"]')!.click());
+    const teach = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.trim() === "Teach a task");
+    assert.ok(teach, `${style}: Teach a task`);
+    await act(async () => teach!.click());
+    assert.equal(host.querySelector("textarea")!.value, "Teach you a task: ", style);
 
-  // Pressing Enter jumps directly to the first matching pane.
-  await act(async () => {
-    search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  });
-  assert.equal(useApp.getState().settingsPane, "access");
+    await reset();
+    await act(async () => root.render(h(ChatComposer, { key: `${style}-side`, bot: sampleBot, threadId: "side-1", working: false, embedded: true, offline: false, inVoiceChat: false, onVoiceChat: () => {} })));
+    const actions = host.querySelector<HTMLButtonElement>('[aria-label="Composer actions"]');
+    if (actions) await act(async () => actions.click());
+    assert.equal([...document.querySelectorAll('[role="menuitem"]')].some((el) => el.textContent?.trim() === "Teach a task"), false, `${style}: side chat`);
+  }
+});
 
-  // Pressing Escape clears search without closing the dialog.
-  await act(async () => {
-    search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
-  assert.equal(search.value, "");
-  assert.equal(useApp.getState().dialog, "settings");
+test("Settings live search filters panes by keyword in both styles", async () => {
+  for (const style of STYLES) {
+    useStyle(style);
+    useApp.setState({ settingsPane: "general", dialog: "settings" });
+    await reset();
+    await act(async () => root.render(h(SettingsDialog)));
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
+    assert.ok(search, style);
+    await setInput(search, "tailscale");
+    assert.deepEqual(labels(".settings-nav button:not(.settings-search-clear)"), ["Remote access"], style);
+
+    // Pressing Enter jumps directly to the first matching pane.
+    await act(async () => {
+      search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    assert.equal(useApp.getState().settingsPane, "access", style);
+
+    // Pressing Escape clears search without closing the dialog.
+    await act(async () => {
+      search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    assert.equal(search.value, "", style);
+    assert.equal(useApp.getState().dialog, "settings", style);
+  }
 });
 
 test("Cloud transcription lives inside VoicePane and is removed from BetaPane", async () => {
@@ -342,6 +363,7 @@ test("Cloud transcription lives inside VoicePane and is removed from BetaPane", 
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
     assert.ok(document.body.textContent?.includes("Cloud transcription"));
     assert.ok(document.querySelector('select[aria-label="Cloud transcription"]'));
+    assert.ok(document.querySelector('select[aria-label="Voice language"]'), "voice language lives in Voice");
 
     await act(async () => { useApp.setState({ settingsPane: "beta" }); });
     await act(async () => root.render(h(SettingsDialog)));
@@ -351,8 +373,7 @@ test("Cloud transcription lives inside VoicePane and is removed from BetaPane", 
   }
 });
 
-test("Grok Bot mobile SettingsHome shows 6 primary panes with collapsible More settings and search", async () => {
-  document.documentElement.dataset.uiStyle = "grokbot";
+test("mobile Settings home lists every pane with account and search in both styles", async () => {
   const origMatch = window.matchMedia;
   window.matchMedia = ((query: string) => ({
     matches: query.includes("max-width: 760px"),
@@ -361,23 +382,20 @@ test("Grok Bot mobile SettingsHome shows 6 primary panes with collapsible More s
     removeEventListener() {},
   })) as unknown as typeof window.matchMedia;
   try {
-    useApp.setState({ settingsPane: "overview" });
-    await act(async () => root.render(h(SettingsDialog)));
-    const home = document.querySelector(".settings-home")!;
-    assert.ok(home);
-    assert.ok(home.textContent?.includes("General"));
-    assert.ok(home.textContent?.includes("Permissions"));
-    assert.ok(home.textContent?.includes("More settings"));
-    assert.equal(home.textContent?.includes("Remote access"), false);
+    for (const style of STYLES) {
+      useStyle(style);
+      useApp.setState({ settingsPane: "overview" });
+      await reset();
+      await act(async () => root.render(h(SettingsDialog)));
+      const home = document.querySelector(".settings-home")!;
+      assert.ok(home, style);
+      for (const pane of ["Account", "General", "Permissions", "Models", "Appearance", "Remote access", "Labs", "Sign out"]) assert.ok(home.textContent?.includes(pane), `${style}: ${pane}`);
 
-    // Search finds panes tucked under More settings immediately.
-    const search = home.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(search, "tailscale");
-      search.dispatchEvent(new window.Event("input", { bubbles: true }));
-      search.dispatchEvent(new window.Event("change", { bubbles: true }));
-    });
-    assert.ok(home.textContent?.includes("Remote access"));
+      const search = home.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
+      await setInput(search, "tailscale");
+      assert.ok(home.textContent?.includes("Remote access"), style);
+      assert.equal(home.textContent?.includes("Permissions"), false, `${style}: search filters`);
+    }
   } finally {
     window.matchMedia = origMatch;
   }

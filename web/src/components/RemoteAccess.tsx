@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, X } from "lucide-react";
-import { api, type InstallKind, type ReleaseInfo, type SystemInfo, type UpdateNotice } from "../lib/api";
+import { api, type ReleaseInfo, type SystemInfo } from "../lib/api";
 import { timeAgo } from "../lib/projects";
 import { copyText } from "../lib/t3";
 import { useFormat, useT } from "../i18n";
-import { openDialog, toast, useApp } from "../store";
+import { toast } from "../store";
+import { resolveInstallKind } from "./updates";
 import { ReleaseNotesView } from "./ReleaseNotes";
 import { ReportBugLink } from "./FeedbackCard";
 import { Group, Row } from "./SettingsParts";
@@ -14,14 +15,6 @@ import { channelForVersion, NightlyBadge, normalizeUpdateChannel, UpdateChannelP
 
 const SOURCE_UPDATE_COMMAND = "git pull && npm run setup";
 const SAFE_SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-
-/** Resolve how the gateway is installed, staying backwards-compatible with older gateways without `installKind`. */
-export function resolveInstallKind(info: Pick<SystemInfo, "installed" | "installKind"> | null | undefined): InstallKind {
-  if (info?.installKind === "runtime" || info?.installKind === "windows-installer" || info?.installKind === "source") {
-    return info.installKind;
-  }
-  return info?.installed ? "runtime" : "source";
-}
 
 /** Strict HTTPS GitHub download link for the Windows installer fallback link in Settings → Updates. */
 export function safeWindowsInstallerUrl(release: ReleaseInfo | null | undefined): string | null {
@@ -69,84 +62,6 @@ function writeStoredUpdateChannel(channel: UpdateChannel): void {
 }
 
 export const message = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong");
-
-/** Cheap: the gateway answers from the result of its own 15-minute check, without asking GitHub. */
-const UPDATE_POLL_MS = 2 * 60 * 1000;
-
-export type UpdateNoticeInfo = {
-  version: string;
-  installable: boolean;
-  installKind: InstallKind;
-  canUpdate: boolean;
-  canAutoUpdate: boolean;
-  release: ReleaseInfo;
-};
-
-/**
- * The newer release Settings → Updates would offer, or null. `installable` says this copy can update
- * itself in-app (a managed runtime service or a Windows installer build).
- */
-export function useUpdateNotice() {
-  const [notice, setNotice] = useState<UpdateNoticeInfo | null>(null);
-  useEffect(() => {
-    let live = true;
-    const load = () => api.system().then((s) => {
-      if (!live) return;
-      if (!s.updateAvailable || !s.latest) {
-        setNotice(null);
-        return;
-      }
-      const installKind = resolveInstallKind(s);
-      const canAutoUpdate = s.canAutoUpdate ?? (installKind === "runtime" && s.installed && s.service);
-      const canUpdate = s.canUpdate ?? (canAutoUpdate || installKind === "windows-installer");
-      setNotice({
-        version: s.latest.version,
-        installable: canUpdate,
-        installKind,
-        canUpdate,
-        canAutoUpdate,
-        release: s.latest,
-      });
-    }).catch(() => { /* Offline or rate-limited: keep what we had and try again later. */ });
-    load();
-    const timer = setInterval(load, UPDATE_POLL_MS);
-    return () => { live = false; clearInterval(timer); };
-  }, []);
-  return notice;
-}
-
-/** The one line the app shows after an automatic update, with a link to the release's notes. */
-export function updateNoticeText(notice: UpdateNotice): { text: string; link: string } {
-  const v = `v${notice.version}`;
-  if (notice.kind === "updated") return { text: `Updated to ${v}.`, link: "What's new" };
-  if (notice.kind === "rolledBack") return { text: `${v} didn't start, so Threebot went back to v${notice.from}.`, link: `About ${v}` };
-  if (notice.kind === "failed") return { text: `Couldn't update to ${v} automatically. Update from Settings → Updates when you like.`, link: `About ${v}` };
-  return { text: `${v} is ready, but your Bots have been busy for a day. Update from Settings → Updates when they're free.`, link: "What's new" };
-}
-
-/** Settings → Updates, where the notes of the running version and of a newer one show. */
-export function openUpdates() {
-  useApp.setState({ settingsPane: "updates" });
-  openDialog("settings");
-}
-
-/** Shows what the last automatic update did, once: the gateway forgets it as soon as it's been shown. */
-export function useAutoUpdateNotice() {
-  useEffect(() => {
-    let live = true;
-    const load = () => api.system().then((s) => {
-      if (!live || !s.notice) return;
-      const { text, link } = updateNoticeText(s.notice);
-      // "What's new" opens the notes in the app; a rollback or failure links to the release on GitHub.
-      const inApp = s.notice.kind === "updated" || s.notice.kind === "waited";
-      toast(text, { href: s.notice.url, label: link, ...(inApp ? { open: openUpdates } : {}) });
-      void api.dismissUpdateNotice(s.notice.at).catch(() => {});
-    }).catch(() => { /* Offline or signed out: look again later. */ });
-    load();
-    const timer = setInterval(load, UPDATE_POLL_MS);
-    return () => { live = false; clearInterval(timer); };
-  }, []);
-}
 
 /**
  * Start an in-app update on the server (`threebot update` for managed runtimes or verified Inno Setup
