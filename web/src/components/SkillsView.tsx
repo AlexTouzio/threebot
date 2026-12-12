@@ -6,8 +6,8 @@ import { useT, type TranslateFn } from "../i18n";
 import {
   deleteSharedSkill, folderCompatibility, folderHarnessDrivers, hasWorkspaceSnapshot, parseSkills,
   promoteToShared, readBotSkills, readSharedLibrary, refreshWorkspaceSkills, replaceSkillSymlink,
-  requestSkillsSync, resolveProviderDriver, shareBotSkill, skillHarness, skillScopeGroup, toggleSharedSkill,
-  type BotSkill, type BotSkills, type CanonicalSkill, type ProviderSkill, type SharedBotSkill,
+  requestSkillsSync, resolveProviderDriver, setBotSkillDisabled, shareBotSkill, skillHarness, skillScopeGroup, toggleSharedSkill,
+  type BotSkill, type BotSkills, type CanonicalSkill, type EffectiveSkill, type EffectiveSkillOrigin, type ProviderSkill, type SharedBotSkill,
   type SharedLibrary, type SharedLibrarySkill, type SkillHarness,
   type SkillTargetState,
 } from "../lib/skillsApi";
@@ -43,6 +43,19 @@ function shareNote(skill: BotSkill, harness: SkillHarness, t: TranslateFn) {
 }
 
 const skillKey = (skill: BotSkill) => `${skill.folder}/${skill.name}`;
+
+/** The harnesses as the folders name them, so a row reads "Claude, Codex" rather than an internal id. */
+const EFFECTIVE_HARNESS_NAMES = { claude: "Claude", codex: "Codex", pi: "Pi", antigravity: "Antigravity" } as const;
+
+/** Where a skill came from, in the words the section uses for its rows. */
+const ORIGIN_LABEL_KEYS: Record<EffectiveSkillOrigin, Parameters<TranslateFn>[0]> = {
+  bot: "bots.skills.originBot",
+  shared: "bots.skills.originShared",
+  project: "bots.skills.originProject",
+  user: "bots.skills.originUser",
+  plugin: "bots.skills.originPlugin",
+  harness: "bots.skills.originHarness",
+};
 
 /** Decorative harness/provider icons, always paired with visible text beside them. */
 function HarnessIcons({ drivers }: { drivers: { driver: string; name: string }[] }) {
@@ -140,6 +153,7 @@ export function SkillsView(props: SkillsViewProps) {
   const [sharing, setSharing] = useState<{ key: string } | null>(null);
   const [promoting, setPromoting] = useState<{ key: string } | null>(null);
   const [toggling, setToggling] = useState<{ key: string } | null>(null);
+  const [policy, setPolicy] = useState<{ key: string } | null>(null);
   const [replacing, setReplacing] = useState<{ key: string } | null>(null);
   const [deletingShared, setDeletingShared] = useState<string | null>(null);
   const [rowFailure, setRowFailure] = useState<{ key: string; message: string } | null>(null);
@@ -154,6 +168,7 @@ export function SkillsView(props: SkillsViewProps) {
   const shareOp = useRef(0);
   const promoteOp = useRef(0);
   const toggleOp = useRef(0);
+  const policyOp = useRef(0);
   const replaceOp = useRef(0);
   const viewRef = useRef<HTMLDivElement | null>(null);
   const confirmRef = useRef<HTMLDivElement | null>(null);
@@ -202,6 +217,7 @@ export function SkillsView(props: SkillsViewProps) {
     shareOp.current++;
     promoteOp.current++;
     toggleOp.current++;
+    policyOp.current++;
     replaceOp.current++;
   }, [botKey]);
 
@@ -286,7 +302,7 @@ export function SkillsView(props: SkillsViewProps) {
   const pending = (!skills && !providerError) || (Boolean(bot?.slug) && !local && !workspaceError);
   const status = refreshing ? t("bots.skills.refreshing") : pending ? t("bots.skills.loading") : t("bots.skills.countShown", { count: total });
   const notice = announcement || status;
-  const anyBusy = Boolean(syncing || sharing || promoting || toggling || replacing || deletingShared);
+  const anyBusy = Boolean(syncing || sharing || promoting || toggling || policy || replacing || deletingShared);
 
   const focusFallback = () => {
     const trigger = confirmTriggerRef.current;
@@ -462,6 +478,36 @@ export function SkillsView(props: SkillsViewProps) {
     }
   };
 
+  /** Stop one Bot loading one of its own skills: Threebot owns the copies, so they leave its folders. */
+  const setDisabled = async (entry: EffectiveSkill, disabled: boolean) => {
+    if (!bot || policy || anyBusy) return;
+    const startedAt = botRevision.current;
+    const op = ++policyOp.current;
+    const current = () => startedAt === botRevision.current && op === policyOp.current;
+    setRowFailure(null);
+    setAnnouncement("");
+    setPolicy({ key: entry.slug });
+    try {
+      const result = await setBotSkillDisabled(bot.slug, entry.slug, disabled);
+      if (!current()) return;
+      setLocal(result);
+      setAnnouncement(disabled ? t("bots.skills.skillTurnedOff", { title: entry.title }) : t("bots.skills.skillTurnedOn", { title: entry.title }));
+      // What the projection actually did, so a copy left alone is never mistaken for one that went away.
+      const summary = result.summary;
+      const notes = [
+        summary && summary.deleted > 0 ? t("bots.skills.removeSummary", { deleted: summary.deleted }) : "",
+        summary && summary.conflicts > 0 ? t("bots.skills.removeConflicts", { count: summary.conflicts }) : "",
+        result.incomplete ? t("bots.skills.incompleteNote") : "",
+      ].filter(Boolean);
+      setHint(notes.join(" "));
+    } catch (error) {
+      if (!current()) return;
+      setRowFailure({ key: `policy:${entry.slug}`, message: error instanceof Error && error.message ? error.message : t("bots.skills.policyFailed") });
+    } finally {
+      if (current()) setPolicy(null);
+    }
+  };
+
   const toggleShared = async (targetBotSlug: string, skillSlug: string, title: string, enabled: boolean, captureKey?: string) => {
     if (toggling || anyBusy) return;
     if (captureKey && !enabled) captureRowFocus(captureKey);
@@ -605,6 +651,36 @@ export function SkillsView(props: SkillsViewProps) {
   });
 
   const rowFailureFor = (key: string) => rowFailure?.key === key ? <small role="alert" className="skills-row-error">{rowFailure.message}</small> : null;
+
+  /** What a new session loads, and whether Threebot can stop this Bot loading it or only advise. */
+  const renderEffectiveSection = () => {
+    const effective = local?.available ? local.effective : undefined;
+    if (!effective || effective.skills.length === 0) return null;
+    return <Section title={t("bots.skills.effectiveTitle")} note={`${t("bots.skills.effectiveNote")} ${t("bots.skills.effectiveEnforcedNote")}`}>
+      <ul className="skills-list">{effective.skills.map((skill) => {
+        const busy = policy?.key === skill.slug;
+        const enforced = skill.enforcement === "enforced";
+        const rowKey = `effective:${skill.origin}:${skill.slug}${skill.disabled ? ":off" : ""}`;
+        return <li className="skill-row" key={rowKey} data-skill-row={rowKey}>
+          <div>
+            <strong>{skill.title}</strong>
+            {skill.description && <p>{skill.description}</p>}
+            <small className="skills-source skill-meta">
+              <span>{t(ORIGIN_LABEL_KEYS[skill.origin])}</span>
+              <span className="skills-destination">{skill.source}</span>
+              <span>{skill.harnesses.map((harness) => EFFECTIVE_HARNESS_NAMES[harness]).join(", ")}</span>
+            </small>
+            {rowFailureFor(`policy:${skill.slug}`)}
+          </div>
+          <div className="skill-actions max-sm:ml-0 max-sm:w-full">
+            <Pill variant="soft" className="max-sm:min-h-11 shrink-0">{enforced ? t("bots.skills.loadEnforced") : t("bots.skills.loadSuggested")}</Pill>
+            {skill.disabled && <Pill variant="soft" className="max-sm:min-h-11 shrink-0">{t("bots.skills.disabled")}</Pill>}
+            {enforced && <span className="skill-switch"><Switch checked={!skill.disabled} label={t("bots.skills.loadInBot", { title: skill.title })} busy={busy} disabled={busy || anyBusy} onChange={(next) => void setDisabled(skill, !next)} /></span>}
+          </div>
+        </li>;
+      })}</ul>
+    </Section>;
+  };
 
   const renderPart1Row = (row: Part1Row) => {
     if (row.kind === "canonical") {
@@ -805,6 +881,7 @@ export function SkillsView(props: SkillsViewProps) {
           .filter(([value]) => value === "all" || presentCategories.includes(value as "bot" | "global" | "unknown"))
           .map(([value, label]) => <button key={value} type="button" aria-pressed={activeFilter === value} onClick={() => setFilter(value)}>{label}</button>)}
       </div>}
+      {renderEffectiveSection()}
       {shownPart1.length > 0 && <Section title={t("bots.skills.part1Title")}><ul className="skills-list">{shownPart1.map(renderPart1Row)}</ul></Section>}
       {showPart2 && <Section title={<><span className="skill-origin-icon" aria-hidden="true"><Library size={15} /></span>{t("bots.skills.availableFromShared")}</>} note={t("bots.skills.availableFromSharedSubtitle")}>
         {shownAvailableShared.length > 0
