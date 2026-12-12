@@ -105,6 +105,11 @@
     overflow: hidden;
   }
   .bot-mobile-only-header { display: flex; }
+  .bot-modal-backdrop > [data-bot-modal].mcp-sign-in-sheet {
+    align-self: end;
+    height: auto !important;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
   .bot-modal-header {
     min-height: 76px;
     padding: 16px 18px;

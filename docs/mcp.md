@@ -42,15 +42,21 @@ Threebot's gateway adds one more layer. The browser sends a new secret as `{ sec
 
 ## Sign-in (OAuth)
 
-The sign-in belongs to the agent, not to T3's settings.
+Sign in from the conversation that asked for access. Threebot sends each step to the T3 Code
+machine that owns that conversation. On a phone, approve access in the browser. If the last page
+doesn’t load, copy its full address into the sign-in sheet and choose **Finish sign-in**.
+
+If T3 says the Bot’s session ended, send the Bot a message and use the new sign-in prompt. For a
+connection error, check that the machine is online and choose **Retry**. A separate startup warning
+shows the affected app and any HTTP status. **Details** expands its diagnostic.
 
 - When a Claude or Codex session finds a server that needs a sign-in, it adds a `system_notice` turn item with `mcpSignIn: { server }` to the thread.
-- `provider.mcpSignIn.start { threadId, providerThreadId, server }` returns `{ authorizationUrl | null, signedInAt }`. A null URL means the server needs no sign-in any more.
+- `provider.mcpSignIn.start { threadId, providerThreadId, server }` returns `{ authorizationUrl | null, signedInAt }`. An explicit null URL and a sign-in timestamp mean T3 has already confirmed access. A missing URL or empty reply is an error.
 - The user approves the sign-in in a browser. The browser then lands on the agent's callback page, a localhost page on the agent's machine.
 - T3 can't send that callback anywhere else. `start` takes no redirect address: Claude Code and Codex choose their own localhost callback, and the authorization request is bound to it and to a PKCE verifier only the agent holds. So the redirect can't land on Threebot's gateway.
 - When the browser is on the agent's machine, the callback page loads and the agent finishes by itself. T3's `complete` checks for that first and then succeeds without reading `callbackUrl`. Threebot's `POST /api/mcp/sign-in/check` uses this. It calls `complete` with an address that can't be parsed: T3 refuses that before an agent sees it, so a check never disturbs a sign-in. The sign-in dialog asks every few seconds while the sign-in page is open, and closes once the agent is done.
 - Anywhere else, such as a phone, the callback page won't load. The user pastes its address into `provider.mcpSignIn.complete { …, callbackUrl }` (Codex's is then fetched by T3 on the agent's machine). This is the fallback, shown first on touch devices.
-- T3's errors here (`ProviderMcpSignInError`) never contain the callback URL, codes or tokens.
+- A stopped session returns HTTP 409, an expired approval returns 410 and a provider refusal returns 422. Threebot keeps the callback address out of error messages.
 - Antigravity can't sign servers in from T3 (T3 answers "This agent can't sign MCP servers in from T3 Code."). Claude.ai connectors sign in on claude.ai.
 
 ## Checking a server before saving
@@ -119,4 +125,4 @@ The `bot` server exposes:
 | `POST /api/mcp/sync` | Sync MCP server definitions across directly paired machines in the fleet. |
 | `GET /api/mcp/projects/:projectId/effective` | `tools.list` for the Bot. |
 | `GET /api/mcp/machines/:environmentId` | A linked machine's servers, read-only. |
-| `POST /api/mcp/sign-in/start` / `check` / `complete` | T3's sign-in flow; `check` says whether the agent already finished it. |
+| `POST /api/mcp/sign-in/start` / `check` / `complete` | T3’s sign-in flow. Each step takes `?environmentId=` for a paired machine. The check reports whether the agent already finished. |

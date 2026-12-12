@@ -8,7 +8,7 @@
 - Docs: https://threebot.dev/docs/
 - Short summary: https://threebot.dev/llms.txt
 - Repository: https://github.com/swk-tools/threebot
-- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.52)
+- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.53)
 - License: MIT. Threebot is an independent project, not affiliated with or endorsed by T3 Tools Inc., xAI, OpenClaw, or Nous Research.
 
 ---
@@ -794,15 +794,21 @@ Threebot's gateway adds one more layer. The browser sends a new secret as `{ sec
 
 #### Sign-in (OAuth)
 
-The sign-in belongs to the agent, not to T3's settings.
+Sign in from the conversation that asked for access. Threebot sends each step to the T3 Code
+machine that owns that conversation. On a phone, approve access in the browser. If the last page
+doesn’t load, copy its full address into the sign-in sheet and choose **Finish sign-in**.
+
+If T3 says the Bot’s session ended, send the Bot a message and use the new sign-in prompt. For a
+connection error, check that the machine is online and choose **Retry**. A separate startup warning
+shows the affected app and any HTTP status. **Details** expands its diagnostic.
 
 - When a Claude or Codex session finds a server that needs a sign-in, it adds a `system_notice` turn item with `mcpSignIn: { server }` to the thread.
-- `provider.mcpSignIn.start { threadId, providerThreadId, server }` returns `{ authorizationUrl | null, signedInAt }`. A null URL means the server needs no sign-in any more.
+- `provider.mcpSignIn.start { threadId, providerThreadId, server }` returns `{ authorizationUrl | null, signedInAt }`. An explicit null URL and a sign-in timestamp mean T3 has already confirmed access. A missing URL or empty reply is an error.
 - The user approves the sign-in in a browser. The browser then lands on the agent's callback page, a localhost page on the agent's machine.
 - T3 can't send that callback anywhere else. `start` takes no redirect address: Claude Code and Codex choose their own localhost callback, and the authorization request is bound to it and to a PKCE verifier only the agent holds. So the redirect can't land on Threebot's gateway.
 - When the browser is on the agent's machine, the callback page loads and the agent finishes by itself. T3's `complete` checks for that first and then succeeds without reading `callbackUrl`. Threebot's `POST /api/mcp/sign-in/check` uses this. It calls `complete` with an address that can't be parsed: T3 refuses that before an agent sees it, so a check never disturbs a sign-in. The sign-in dialog asks every few seconds while the sign-in page is open, and closes once the agent is done.
 - Anywhere else, such as a phone, the callback page won't load. The user pastes its address into `provider.mcpSignIn.complete { …, callbackUrl }` (Codex's is then fetched by T3 on the agent's machine). This is the fallback, shown first on touch devices.
-- T3's errors here (`ProviderMcpSignInError`) never contain the callback URL, codes or tokens.
+- A stopped session returns HTTP 409, an expired approval returns 410 and a provider refusal returns 422. Threebot keeps the callback address out of error messages.
 - Antigravity can't sign servers in from T3 (T3 answers "This agent can't sign MCP servers in from T3 Code."). Claude.ai connectors sign in on claude.ai.
 
 #### Checking a server before saving
@@ -871,7 +877,7 @@ The `bot` server exposes:
 | `POST /api/mcp/sync` | Sync MCP server definitions across directly paired machines in the fleet. |
 | `GET /api/mcp/projects/:projectId/effective` | `tools.list` for the Bot. |
 | `GET /api/mcp/machines/:environmentId` | A linked machine's servers, read-only. |
-| `POST /api/mcp/sign-in/start` / `check` / `complete` | T3's sign-in flow; `check` says whether the agent already finished it. |
+| `POST /api/mcp/sign-in/start` / `check` / `complete` | T3’s sign-in flow. Each step takes `?environmentId=` for a paired machine. The check reports whether the agent already finished. |
 
 ---
 
@@ -925,18 +931,17 @@ it cannot enforce. When a provider reports a skill's scope, Threebot only separa
 from verified globals when the provider's snapshot for that workspace says so; anything else stays
 an unknown-origin provider report, and the globe marker is reserved for verified globals.
 
-##### What a new session loads
+##### Where a skill comes from
 
-Details › Skills lists every skill a new session for this Bot loads, with the folder each one came
-from: the Bot's own `.bot/skills/`, the shared library, the project (an adopted Bot's own harness
-folders), your user-level harness folders, a harness plugin, or the skills that harness ships with.
-The first source of a name wins, and a copy another one replaces is reported rather than hidden.
+Details › Skills shows skills found on disk alongside the provider’s own reports. Search by skill,
+folder or harness. Threebot checks each harness separately. If Claude finds a workspace copy and
+Codex finds a different copy in your home folder, you can see both. A file on disk does not guarantee
+that a running session has loaded it.
 
-The copies Threebot projects are enforced: turning one off for a Bot removes its copies from that
-Bot's harness folders, so the harness cannot load it there, and nothing outside that Bot's folder
-changes. Skills in your user-level folders, plugins and harness installs are loaded by the harness for
-every Bot it serves, so Details › Skills labels them **suggested only** and offers no switch that would
-claim otherwise.
+The switch on a **Managed** skill controls Threebot’s copies for this Bot. Turning it off keeps the
+original in `.bot/skills/` or the shared library. Files you added separately stay in place, so a
+same-named skill may still be available. **Read only** identifies copies Threebot leaves alone,
+including skills from your own folders, plugins and the harness itself.
 
 The shared library is validated exactly like a Bot's own canonical folder (no links, size and depth
 limits, valid slugs). A Bot's own `.bot/skills/<slug>/` always wins over a shared copy of the same
@@ -2002,7 +2007,7 @@ Threebot reads live conversations from `orchestration.subscribeShell` and uses `
 
 Open **Settings → Usage** to compare sources, Bots, models and labs for seven or thirty days. Threebot combines the Bot ledger, T3's account summary and provider windows in the gateway. It reads limits from provider configuration on T3 versions that lack a separate limits RPC. **Settings → Models** reuses the same data. The sidebar can read live provider status without loading account history.
 
-In a source checkout, run `npm run check:t3` with T3 Code installed. Set `THREEBOT_T3_BIN` to test another CLI. The check creates a disposable T3 server on loopback, reads provider and routine data, creates a temporary project and empty thread, transfers a text attachment and verifies that replaying a read receipt returns the same sequence. It sends no prompt. The weekly **T3 Code compatibility** job runs this check against the official installer. The normal CI fixture covers older responses and disconnected environments.
+In a source checkout, run `npm run check:t3` with T3 Code installed. Set `THREEBOT_T3_BIN` to test another CLI. The check creates a disposable T3 server on loopback, reads provider and routine data, and creates a temporary project and empty thread. It checks how T3 declines an app sign-in without a live session, transfers a text attachment and verifies that replaying a read receipt returns the same sequence. It sends no prompt and signs in to no apps. The weekly **T3 Code compatibility** job runs this check against the official installer. The normal CI fixture covers older responses and disconnected environments.
 
 ---
 

@@ -72,6 +72,36 @@ const choose = (el, value) => act(async () => {
   el.dispatchEvent(new window.Event("change", { bubbles: true }));
 });
 
+test("a server startup warning takes one line until Details opens, without swallowing unrelated notices or sign-ins", async () => {
+  const trace = "Send message error Transport [codex_rmcp_client::" + "Transport<Wrapper>".repeat(35) + "] HTTP 500: Internal Server Error";
+  const warning = "MCP client for `calendar` failed to start: " + trace + ": " + trace + " https://example.test/approve?code=private";
+  const items = [
+    item("system_notice", { id: "first", message: warning }),
+    item("system_notice", { id: "second", message: "Restarted the workspace", level: "error", ordinal: 2 }),
+    item("system_notice", { id: "third", message: warning, mcpSignIn: { server: "docs" }, providerThreadId: "Codex:%3A001", ordinal: 3 }),
+    item("system_notice", { id: "inherited", threadId: "parent", mcpSignIn: { server: "docs" }, providerThreadId: "pt", message: "Sign in in parent", ordinal: 4 }),
+  ];
+  const entries = buildEntries(items, ctx({ environmentId: "remote" }));
+  const entry = entries.find((e) => e.id === "first");
+  assert.equal(entries.find((e) => e.id === "second").tone, "danger");
+  assert.equal(entries.find((e) => e.id === "second").text, "Restarted the workspace");
+  assert.deepEqual(entries.filter((e) => e.kind === "mcp-sign-in").map((e) => e.notice), [
+    { server: "docs", threadId: "thread-1", providerThreadId: "Codex:%3A001", itemId: "third", environmentId: "remote", at: STAMP },
+  ]);
+  await act(async () => root.render(h(TimelineLine, { entry, bot: ctx().bot, threadId: "thread-1" })));
+  assert.match(host.textContent, /calendar \(HTTP 500\)/);
+  assert.equal(host.textContent.match(/HTTP 500/g).length, 1);
+  assert.doesNotMatch(host.textContent, /Transport|private/);
+  assert.equal(button("Details").getAttribute("aria-expanded"), "false");
+  await click(button("Details"));
+  const details = document.getElementById(button("Hide details").getAttribute("aria-controls"));
+  assert.ok(details.classList.contains("overflow-y-auto"));
+  assert.match(details.textContent, /Transport/);
+  assert.doesNotMatch(details.textContent, /private/);
+  await click(button("Hide details"));
+  assert.doesNotMatch(host.textContent, /Transport/);
+});
+
 test("the transcript turns every T3 card and timeline item into an entry, and keeps T3's internal items hidden", () => {
   const items = [
     item("user_message", { ordinal: 1, status: "completed", messageId: "m1", text: "Hi", attachments: [], createdBy: "user" }),

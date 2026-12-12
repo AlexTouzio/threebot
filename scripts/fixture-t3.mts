@@ -271,8 +271,8 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
   const projection = (threadId: string) => ({ ...(subagents(threadId).length ? { subagents: subagents(threadId) } : {}), thread: threads.find((thread) => thread.id === threadId), turnItems: items.get(threadId) ?? [], messages: (items.get(threadId) ?? []).filter((item) => item.type === 'user_message').map((item) => ({ id: item.messageId ?? item.id, threadId, role: 'user', text: item.text, attachments: item.attachments ?? [], createdBy: item.createdBy, creationSource: item.creationSource, runId: item.runId, scheduledTaskId: item.scheduledTaskId })), runs: runs.get(threadId) ?? [], runtimeRequests: interactions?.requests.get(threadId) ?? [], ...(checkpoints.has(threadId) ? { checkpoints: checkpoints.get(threadId) } : {}), ...(latest?.usage.get(threadId) ?? {}) });
   const chunk = (ws: FixtureSocket, id: string, value: unknown) => ws.send(JSON.stringify({ _tag: 'Chunk', requestId: id, values: [value] }));
   const exit = (ws: FixtureSocket, id: string, value: unknown) => ws.send(JSON.stringify({ _tag: 'Exit', requestId: id, exit: { _tag: 'Success', value } }));
-  const fail = (ws: FixtureSocket, id: string, message: string) => ws.send(JSON.stringify({ _tag: 'Exit', requestId: id,
-    exit: { _tag: 'Failure', cause: [{ _tag: 'Fail', error: { message } }] } }));
+  const fail = (ws: FixtureSocket, id: string, error: string | object) => ws.send(JSON.stringify({ _tag: 'Exit', requestId: id,
+    exit: { _tag: 'Failure', cause: [{ _tag: 'Fail', error: typeof error === 'string' ? { message: error } : error }] } }));
   const publish = () => {
     for (const [ws, subs] of subscriptions) for (const [id, sub] of subs) {
       if (sub.tag === 'orchestration.subscribeShell') chunk(ws, id, { kind: 'snapshot', snapshot: shellSnapshot(sub.omitIdleSubagents) });

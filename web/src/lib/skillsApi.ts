@@ -207,6 +207,7 @@ const describeSharedLibrary = (value: unknown): SharedLibrary => {
 function parseBotSkills(value: unknown): BotSkills {
   if (!isRecord(value) || typeof value.available !== "boolean") throw new Error("Couldn't check this Bot's workspace.");
   if (!value.available) return { available: false, reason: value.reason === "remote" ? "remote" : "unsupported", skills: [], incomplete: false, canonical: [], manifestError: false, shared: [], sharedIncomplete: false };
+  const effective = describeEffective(value.effective);
   return {
     available: true,
     skills: Array.isArray(value.skills) ? value.skills.flatMap((entry) => describeSkill(entry) ?? []) : [],
@@ -215,7 +216,7 @@ function parseBotSkills(value: unknown): BotSkills {
     manifestError: value.manifestError === true,
     shared: Array.isArray(value.shared) ? value.shared.flatMap((entry) => describeSharedBotSkill(entry) ?? []) : [],
     sharedIncomplete: value.sharedIncomplete === true,
-    ...(describeEffective(value.effective) ? { effective: describeEffective(value.effective)! } : {}),
+    ...(effective ? { effective } : {}),
   };
 }
 

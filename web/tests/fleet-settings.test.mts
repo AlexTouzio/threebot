@@ -195,6 +195,28 @@ test("a paired machine that stops answering leaves the switcher, so this machine
   assert.deepEqual(rows(), ["docs"]);
 });
 
+test("Apps only offers sign-in for conversations owned by the selected machine, even with matching thread IDs", async () => {
+  mcpGateway();
+  const item = (server: string) => ({ id: "n", threadId: "same", providerThreadId: "p%3A1", type: "system_notice", mcpSignIn: { server }, updatedAt: "2026-01-01T10:00:00Z" });
+  useApp.setState({ machines: [mac, nas], bots: {
+    here: { slug: "here", name: "Here", mainThreadId: "same" },
+    there: { slug: "there", name: "There", mainThreadId: "same", activeEnvironmentId: "env-nas" },
+  }, threadData: { same: { items: { n: item("local-notes") } }, "environment:env-nas:same": { items: { n: item("remote-notes") } } } });
+  const answer = gateway;
+  gateway = (request) => request.url.includes("/sign-in/start") ? { authorizationUrl: "https://id.test/page" } : answer(request);
+  await render(h(McpServersPane));
+  assert.match(host.textContent, /local-notes/);
+  assert.doesNotMatch(host.textContent, /remote-notes/);
+  await click(byText('[role="radio"]', "NAS"));
+  assert.match(host.textContent, /remote-notes/);
+  assert.doesNotMatch(host.textContent, /local-notes/);
+  await click(byText("button", "Sign in"));
+  assert.deepEqual(writes(), [["POST", "/api/mcp/sign-in/start?environmentId=env-nas", { threadId: "same", providerThreadId: "p%3A1", server: "remote-notes" }]]);
+  assert.ok(labelled("Address after approving"));
+  await click(byText('[role="radio"]', "Air M5 · this machine"));
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+});
+
 test("the MCP Gateway signs a server in and out from its row, on the machine that is showing", async () => {
   const store = mcpGateway();
   useApp.setState({ machines: [mac, nas] });

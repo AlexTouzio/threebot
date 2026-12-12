@@ -199,7 +199,7 @@ async function collect(harnessFolders: Record<Harness, readonly string[]>, base:
 }
 
 /** Rows group by origin and name; a turned-off copy keeps its own row so a surviving copy is never hidden. */
-const rowKey = (copy: { origin: SkillOrigin; slug: string }, off = false) => `${copy.origin} ${copy.slug}${off ? " off" : ""}`;
+const rowKey = (copy: { origin: SkillOrigin; slug: string }, off = false) => `${copy.origin}\u0000${copy.slug}${off ? "\u0000off" : ""}`;
 
 /**
  * Every skill a new session for this Bot loads, by the folders its harnesses read.
@@ -271,7 +271,7 @@ export async function resolveEffectiveSkills(options: EffectiveSkillsOptions): P
     // A skill turned off for this Bot is not a candidate, so whatever the harness would load instead wins.
     if (copy.enforcement === "enforced" && disabled.has(copy.slug)) continue;
     for (const harness of copy.harnesses) {
-      const key = `${harness} ${copy.slug}`;
+      const key = `${harness}\u0000${copy.slug}`;
       if (!winners.has(key)) winners.set(key, copy);
     }
   }
@@ -287,7 +287,7 @@ export async function resolveEffectiveSkills(options: EffectiveSkillsOptions): P
       else rows.set(key, { ...copy, disabled: true });
       continue;
     }
-    const won = copy.harnesses.filter((harness) => winners.get(`${harness} ${copy.slug}`) === copy);
+    const won = copy.harnesses.filter((harness) => winners.get(`${harness}\u0000${copy.slug}`) === copy);
     if (won.length > 0) {
       // One name from one origin is one row, however many of its folders load it.
       const existing = rows.get(key);
@@ -297,7 +297,7 @@ export async function resolveEffectiveSkills(options: EffectiveSkillsOptions): P
     }
     // A copy another source replaced everywhere it was loaded: reported, never silently dropped.
     if (!REPORTABLE_SHADOWS.includes(copy.origin)) continue;
-    const winner = winners.get(`${copy.harnesses[0]} ${copy.slug}`);
+    const winner = winners.get(`${copy.harnesses[0]}\u0000${copy.slug}`);
     shadowed.push({ ...copy, disabled: false, ...(winner ? { shadowedBy: winner.source } : {}) });
   }
 

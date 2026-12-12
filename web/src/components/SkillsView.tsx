@@ -119,7 +119,28 @@ type Part1Row =
   | { kind: "canonical"; key: string; category: "bot"; skill: CanonicalSkill; parts: string[] }
   | { kind: "shared"; key: string; category: "bot"; skill: SharedBotSkill; parts: string[] }
   | { kind: "loose"; key: string; category: "bot"; skill: BotSkill; parts: string[] }
+  | { kind: "effective"; key: string; category: "bot" | "global"; skill: EffectiveSkill; parts: string[] }
   | { kind: "provider"; key: string; category: "bot" | "global" | "unknown"; skill: ProviderSkill; parts: string[] };
+
+/** Match metadata to the disk copy it describes. Provider reports have no reliable path and keep their commands. */
+function addSkillOrigins(rows: Part1Row[], skills: EffectiveSkill[], t: TranslateFn) {
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  const origins = new Map<string, EffectiveSkill>();
+  for (const skill of skills) {
+    const managed = skill.enforcement === "enforced";
+    const key = managed ? `${skill.origin === "shared" ? "shared" : "canonical"}:${skill.slug}` : `loose:${skill.source}/${skill.slug}`;
+    const row = byKey.get(key);
+    const parts = [skill.slug, skill.title, skill.description, skill.source, t(ORIGIN_LABEL_KEYS[skill.origin]), ...skill.harnesses];
+    if (row) {
+      origins.set(row.key, skill);
+      row.parts.push(...parts);
+    } else {
+      const global = skill.origin === "user" || skill.origin === "plugin" || skill.origin === "harness";
+      rows.push({ kind: "effective", key: `effective:${skill.origin}:${skill.slug}${skill.disabled ? ":off" : ""}`, skill, category: global ? "global" : "bot", parts });
+    }
+  }
+  return origins;
+}
 
 /**
  * The skills a provider reports, plus what a Bot's own workspace holds on disk. Each source reads,
@@ -287,6 +308,8 @@ export function SkillsView(props: SkillsViewProps) {
     ...providerWide.map((skill): Part1Row => ({ kind: "provider", key: `provider:${skill.key}`, category: "global", skill, parts: [skill.name, skill.title, skill.description, skill.provider, skill.scope] })),
     ...unsplit.filter(() => props.mode === "bot").map((skill): Part1Row => ({ kind: "provider", key: `provider:${skill.key}`, category: "unknown", skill, parts: [skill.name, skill.title, skill.description, skill.provider, skill.scope] })),
   ];
+  const effective = local?.available ? local.effective : undefined;
+  const origins = addSkillOrigins(part1Rows, effective?.skills ?? [], t);
   const presentCategories = [...new Set(part1Rows.map((row) => row.category))];
   const showFilters = props.mode === "bot" && presentCategories.length >= 2;
   const activeFilter: Part1Filter = showFilters && (filter === "all" || presentCategories.includes(filter)) ? filter : "all";
@@ -652,37 +675,31 @@ export function SkillsView(props: SkillsViewProps) {
 
   const rowFailureFor = (key: string) => rowFailure?.key === key ? <small role="alert" className="skills-row-error">{rowFailure.message}</small> : null;
 
-  /** What a new session loads, and whether Threebot can stop this Bot loading it or only advise. */
-  const renderEffectiveSection = () => {
-    const effective = local?.available ? local.effective : undefined;
-    if (!effective || effective.skills.length === 0) return null;
-    return <Section title={t("bots.skills.effectiveTitle")} note={`${t("bots.skills.effectiveNote")} ${t("bots.skills.effectiveEnforcedNote")}`}>
-      <ul className="skills-list">{effective.skills.map((skill) => {
-        const busy = policy?.key === skill.slug;
-        const enforced = skill.enforcement === "enforced";
-        const rowKey = `effective:${skill.origin}:${skill.slug}${skill.disabled ? ":off" : ""}`;
-        return <li className="skill-row" key={rowKey} data-skill-row={rowKey}>
-          <div>
-            <strong>{skill.title}</strong>
-            {skill.description && <p>{skill.description}</p>}
-            <small className="skills-source skill-meta">
-              <span>{t(ORIGIN_LABEL_KEYS[skill.origin])}</span>
-              <span className="skills-destination">{skill.source}</span>
-              <span>{skill.harnesses.map((harness) => EFFECTIVE_HARNESS_NAMES[harness]).join(", ")}</span>
-            </small>
-            {rowFailureFor(`policy:${skill.slug}`)}
-          </div>
-          <div className="skill-actions max-sm:ml-0 max-sm:w-full">
-            <Pill variant="soft" className="max-sm:min-h-11 shrink-0">{enforced ? t("bots.skills.loadEnforced") : t("bots.skills.loadSuggested")}</Pill>
-            {skill.disabled && <Pill variant="soft" className="max-sm:min-h-11 shrink-0">{t("bots.skills.disabled")}</Pill>}
-            {enforced && <span className="skill-switch"><Switch checked={!skill.disabled} label={t("bots.skills.loadInBot", { title: skill.title })} busy={busy} disabled={busy || anyBusy} onChange={(next) => void setDisabled(skill, !next)} /></span>}
-          </div>
-        </li>;
-      })}</ul>
-    </Section>;
-  };
+  const originNote = (skill: EffectiveSkill) => <>
+    <span>{t(ORIGIN_LABEL_KEYS[skill.origin])}</span>
+    {skill.origin !== "shared" && <span className="skills-destination">{skill.source}</span>}
+    <span>{skill.harnesses.map((harness) => EFFECTIVE_HARNESS_NAMES[harness]).join(", ")}</span>
+    <span>{t(skill.enforcement === "enforced" ? "bots.skills.loadEnforced" : "bots.skills.loadSuggested")}</span>
+    {skill.disabled && <span>{t("bots.skills.disabled")}</span>}
+  </>;
+  const policySwitch = (skill: EffectiveSkill) => skill.enforcement === "enforced" && <span className="skill-switch">
+    <Switch checked={!skill.disabled} label={t("bots.skills.loadInBot", { title: skill.title })} busy={policy?.key === skill.slug} disabled={anyBusy} onChange={(next) => void setDisabled(skill, !next)} />
+  </span>;
 
   const renderPart1Row = (row: Part1Row) => {
+    const origin = origins.get(row.key);
+    if (row.kind === "effective") {
+      const { skill } = row;
+      return <li className="skill-row" key={row.key} data-skill-row={row.key}>
+        <div>
+          <strong>{skill.title}</strong>
+          {skill.description && <p>{skill.description}</p>}
+          <small className="skills-source skill-meta">{originNote(skill)}</small>
+          {skill.enforcement === "enforced" && rowFailureFor(`policy:${skill.slug}`)}
+        </div>
+        {policySwitch(skill)}
+      </li>;
+    }
     if (row.kind === "canonical") {
       const skill = row.skill;
       const { behind, settled, pending } = targetNotes(skill.targets);
@@ -698,11 +715,12 @@ export function SkillsView(props: SkillsViewProps) {
           <small className="skills-source skill-meta">
             <span className="skill-origin-icon" aria-hidden="true"><BotIcon size={14} /></span>
             <SyncedHarnessIcons targets={skill.targets} />
-            <span>{t("bots.skills.thisBot")}</span>
-            <span className="skills-targets">{notesBlock(skill.slug, skill.title, manifestError ? t("bots.skills.manifestPaused") : null, settled, behind)}</span>
+            {origin ? originNote(origin) : <span>{t("bots.skills.thisBot")}</span>}
+            {!origin?.disabled && <span className="skills-targets">{notesBlock(skill.slug, skill.title, manifestError ? t("bots.skills.manifestPaused") : null, settled, behind)}</span>}
             {sharedEntry?.overriddenByBot && <span className="skills-destination">{t("bots.skills.botOverridesShared")}</span>}
           </small>
           {rowFailureFor(`sync:${skill.slug}`)}
+          {rowFailureFor(`policy:${skill.slug}`)}
           {rowFailureFor(`promote:${skill.slug}`)}
           {replaceFailuresFor(skill.slug, skill.targets)}
           {renderConfirm(confirm?.kind === "replace" && confirm.slug === skill.slug && skill.targets.some((target) => target.destination === confirm.destination), t("bots.skills.replaceSymlinkConfirm", { path: confirm?.kind === "replace" ? confirm.destination : "" }), replaceBusy)}
@@ -711,7 +729,8 @@ export function SkillsView(props: SkillsViewProps) {
           {inLibrary
             ? <span className="skill-meta">{t("bots.skills.alreadyInShared")}</span>
             : local?.available && <Pill variant="soft" className="max-sm:min-h-11" aria-label={t("bots.skills.addToSharedFor", { title: skill.title })} disabled={promotingBusy || anyBusy} onClick={() => void promote(skill)}>{promotingBusy ? <Spinner /> : null}{t("bots.skills.addToShared")}</Pill>}
-          {pending && !manifestError && <Pill variant="soft" className="max-sm:min-h-11" aria-label={t("bots.skills.retrySyncFor", { title: skill.title })} disabled={busy || anyBusy} onClick={() => void retrySync(skill.slug, skill.title, `sync:${skill.slug}`)}>{busy ? <Spinner /> : null}{t("bots.skills.retrySync")}</Pill>}
+          {pending && !origin?.disabled && !manifestError && <Pill variant="soft" className="max-sm:min-h-11" aria-label={t("bots.skills.retrySyncFor", { title: skill.title })} disabled={busy || anyBusy} onClick={() => void retrySync(skill.slug, skill.title, `sync:${skill.slug}`)}>{busy ? <Spinner /> : null}{t("bots.skills.retrySync")}</Pill>}
+          {origin && policySwitch(origin)}
         </div>
       </li>;
     }
@@ -729,17 +748,21 @@ export function SkillsView(props: SkillsViewProps) {
           <small className="skills-source skill-meta">
             <span className="skill-origin-icon" aria-hidden="true"><Library size={14} /></span>
             {skill.availability === "available" && <SyncedHarnessIcons targets={skill.targets} />}
-            <span>{t("bots.skills.sharedLibraryLabel")}</span>
-            <span className="skills-targets">{note ?? notesBlock(skill.slug, skill.title, manifestError ? t("bots.skills.manifestPaused") : null, settled, behind)}</span>
+            {origin ? originNote(origin) : <span>{t("bots.skills.sharedLibraryLabel")}</span>}
+            {!origin?.disabled && <span className="skills-targets">{note ?? notesBlock(skill.slug, skill.title, manifestError ? t("bots.skills.manifestPaused") : null, settled, behind)}</span>}
           </small>
           {rowFailureFor(`sync-shared:${skill.slug}`)}
+          {rowFailureFor(`policy:${skill.slug}`)}
           {rowFailureFor(`toggle:${bot?.slug}:${skill.slug}`)}
           {replaceFailuresFor(skill.slug, skill.targets)}
           {renderConfirm(confirm?.kind === "replace" && confirm.slug === skill.slug && skill.targets.some((target) => target.destination === confirm.destination), t("bots.skills.replaceSymlinkConfirm", { path: confirm?.kind === "replace" ? confirm.destination : "" }), replaceBusy)}
         </div>
         <div className="skill-actions max-sm:ml-0 max-sm:w-full">
-          <span className="skill-switch"><Switch checked={skill.enabled} label={bot ? t("bots.skills.useSkillInBot", { title: skill.title, bot: bot.name }) : skill.title} busy={togglingBusy} disabled={togglingBusy || anyBusy} onChange={(next) => void toggleShared(bot?.slug ?? "", skill.slug, skill.title, next, row.key)} /></span>
-          {pending && skill.availability === "available" && !manifestError && <Pill variant="soft" className="max-sm:min-h-11" aria-label={t("bots.skills.retrySyncFor", { title: skill.title })} disabled={busy || anyBusy} onClick={() => void retrySync(skill.slug, skill.title, `sync-shared:${skill.slug}`)}>{busy ? <Spinner /> : null}{t("bots.skills.retrySync")}</Pill>}
+          {origin ? <>
+            <Pill variant="ghost" aria-label={t("bots.skills.removeFromBot", { title: skill.title })} disabled={anyBusy} onClick={() => void toggleShared(bot?.slug ?? "", skill.slug, skill.title, false, row.key)}>{t("common.remove")}</Pill>
+            {policySwitch(origin)}
+          </> : <span className="skill-switch"><Switch checked={skill.enabled} label={bot ? t("bots.skills.useSkillInBot", { title: skill.title, bot: bot.name }) : skill.title} busy={togglingBusy} disabled={togglingBusy || anyBusy} onChange={(next) => void toggleShared(bot?.slug ?? "", skill.slug, skill.title, next, row.key)} /></span>}
+          {pending && !origin?.disabled && skill.availability === "available" && !manifestError && <Pill variant="soft" className="max-sm:min-h-11" aria-label={t("bots.skills.retrySyncFor", { title: skill.title })} disabled={busy || anyBusy} onClick={() => void retrySync(skill.slug, skill.title, `sync-shared:${skill.slug}`)}>{busy ? <Spinner /> : null}{t("bots.skills.retrySync")}</Pill>}
         </div>
       </li>;
     }
@@ -754,6 +777,7 @@ export function SkillsView(props: SkillsViewProps) {
           <strong>{skill.title}</strong>
           {skill.description && <p>{skill.description}</p>}
           <HarnessIcons drivers={folderHarnessDrivers(skill.folder)} />
+          {origin && <small className="skills-source skill-meta">{originNote(origin)}</small>}
           <small className="skills-source">{canShare ? shareNote(skill, harness, t) : sourceNote(skill, harness, t)}</small>
           {rowFailureFor(key)}
           {renderConfirm(isConfirming, t("bots.skills.copySkillConfirm", { folder: skill.folder, slug: skill.name }), busy)}
@@ -856,8 +880,8 @@ export function SkillsView(props: SkillsViewProps) {
     {props.mode === "bot" ? <>
       {props.onBack && <button type="button" aria-label={t("bots.skills.backToDetails")} className="skills-back min-h-11 items-center gap-1.5 rounded-full pr-3 pl-1.5 text-[13.5px] text-muted hover:text-fg" onClick={props.onBack}><ArrowLeft size={16} /> {t("common.back")}</button>}
       <h2 ref={props.headingRef} tabIndex={-1} className="skills-title">{t("bots.skills.title")}</h2>
-      <p className="skills-subtitle">{t("bots.skills.subtitleBot")}</p>
-      <p className="skills-note">{t("bots.skills.isolationNote")}</p>
+      <p className="skills-subtitle">{t(effective ? "bots.skills.effectiveNote" : "bots.skills.subtitleBot")}</p>
+      <p className="skills-note">{t(effective ? "bots.skills.effectiveEnforcedNote" : "bots.skills.isolationNote")}</p>
     </> : <p className="skills-subtitle">{t("bots.skills.subtitleOverview")}</p>}
     <div className="skills-controls">
       <label className="skills-search"><Search size={17} /><input aria-label={t("bots.skills.searchLabel")} placeholder={t("bots.skills.searchLabel")} autoComplete="off" className="max-sm:min-h-11" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
@@ -869,7 +893,7 @@ export function SkillsView(props: SkillsViewProps) {
     {providerError && <p role="alert" className="skills-alert">{providerError} <Pill variant="soft" className="max-sm:min-h-11" onClick={() => setProviderAttempt((count) => count + 1)}>{t("common.retry")}</Pill></p>}
     {props.mode === "overview" && libraryError && <p role="alert" className="skills-alert">{libraryError} <Pill variant="soft" className="max-sm:min-h-11" onClick={() => setLibraryAttempt((count) => count + 1)}>{t("common.retry")}</Pill></p>}
     {bot && local?.available === false && local.reason === "remote" && <p className="skills-note">{t("bots.skills.remoteNote")}</p>}
-    {bot && local?.available && (local.incomplete || local.sharedIncomplete) && <p className="skills-note">{t("bots.skills.incompleteNote")}</p>}
+    {bot && local?.available && (local.incomplete || local.sharedIncomplete || effective?.incomplete) && <p className="skills-note">{t("bots.skills.incompleteNote")}</p>}
     {bot && manifestError && <p role="alert" className="skills-alert">{t("bots.skills.manifestNote")}</p>}
     {bot && !currentInstance && <p className="skills-note">{t("bots.skills.noProviderNote")}</p>}
     {props.mode === "overview" ? <>
@@ -881,7 +905,6 @@ export function SkillsView(props: SkillsViewProps) {
           .filter(([value]) => value === "all" || presentCategories.includes(value as "bot" | "global" | "unknown"))
           .map(([value, label]) => <button key={value} type="button" aria-pressed={activeFilter === value} onClick={() => setFilter(value)}>{label}</button>)}
       </div>}
-      {renderEffectiveSection()}
       {shownPart1.length > 0 && <Section title={t("bots.skills.part1Title")}><ul className="skills-list">{shownPart1.map(renderPart1Row)}</ul></Section>}
       {showPart2 && <Section title={<><span className="skill-origin-icon" aria-hidden="true"><Library size={15} /></span>{t("bots.skills.availableFromShared")}</>} note={t("bots.skills.availableFromSharedSubtitle")}>
         {shownAvailableShared.length > 0

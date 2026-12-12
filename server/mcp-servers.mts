@@ -5,6 +5,8 @@
 
 import { McpVerifyError, verifyMcpServer as probeMcpServer, type VerifyServer, type VerifyValue } from "./mcp-verify.mts";
 import { safeMcpIcon } from "../shared/mcp-icon.mts";
+import { readSignInComplete, readSignInStart } from "../shared/mcp-sign-in.mts";
+import { isT3Timeout } from "./t3rpc.mts";
 
 /** A value as the app sees it: plain text, or a secret it can only know is there. */
 export type McpValue = string | { stored: boolean };
@@ -47,6 +49,23 @@ const within = <T,>(work: Promise<T>, ms: number): Promise<T | undefined> => {
 };
 
 const failure = (message: string, status = 400) => Object.assign(new Error(message), { status });
+
+/** Expected T3 refusals need an action, not a bad-gateway response that a proxy can replace. */
+function signInFailure(error: unknown, step: "start" | "complete") {
+  const message = (error as Error)?.message;
+  if (isT3Timeout(error) || message === "T3 timed out") return failure("T3 Code didn't answer in time.", 504);
+  try {
+    const parsed = JSON.parse(message);
+    const detail = parsed?._tag === "ProviderMcpSignInError" && parsed.detail;
+    // Keep T3's instructions, never an exception, callback address or credential.
+    if (typeof detail === "string" && detail.length > 0 && detail.length <= 400 && !/[\r\n]|:\/\/|[?&=]|\bBearer\s/i.test(detail)) {
+      if (detail.startsWith("The agent session has ended")) return failure(detail, 409);
+      if (/^Start the sign-in .* again\.|\. Start again\.$/.test(detail)) return failure(detail, 410);
+      return failure(detail, 422);
+    }
+  } catch { /* An untyped RPC error can contain the request. */ }
+  return failure(step === "start" ? "Couldn't start the sign-in." : "Couldn't finish the sign-in.", 502);
+}
 
 /** T3's rule for a server name: every provider accepts it as a key and tool prefix. */
 export function validServerName(name: string) {
@@ -228,8 +247,25 @@ export function createMcpServers({ rpc, envRpc, mcpTool, directMachines, resolve
   mcpTool: McpTool;
   directMachines?: () => Promise<Array<{ environmentId: string; label: string; local: boolean; route: string; status: string }>>;
 }) {
-  const callRpc = (environmentId: string | null | undefined, tag: string, payload: object) =>
-    environmentId && environmentId !== "local" && envRpc ? envRpc(environmentId, tag, payload) : rpc(tag, payload);
+  const callRpc = async (environmentId: string | null | undefined, tag: string, payload: object) => {
+    if (!environmentId || environmentId === "local") return rpc(tag, payload);
+    if (!envRpc) throw failure("That machine isn't connected.", 503);
+    return envRpc(environmentId, tag, payload);
+  };
+
+  async function signInStep(environmentId: string | null | undefined, method: "provider.mcpSignIn" | "mcpGateway.signIn", step: "start" | "complete", payload: object) {
+    try {
+      const result = await callRpc(environmentId, `${method}.${step}`, payload);
+      return step === "start" ? readSignInStart(result) : readSignInComplete(result);
+    } catch (error) {
+      // The environment router can reject a missing or disconnected pairing before the RPC runs.
+      const status = (error as { status?: number })?.status;
+      if (environmentId && environmentId !== "local" && (status === 403 || status === 503)) {
+        throw failure("Check the connection to this machine in Settings → Machines.", 503);
+      }
+      throw signInFailure(error, step);
+    }
+  }
 
   async function settings(environmentId?: string | null) {
     const value = await callRpc(environmentId, "server.getSettings", {}).catch(() => null) ?? (await callRpc(environmentId, "server.getConfig", {}).catch(() => null))?.settings;
@@ -375,15 +411,11 @@ const viewProjectServers = (servers: T3Servers = {}) =>
     const envId = input?.environmentId;
     // T3 names the server `server` (McpGatewayServerInput); `name` stays for a T3 Code from before that.
     const target = { server: serverName, name: serverName };
-    if (step === "start") {
-      const res = await callRpc(envId, "mcpGateway.signIn.start", target);
-      return { authorizationUrl: typeof res?.authorizationUrl === "string" ? res.authorizationUrl : null, signedInAt: res?.signedInAt ?? null };
-    }
+    if (step === "start") return signInStep(envId, "mcpGateway.signIn", step, target);
     if (step === "complete") {
       const callbackUrl = String(input?.callbackUrl ?? "").trim();
       if (!callbackUrl || callbackUrl.length > 16_384) throw failure("Paste the address the sign-in page ended on.");
-      const res = await callRpc(envId, "mcpGateway.signIn.complete", { ...target, callbackUrl });
-      return { signedInAt: res?.signedInAt ?? null };
+      return signInStep(envId, "mcpGateway.signIn", step, { ...target, callbackUrl });
     }
     await callRpc(envId, "mcpGateway.signOut", target);
     return { signedOut: true };
@@ -512,18 +544,10 @@ const viewProjectServers = (servers: T3Servers = {}) =>
     if (step === "check") {
       try {
         const result = await callRpc(envId, "provider.mcpSignIn.complete", { ...payload, callbackUrl: UNPARSEABLE_ADDRESS });
-        return { signedIn: true, signedInAt: result?.signedInAt ?? null };
+        return { signedIn: true, ...readSignInComplete(result) };
       } catch { return { signedIn: false, signedInAt: null }; }
     }
-    try {
-      const result = await callRpc(envId, `provider.mcpSignIn.${step}`, payload);
-      return step === "start" ? { authorizationUrl: typeof result?.authorizationUrl === "string" ? result.authorizationUrl : null, signedInAt: result?.signedInAt ?? null } : { signedInAt: result?.signedInAt ?? null };
-    } catch (error) {
-      // T3's own message never carries the callback URL, codes or tokens; anything else stays generic.
-      let detail = "";
-      try { const parsed = JSON.parse(String((error as Error)?.message ?? "")); if (parsed?._tag === "ProviderMcpSignInError") detail = String(parsed.detail ?? ""); } catch { /* not T3's sign-in error */ }
-      throw failure(detail || (step === "start" ? `Couldn't start the sign-in to ${server}.` : `Couldn't finish the sign-in to ${server}.`), 502);
-    }
+    return signInStep(envId, "provider.mcpSignIn", step, payload);
   }
 
   return { list, save, saveProject, verify, effective, linked, signIn, gatewayServers, icons, gatewaySignIn, syncToFleet };

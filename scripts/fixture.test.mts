@@ -1442,7 +1442,9 @@ test('mcp: the gateway manages T3 MCP servers, keeps secrets write-only and read
     const done = await call('/api/mcp/sign-in/complete', 'POST', { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar', callbackUrl: 'http://localhost:4567/callback?code=fixture-code&state=s' });
     assert.equal(done.status, 200); assert.equal(done.body.signedInAt, '2026-01-01T12:05:00.000Z');
     const bad = await call('/api/mcp/sign-in/complete', 'POST', { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar', callbackUrl: 'http://localhost:4567/callback?error=denied' });
-    assert.equal(bad.status, 502); assert.match(bad.body.error, /Couldn't finish the sign-in to calendar/);
+    assert.equal(bad.status, 422); assert.match(bad.body.error, /sign-in to calendar was declined/);
+    const ended = await call('/api/mcp/sign-in/start', 'POST', { threadId: 'thread-alpha', providerThreadId: 'ended%3Athread', server: 'calendar' });
+    assert.equal(ended.status, 409); assert.match(ended.body.error, /Send a message, then sign in again/);
     assert.deepEqual((await inspect()).signIns.map((entry: Json) => entry.step), ['gateway-start', 'start', 'complete']);
     assert.equal((await inspect()).signIns[0].server, 'calendar', 'the gateway names the server as T3 asks');
     const target = { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar' };

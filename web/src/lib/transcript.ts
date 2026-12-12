@@ -5,11 +5,13 @@ import { botDelivery, shortToolName } from "./botMessages";
 import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRequests";
 import { parseReply, type ReplyQuote } from "./reply";
 import { startsDay } from "./messageTime";
-import type { McpSignInNotice } from "./mcp";
+import { signInNotice, type McpSignInNotice } from "./mcp";
 import { KNOWN_ITEM_TYPES, askedHere, cardState, compactionLine, isUnknownRequest, notificationLine } from "./t3Cards";
 import { stableEntries } from "./sameEntry";
 import { toToolCallSummary, type ToolCallSummary } from "./toolCalls";
 import type { WorkflowView } from "./t3Extensions";
+import { en } from "../../../shared/i18n/en.mts";
+import type { MessageKey, TranslateFn } from "../../../shared/i18n/types.mts";
 
 export { stableEntries };
 export type { ToolCallSummary };
@@ -69,6 +71,7 @@ type Ctx = {
   threadTitle?: (threadId: string) => string | undefined;
   /** The T3 thread shown (no machine prefix): a card from another thread (a fork's inherited one) is answered there. */
   threadId?: string;
+  environmentId?: string;
   /** Whether to include grouped tool/command call rows in the built timeline (defaults to true for direct callers). */
   includeToolCalls?: boolean;
 };
@@ -275,15 +278,17 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
       case "secret_request":
         out.push({ kind: "secret", id: i.id, item: i });
         break;
-      case "system_notice":
-        // T3 Code's notice that an agent session needs an MCP server signed in.
-        if (typeof i.mcpSignIn?.server === "string" && typeof i.providerThreadId === "string") {
-          out.push({ kind: "mcp-sign-in", id: i.id, notice: { threadId: i.threadId, providerThreadId: i.providerThreadId, server: i.mcpSignIn.server, at: i.startedAt ?? i.updatedAt, itemId: i.id } });
+      case "system_notice": {
+        // A fork can carry a notice from its parent. Only the original conversation owns the action.
+        const notice = signInNotice(i, ctx.environmentId);
+        if (notice && (!ctx.threadId || askedHere(i, ctx.threadId))) {
+          out.push({ kind: "mcp-sign-in", id: i.id, notice });
         } else if (typeof i.message === "string" && i.message.trim()) {
           // T3 shows every notice in its work log; one without a level predates levels and is a warning.
           out.push({ kind: "timeline", id: i.id, at: i.startedAt ?? i.updatedAt, icon: "notice", text: i.message.trim(), ...(i.level === "error" ? { tone: "danger" as const } : {}) });
         }
         break;
+      }
       case "link_request":
       case "handoff_request":
       case "feedback_request":
@@ -621,44 +626,58 @@ function hasImage(i: TurnItem) {
 }
 
 // ---------- working status ----------
-const THINKING = ["Thinking it through", "Mulling it over", "Putting it together"];
-const GENERIC = ["Working on it", "Making progress", "Chipping away", "Getting it done"];
-const PHRASES: [RegExp, string[]][] = [
-  [/^preview_|browser|computer/, ["Working on your computer", "Clicking around", "Clicking through pages"]],
-  [/web_search|web_fetch|search/, ["Searching the web", "Digging around"]],
-  [/schedule_task|scheduled_task/, ["Setting up a routine"]],
-  [/delegate_task|t3_thread_launch|t3_thread_send|task_status/, ["Checking with another Bot"]],
-  [/request_secret/, ["Needs your input"]],
-  [/vault_save/, ["Saving to your Vault"]],
-  [/vault_fill/, ["Signing in"]],
-  [/^executor|mcp/, ["Working in a connected app"]],
-  [/read|file/, ["Reading the file", "Doing some reading"]],
+const THINKING: MessageKey[] = ["chat.activity.thinking", "chat.activity.considering", "chat.activity.assembling"];
+const GENERIC: MessageKey[] = ["chat.activity.working", "chat.activity.progress", "chat.activity.continuing", "chat.activity.finishing"];
+const SEARCHING: MessageKey[] = ["chat.activity.web", "chat.activity.looking"];
+const CONNECTED_APP: MessageKey[] = ["chat.activity.app"];
+const PHRASES: [RegExp, MessageKey[]][] = [
+  [/^preview_|browser|computer/, ["chat.activity.computer", "chat.activity.navigating", "chat.activity.pages"]],
+  [/web_search|web_fetch|search/, SEARCHING],
+  [/schedule_task|scheduled_task/, ["chat.activity.routine"]],
+  [/delegate_task|t3_thread_launch|t3_thread_send|task_status/, ["chat.activity.otherBot"]],
+  [/request_secret/, ["chat.activity.input"]],
+  [/vault_save/, ["chat.activity.vault"]],
+  [/vault_fill/, ["chat.activity.signIn"]],
+  [/^executor|mcp/, CONNECTED_APP],
+  [/read|file/, ["chat.activity.file", "chat.activity.reading"]],
 ];
 
 /** Candidate phrases for the live activity line; the chat rotates through them. */
-export function workingPhrases(items: TurnItem[], runId: string | null): string[] {
+export function workingPhrases(items: TurnItem[], runId: string | null, t: TranslateFn = (key) => en[key]): string[] {
+  return activityKeys(items, runId).map((key) => t(key));
+}
+
+function activityKeys(items: TurnItem[], runId: string | null): MessageKey[] {
   if (!runId) return THINKING;
-  const active = items.filter((i) => i.runId === runId).sort((a, b) => b.ordinal - a.ordinal);
-  const latest = active.find((i) => i.status === "running" || i.status === "inProgress" || i.status === "waiting") ?? active[0];
+  // This runs on every streamed update. Prefer live work, then the newest item, without sorting the transcript.
+  let newest: TurnItem | undefined, live: TurnItem | undefined;
+  for (const item of items) {
+    if (item.runId !== runId) continue;
+    if (!newest || item.ordinal > newest.ordinal) newest = item;
+    if (item.status === "running" || item.status === "inProgress" || item.status === "waiting") {
+      if (!live || item.ordinal > live.ordinal) live = item;
+    }
+  }
+  const latest = live ?? newest;
   if (!latest) return THINKING;
   switch (latest.type) {
     case "reasoning":
       return THINKING;
     case "command_execution":
-      return latest.title === "Workspace ready" ? ["Getting ready"] : ["Running a few commands", "Waiting on results"];
+      return latest.title === "Workspace ready" ? ["chat.streaming.preparing"] : ["chat.activity.commands", "chat.activity.results"];
     case "file_change":
-      return /\.(ts|tsx|js|py|go|rs|sh|mjs)$/.test(String(latest.fileName ?? "")) ? ["Writing some code"] : ["Jotting it down"];
+      return /\.(ts|tsx|js|py|go|rs|sh|mjs)$/.test(String(latest.fileName ?? "")) ? ["chat.activity.code"] : ["chat.activity.notes"];
     case "web_search":
-      return ["Searching the web", "Digging around"];
+      return SEARCHING;
     case "file_search":
-      return ["Doing some reading", "Digging around"];
+      return ["chat.activity.reading", "chat.activity.looking"];
     case "subagent":
-      return ["Checking with another Bot", ...GENERIC];
+      return ["chat.activity.otherBot", ...GENERIC];
     case "assistant_message":
       return THINKING;
     case "dynamic_tool": {
       const fullName = toolName(latest);
-      if (/(?:^|[._-])executor(?:$|[._-])/.test(fullName)) return ["Working in a connected app"];
+      if (/(?:^|[._-])executor(?:$|[._-])/.test(fullName)) return CONNECTED_APP;
       const n = shortTool(fullName);
       return PHRASES.find(([re]) => re.test(n))?.[1] ?? GENERIC;
     }

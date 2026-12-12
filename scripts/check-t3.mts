@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { run } from "../server/release.mts";
+import { createMcpServers } from "../server/mcp-servers.mts";
 import { findT3Binary, provisionManagedT3, spawnCommand } from "../server/profile-t3-manager.mts";
 import { createRemoteBotOnEnvironment } from "../server/remote-bots.mts";
 import { createT3Adapter, firstStreamValue } from "../server/t3-adapter.mts";
@@ -32,6 +33,15 @@ async function check(client: T3Client, environmentId: string, root: string) {
   assert.equal((await adapter.getThreadProjection(threadId))?.thread?.projectId, projectId);
   assert.ok(Array.isArray((await adapter.getShellSnapshot(true)).threads), "Expected archived threads");
   console.log("Created a project, launched an empty thread and checked shell and thread projections");
+
+  // An empty thread has no agent session. This tests the real T3 refusal without
+  // contacting any app, opening an approval page or starting a model turn.
+  const mcp = createMcpServers({
+    rpc: (tag, payload) => client.call(tag, payload),
+    mcpTool: async () => assert.fail("Sign-in should only use T3 RPC"),
+  });
+  await assert.rejects(mcp.signIn("start", { threadId, providerThreadId: "test%3Aempty", server: "sample" }), { status: 409 });
+  console.log("Recognized a sign-in request without a live agent session");
 
   const body = "Threebot attachment check";
   const meta = { type: "file", name: "check.txt", mimeType: "text/plain", sizeBytes: Buffer.byteLength(body) };

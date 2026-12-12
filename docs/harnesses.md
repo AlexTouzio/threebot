@@ -43,18 +43,17 @@ it cannot enforce. When a provider reports a skill's scope, Threebot only separa
 from verified globals when the provider's snapshot for that workspace says so; anything else stays
 an unknown-origin provider report, and the globe marker is reserved for verified globals.
 
-### What a new session loads
+### Where a skill comes from
 
-Details › Skills lists every skill a new session for this Bot loads, with the folder each one came
-from: the Bot's own `.bot/skills/`, the shared library, the project (an adopted Bot's own harness
-folders), your user-level harness folders, a harness plugin, or the skills that harness ships with.
-The first source of a name wins, and a copy another one replaces is reported rather than hidden.
+Details › Skills shows skills found on disk alongside the provider’s own reports. Search by skill,
+folder or harness. Threebot checks each harness separately. If Claude finds a workspace copy and
+Codex finds a different copy in your home folder, you can see both. A file on disk does not guarantee
+that a running session has loaded it.
 
-The copies Threebot projects are enforced: turning one off for a Bot removes its copies from that
-Bot's harness folders, so the harness cannot load it there, and nothing outside that Bot's folder
-changes. Skills in your user-level folders, plugins and harness installs are loaded by the harness for
-every Bot it serves, so Details › Skills labels them **suggested only** and offers no switch that would
-claim otherwise.
+The switch on a **Managed** skill controls Threebot’s copies for this Bot. Turning it off keeps the
+original in `.bot/skills/` or the shared library. Files you added separately stay in place, so a
+same-named skill may still be available. **Read only** identifies copies Threebot leaves alone,
+including skills from your own folders, plugins and the harness itself.
 
 The shared library is validated exactly like a Bot's own canonical folder (no links, size and depth
 limits, valid slugs). A Bot's own `.bot/skills/<slug>/` always wins over a shared copy of the same

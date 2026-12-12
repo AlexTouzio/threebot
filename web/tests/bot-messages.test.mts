@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildOnce, entryChunk } from './support.mts';
+import { createTranslator } from '../../shared/i18n/format.mts';
+import es from '../../shared/i18n/locales/es.mts';
 const modules = ['botMessages','transcript','remarkBotLinks','navigation'].map(name=>fileURLToPath(new URL(`../src/lib/${name}.ts`,import.meta.url)));
 const bundle=await buildOnce({configFile:false,logLevel:'silent',plugins:[{name:'messages-test',resolveId:id=>id.endsWith('virtual:messages-test')?'\0messages-test':undefined,load:id=>id==='\0messages-test'?modules.map(path=>`export * from ${JSON.stringify(path)};`).join('\n'):undefined}],build:{ssr:'virtual:messages-test',write:false},ssr:{noExternal:true}});
 const entry=entryChunk(bundle);assert.ok(entry);
@@ -68,6 +70,16 @@ test('a question still waiting for an answer stays at the end, below what the Bo
  const after=item({id:'after',type:'assistant_message',text:'Here is the report',ordinal:3});
  const requests={'open-request':{id:'open-request',kind:'user-input',status:'pending'},'done-request':{id:'done-request',kind:'user-input',status:'resolved'}};
  assert.deepEqual(buildEntries([asked,answeredQ,after],{...ctx,requests}).filter(e=>e.kind!=='date').map(e=>e.id),['answered','after','asked']);
+});
+test('activity after an app notice stays in the chat language and prefers live work in this run',()=>{
+ const t=createTranslator('es',es);
+ const notice=item({type:'system_notice',status:'completed',ordinal:8});
+ const app=item({toolName:'mcp__executor__execute',status:'running',ordinal:6});
+ const stale=item({type:'web_search',status:'running',ordinal:5});
+ const otherRun=item({runId:'other',type:'reasoning',status:'running',ordinal:9});
+ assert.deepEqual(workingPhrases([notice,otherRun],'run',t),['Trabajando en ello','Avanzando','Paso a paso','Manos a la obra']);
+ assert.deepEqual(workingPhrases([notice,stale,otherRun,app],'run',t),['Usando una aplicación conectada']);
+ assert.ok(workingPhrases([notice,stale],'run',t).includes('Buscando en la web'));
 });
 test('Executor activity keeps its connected-app identity across runtime namespaces',()=>{
  for(const toolName of ['mcp__executor__execute','mcp__executor__search','executor.call','executor.describe']){

@@ -389,7 +389,34 @@ test("the view shares one heading ref and announces loading without moving focus
   assert.ok(status.className.includes("sr-only"), "the announcement is not shown as a line of text");
 });
 
-test("new sessions name each skill's origin, and only an enforced copy gets a control", async () => {
+test("a shared skill has one switch to pause it and a separate action to remove it from this Bot", async () => {
+  const skill = { slug: "notes", title: "Team notes", description: "" };
+  let disabled = false, enabled = true;
+  reply = (url, init) => {
+    if (url === "/api/bots/alpha/skills/policy") disabled = JSON.parse(String(init.body)).disabled;
+    else if (url === "/api/bots/alpha/skills/shared") enabled = JSON.parse(String(init.body)).enabled;
+    else if (url !== "/api/bots/alpha/skills") return new Response("{}", { status: 404 });
+    return Response.json({ available: true, skills: [], shared: [{ ...skill, enabled, availability: "available", targets: [], usedBy: [] }],
+      effective: { skills: enabled ? [{ ...skill, origin: "shared", source: "shared library", harnesses: ["codex"], enforcement: "enforced", disabled }] : [], incomplete: true } });
+  };
+  await openSkills();
+  const switches = () => host.querySelectorAll('li[data-skill-row="shared:notes"] [role="switch"]');
+  assert.equal(switches().length, 1);
+  assert.equal(sections()[0].rows.length, 1);
+  assert.match(text(), /This list may be incomplete/);
+  await click(switches()[0]); await settle();
+  assert.equal(disabled, true);
+  assert.equal(enabled, true);
+  assert.equal(switches()[0].getAttribute("aria-checked"), "false");
+  await click(switches()[0]); await settle();
+  assert.equal(disabled, false);
+  await click(host.querySelector('[aria-label="Remove Team notes from this Bot"]')); await settle();
+  assert.equal(enabled, false);
+  assert.equal(switches().length, 0);
+  assert.match(text(), /Team notes/);
+});
+
+test("disk origins share one searchable list with the existing controls, and only a managed copy gets a switch", async () => {
   const effective = {
     skills: [
       { slug: "demo", title: "Demo", description: "Owned by this Bot.", origin: "bot", source: ".bot/skills/demo", harnesses: ["claude", "codex"], enforcement: "enforced", disabled: false },
@@ -397,7 +424,8 @@ test("new sessions name each skill's origin, and only an enforced copy gets a co
     ],
     shadowed: [], incomplete: false,
   };
-  const answerWith = (skills) => Response.json({ available: true, skills: [], incomplete: false, effective: { ...effective, skills } });
+  const canonical = [{ slug: "demo", title: "Demo", description: "Owned by this Bot.", targets: [] }];
+  const answerWith = (skills) => Response.json({ available: true, skills: [], canonical, incomplete: false, effective: { ...effective, skills } });
   let policyBody = null;
   reply = (url, init) => {
     if (url === "/api/bots/alpha/skills") return answerWith(effective.skills);
@@ -405,7 +433,8 @@ test("new sessions name each skill's origin, and only an enforced copy gets a co
       policyBody = JSON.parse(String(init.body));
       // The managed copies leave, and the loose copy the harness still reads stays visible.
       return Response.json({
-        available: true, skills: [], incomplete: false,
+        available: true, skills: [localSkill(".claude/skills", "demo", "Independent copy")], incomplete: false,
+        canonical: [{ ...canonical[0], disabled: true, targets: [{ root: ".agents/skills", destination: ".agents/skills/demo", status: "pending" }] }],
         summary: { written: 0, unchanged: 0, deleted: 1, conflicts: 0 },
         effective: {
           ...effective,
@@ -420,24 +449,40 @@ test("new sessions name each skill's origin, and only an enforced copy gets a co
   };
 
   await openSkills();
-  assert.match(text(), /Loaded by new sessions/);
+  assert.deepEqual(sectionTitles(), ["This Bot's skills and harness skills"]);
   assert.match(text(), /This Bot's folder/);
   assert.match(text(), /Your harness folders/);
-  assert.match(text(), /Enforced/);
-  assert.match(text(), /Suggested only/);
-  const rows = sections().find((section) => section.title === "Loaded by new sessions")?.rows ?? [];
+  assert.match(text(), /Managed/);
+  assert.match(text(), /Read only/);
+  const rows = sections()[0].rows;
   assert.equal(rows.length, 2);
-  assert.match(rows[0], /Claude, Codex/, "a row names the harnesses that load it");
+  assert.match(rows[0], /Claude, Codex/);
+  const search = host.querySelector('[aria-label="Search skills"]');
+  await input(search, "codex");
+  assert.equal(sections()[0].rows.length, 1);
+  await input(search, "house");
+  assert.match(sections()[0].rows[0], /House style/);
+  assert.doesNotMatch(text(), /No skills match/);
+  await input(search, "nothing matches");
+  assert.deepEqual(sections(), []);
+  await input(search, "");
+  const filter = (label) => [...host.querySelectorAll(".skills-filters button")].find((item) => item.textContent === label);
+  await click(filter("Global"));
+  assert.equal(sections()[0].rows.length, 1);
+  assert.match(sections()[0].rows[0], /House style/);
+  await click(filter("All"));
 
   // The inherited copy has no switch: Threebot can label it, not turn it off for this Bot alone.
   const inherited = host.querySelector('li[data-skill-row="effective:user:house"]');
   assert.equal(inherited?.querySelector('[role="switch"]'), null);
-  const owned = host.querySelector('li[data-skill-row="effective:bot:demo"] [role="switch"]');
+  const owned = host.querySelector('li[data-skill-row="canonical:demo"] [role="switch"]');
   assert.equal(owned?.getAttribute("aria-checked"), "true");
   await click(owned); await settle();
   assert.deepEqual(policyBody, { slug: "demo", disabled: true });
-  assert.equal(host.querySelector('li[data-skill-row="effective:bot:demo:off"] [role="switch"]')?.getAttribute("aria-checked"), "false");
+  assert.equal(host.querySelector('li[data-skill-row="canonical:demo"] [role="switch"]')?.getAttribute("aria-checked"), "false");
+  assert.doesNotMatch(text(), /Retry sync/);
   // The surviving copy is its own row, not hidden behind the turned-off one.
-  assert.match(host.querySelector('li[data-skill-row="effective:bot:demo"]')?.textContent ?? "", /Demo workspace copy/);
+  assert.equal(sections()[0].rows.length, 3);
+  assert.match(host.querySelector('li[data-skill-row="loose:.claude\/skills/demo"]')?.textContent ?? "", /Independent copy/);
   assert.match(text(), /1 managed copy removed\./);
 });
