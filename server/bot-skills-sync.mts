@@ -945,7 +945,20 @@ export type SkillFolderFile = { path: string; text: string };
 
 /** A free folder name in `parent`: `foo_bar` and `foo-bar` both become `foo-bar`, the second as `foo-bar-2`. */
 async function freeSkillName(workspaceRoot: string, parent: string, base: string): Promise<string> {
-  const taken = async (name: string) => (await inspectPath(workspaceRoot, `${parent}/${name}`)).kind !== "missing";
+  const parentState = await inspectPath(workspaceRoot, parent);
+  if (parentState.kind === "symlink") throw failure(`${parentState.at} is a symbolic link.`, 409);
+  if (parentState.kind === "blocked") throw failure(`${parentState.at} is not a folder.`, 409);
+  if (parentState.kind === "file") throw failure(`${parent} is not a folder.`, 409);
+  if (parentState.kind === "missing") return base;
+  const taken = async (name: string) => {
+    const candidate = `${parent}/${name}`;
+    const state = await inspectPath(workspaceRoot, candidate);
+    if (state.kind === "missing") return false;
+    // A blocker in the parent path affects every suffix equally; fail instead of retrying forever.
+    if (state.kind === "symlink" && state.at !== candidate) throw failure(`${state.at} is a symbolic link.`, 409);
+    if (state.kind === "blocked" && state.at !== candidate) throw failure(`${state.at} is not a folder.`, 409);
+    return true;
+  };
   if (!(await taken(base))) return base;
   for (let n = 2; ; n++) {
     const stem = base.slice(0, Math.max(1, 62 - String(n).length)).replace(/[-_. ]+$/, "");
