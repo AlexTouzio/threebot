@@ -24,7 +24,7 @@ Follow these on every step. They are not optional.
 | `memories/MEMORY.md` (or a root `MEMORY.md` on older Hermes) | `memory/MEMORY.md` | Importer: automatic, each file once |
 | `memories/USER.md` (or a root `USER.md`) | `memory/notes/USER.md` for that Bot; facts every Bot needs go in `~/.threebot/bots/.botapp/shared-memory.md` | Importer copies it per Bot; move shared facts by hand |
 | `memories/*.md`, `memory/*.md` | `memory/notes/<name>.md` | Importer: automatic |
-| `skills/<name>/SKILL.md`, `skills/<category>/<name>/SKILL.md` (agentskills.io format) | `.bot/skills/<name>/SKILL.md`, projected to Claude, Codex, Antigravity and Pi | Importer copies `SKILL.md`; a name used in two categories gets the category as a prefix |
+| `skills/<name>/SKILL.md`, `skills/<category>/<name>/SKILL.md` (agentskills.io format) and the files beside them (`references/`, `scripts/`, `templates/`, …) | `.bot/skills/<name>/` whole — `SKILL.md` and its files — projected to Claude, Codex, Antigravity and Pi | Importer copies the folder: text, code and config files only, with secrets, links, `__pycache__`, `node_modules` and binaries left out; a name used in two categories gets the category as a prefix |
 | `cron/jobs.json` | Routines (`schedule_task`), in **Bot Details → Routines** | Agent-driven (Path B, step 6) |
 | `config.yaml` → `mcp_servers` | **Settings → Apps** (Browse, or **Add custom MCP…**) | Agent-driven (Path B, step 7) |
 | `.env`, `auth.json`, tokens in `config.yaml` | **Threebot Vault** (**Settings → Vault**), or the MCP server's own sign-in | Never copied. The user re-enters what is still needed |
@@ -97,7 +97,7 @@ For each Bot, compare against its Hermes home and fix by hand only what is missi
 
 - **Instructions:** `SOUL.md` text belongs in the Bot's `AGENTS.md` **after** `<!-- bot:managed:end -->`. Very long souls land in `memory/notes/imported-instructions.md`; keep them there or trim them into `AGENTS.md`.
 - **Memory:** Hermes separates entries with `§`. That's fine to keep. Put facts every Bot needs (the user's name, timezone, key people) in `~/.threebot/bots/.botapp/shared-memory.md` once, instead of in every Bot.
-- **Skills:** a skill with extra files (`references/`, `scripts/`, `templates/`) only had `SKILL.md` imported. Copy the rest into `.bot/skills/<name>/` next to it.
+- **Skills:** a whole skill folder comes over — `SKILL.md` plus the text, code and configuration files beside it (`references/`, `scripts/`, `templates/`, `assets/*.svg`, …) — and Threebot projects that folder to every harness. These are left behind on purpose: secrets and anything whose name looks like one, links, binaries and images, `__pycache__`, `node_modules`, dotfiles and temporary files, and paths deeper than 8 folders. Copy those by hand into `.bot/skills/<name>/` if a skill needs one. The caps are the same the projection enforces: 50 files and 2 MB per skill, and the import as a whole stops at 400 files and 4 MB, so a big Hermes home may need importing a profile at a time.
 
 ### 5. Ask for secrets the right way
 

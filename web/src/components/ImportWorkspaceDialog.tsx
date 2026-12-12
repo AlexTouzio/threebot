@@ -156,17 +156,20 @@ function draftSummary(t: TranslateFn, bot: ImportedBotDraft) {
     bot.instructions ? t("apps.importInstructions") : t("apps.importNoInstructions"),
     t("apps.importMemoryCount", { count: bot.memory.length }),
     t("apps.importSkillCount", { count: bot.skills.length }),
+    ...((bot.skillFiles ?? 0) > 0 ? [t("apps.importSkillFileCount", { count: bot.skillFiles ?? 0 })] : []),
   ].join(" · ");
 }
 
 /** What one imported Bot got, and how much of it was left out, with the reasons kept apart. */
 function resultSummary(t: TranslateFn, bot: ImportedBotResult) {
-  const others = Math.max(0, bot.skipped.length - bot.skippedMemory - bot.skippedSkills);
+  const others = Math.max(0, bot.skipped.length - bot.skippedMemory - bot.skippedSkills - (bot.skippedSkillFiles ?? 0));
   return [
     bot.instructions ? t("apps.importInstructionsImported") : t("apps.importNoInstructions"),
     t("apps.importMemoryImported", { count: bot.memory }),
     t("apps.importSkillsImported", { count: bot.skills }),
+    ...((bot.skillFiles ?? 0) > 0 ? [t("apps.importSkillFilesImported", { count: bot.skillFiles ?? 0 })] : []),
     ...(bot.skippedSkills ? [t("apps.importSkillsSkipped", { count: bot.skippedSkills })] : []),
+    ...((bot.skippedSkillFiles ?? 0) > 0 ? [t("apps.importSkillFilesSkipped", { count: bot.skippedSkillFiles ?? 0 })] : []),
     ...(bot.skippedMemory ? [t("apps.importMemorySkipped", { count: bot.skippedMemory })] : []),
     ...(others ? [t("apps.importFilesSkipped", { count: others })] : []),
   ].join(" · ");
@@ -207,7 +210,7 @@ function WorkspaceResult({ result, onClose }: { result: WorkspaceImportResult; o
       {result.imported.map((bot) => (
         <section key={bot.key} className="min-w-0 rounded-xl border border-line p-2.5">
           <h4 className="min-w-0 [overflow-wrap:anywhere] text-[13.5px] font-medium">{bot.name}</h4>
-          <p className="text-[12px] text-muted">{resultSummary(t, bot)}</p>
+          <p className="text-[12px] text-muted [overflow-wrap:anywhere]">{resultSummary(t, bot)}</p>
           {bot.skipped.length > 0 ? (
             <details className="text-[12px] text-muted">
               <summary className="cursor-pointer">{t("apps.importViewBotSkipped", { count: bot.skipped.length, name: bot.name })}</summary>
@@ -286,7 +289,7 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
           {preview.bots.map((bot) => (
             <Check key={bot.key} checked={picked.includes(bot.key)} onChange={(on) => setPicked(toggle(picked, bot.key, on))}>
               <span className="block [overflow-wrap:anywhere] text-[13.5px] font-medium">{bot.name}</span>
-              <span className="block text-[12px] text-muted">{bot.instructions || bot.memory.length || bot.skills.length ? draftSummary(t, bot) : t("apps.importPreviewNoContent")}</span>
+              <span className="block text-[12px] text-muted [overflow-wrap:anywhere]">{bot.instructions || bot.memory.length || bot.skills.length ? draftSummary(t, bot) : t("apps.importPreviewNoContent")}</span>
               {(bot.skipped.length > 0 || bot.skippedTruncated) && <span className="block text-[12px] text-muted">{skipSummary(t, bot.skipped.length, bot.skippedTruncated)}</span>}
               {bot.instructions && <span className="mt-1 line-clamp-3 block whitespace-pre-wrap text-[12px] text-muted">{bot.instructions.slice(0, 400)}</span>}
             </Check>
