@@ -211,14 +211,26 @@ for (const tab of ["details", "library", "computer"]) test(`Details ${tab} profi
   }
 });
 
-test("mobile Details lists Memory beside Instructions", async () => {
+test("mobile Details offers Memory and Instructions in one menu", async () => {
   useApp.setState({ detailsTab: "details", detailsOpen: true });
   await act(async () => root.render(h(Details, { bot, threadId: "main" })));
-  const labels = [...host.querySelectorAll(".profile-actions button")].map((button) => button.textContent ?? "");
-  assert.ok(labels.some((label) => label.includes("Instructions")));
-  assert.ok(labels.some((label) => label.includes("Memory")));
-  const memory = [...host.querySelectorAll(".profile-actions button")].find((button) => button.textContent?.includes("Memory"));
-  await act(async () => memory!.click());
+  const trigger = host.querySelector('.details-tabs [aria-haspopup="menu"]')!;
+  trigger.focus();
+  await act(async () => trigger.click());
+  const sections = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+  assert.ok(sections[0].textContent.includes("Instructions"));
+  assert.equal(document.activeElement, sections[0]);
+  const memory = sections.find(item => item.textContent.includes("Memory"));
+  assert.ok(memory);
+  const press = async (key: string) => act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+  await press("ArrowUp");
+  assert.equal(document.activeElement, memory);
+  await press("Escape");
+  assert.equal(document.activeElement, trigger);
+  assert.equal(document.querySelector('[role="menu"]'), null);
+  await act(async () => trigger.click());
+  const reopened = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent.includes("Memory"));
+  await act(async () => reopened!.click());
   assert.equal(useApp.getState().detailsTab, "memory");
 });
 

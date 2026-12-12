@@ -83,6 +83,25 @@ const position = () => [scroller().scrollTop, host.querySelector('pre').scrollLe
 async function scroll(target, top, left = target.scrollLeft) { await act(async () => { target.scrollTop = top; target.scrollLeft = left; target.dispatchEvent(new window.Event('scroll')); }); }
 async function readAt(top, code = 110, table = 70) { await scroll(scroller(), top); await scroll(host.querySelector('pre'), 0, code); await scroll(host.querySelector('.md-table-scroll'), 0, table); }
 
+test('the conversation title toggles Details and its actions menu retains computer and sharing', async () => {
+  await render();
+  const title = host.querySelector('.chat-title')!;
+  assert.equal(title.getAttribute('aria-expanded'), 'false');
+  await act(async () => title.click());
+  assert.equal(useApp.getState().detailsOpen, true);
+  assert.equal(title.getAttribute('aria-expanded'), 'true');
+  await act(async () => title.click());
+  assert.equal(useApp.getState().detailsOpen, false);
+  await act(async () => host.querySelector('[aria-label="Conversation actions"]')!.click());
+  const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+  for (const action of ['Open computer', 'Copy Bot link', 'Create a copy', 'Share as Template']) {
+    assert.ok(items.some(item => item.textContent.trim() === action), action);
+  }
+  await act(async () => items.find(item => item.textContent.trim() === 'Open computer')!.click());
+  assert.deepEqual(useApp.getState().dialog, { kind: 'computer', slug: alpha.slug });
+  useApp.setState({ dialog: null });
+});
+
 test('opening a large child bounds rendered history and earlier messages remain reachable', async () => {
   const items = Object.fromEntries(Array.from({ length: 750 }, (_, index) => {
     const value = { ...message(`history-${index}`, index), text: `Message ${index}` };

@@ -161,6 +161,32 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
   useEffect(() => () => clearTimeout(hover.current), []);
   const [placement, setPlacement] = useState({ left: x, top: y });
   const shown = submenu?.items ?? items;
+  const trigger = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (flipX !== undefined) return; // Hover flyouts must leave keyboard focus on the parent.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !ref.current?.contains(active) && active !== document.body) trigger.current = active;
+    ref.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+  }, [submenu, flipX]);
+  const navigate = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const { key } = event;
+    if (key === "Escape" || (key === "ArrowLeft" && submenu)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (submenu) setSubmenu(null);
+      else { onClose(); trigger.current?.focus({ preventScroll: true }); }
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clearTimeout(hover.current);
+    setFlyout(null);
+    const entries = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+    const index = entries.findIndex(entry => entry === document.activeElement);
+    const next = key === "Home" ? 0 : key === "End" ? entries.length - 1 : (index + (key === "ArrowUp" ? -1 : 1) + entries.length) % entries.length;
+    entries[next]?.focus();
+  };
   useLayoutEffect(() => {
     const box = ref.current;
     if (!box) return;
@@ -189,7 +215,7 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
     setFlyout(items ? { items, x: rect.right, y: rect.top - 5, flipX: rect.left } : null);
   };
   return <>
-    <div ref={ref} role="menu" className="app-menu pop-in fixed z-[60] w-max min-w-[210px] rounded-xl border border-line bg-elevated p-1 shadow-[var(--shadow-pop)]" style={placement}>
+    <div ref={ref} role="menu" onKeyDown={navigate} className="app-menu pop-in fixed z-[60] w-max min-w-[210px] rounded-xl border border-line bg-elevated p-1 shadow-[var(--shadow-pop)]" style={placement}>
       {submenu && <button role="menuitem" onClick={() => setSubmenu(null)} className="app-menu-item flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted hover:bg-hover"><span className="grid w-4 place-items-center opacity-80"><ChevronLeft size={14} /></span>{submenu.label}</button>}
       {shown.map((it, i) =>
         it === "divider" ? (
@@ -198,6 +224,7 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
           <button
             key={i}
             role="menuitem"
+            aria-haspopup={it.items ? "menu" : undefined}
             disabled={it.disabled}
             // A short wait lets the pointer cross other items on its way to the open submenu.
             onPointerEnter={(e) => { const target = e.currentTarget; if (e.pointerType === "mouse") hover.current = setTimeout(() => fly(target, it.items), 100); }}

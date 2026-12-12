@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import { Bell, Bot as BotIcon, ChevronRight, Download, FlaskConical, Gauge, Globe, LayoutGrid, Library, Mic, Network, Palette, Search, Settings as Gear, Shield, Sparkles, UserRound, Vault, X } from "lucide-react";
 import { LOCALE_LIST, useLocale, useT, type MessageKey } from "../i18n";
@@ -28,33 +28,34 @@ type Pane = { id: string; labelKey: MessageKey; icon: React.ReactNode };
  * The one list of Settings panes. Desktop draws it as the sidebar nav and phones as the Settings home,
  * so every pane is reachable on both and each setting lives in exactly one pane.
  */
-const PANE_GROUPS: Pane[][] = [
-  [
+const PANE_GROUPS: { label: MessageKey | null; panes: Pane[] }[] = [
+  { label: null, panes: [
     { id: "account", labelKey: "settings.pane.account", icon: <UserRound size={16} /> },
     { id: "general", labelKey: "settings.pane.general", icon: <Gear size={16} /> },
-    { id: "usage", labelKey: "settings.pane.usage", icon: <Gauge size={16} /> },
-    { id: "vault", labelKey: "settings.pane.vault", icon: <Vault size={16} /> },
-  ],
-  [
-    { id: "permissions", labelKey: "settings.pane.permissions", icon: <Shield size={16} /> },
     { id: "models", labelKey: "settings.pane.models", icon: <Sparkles size={16} /> },
+    { id: "usage", labelKey: "settings.pane.usage", icon: <Gauge size={16} /> },
+  ] },
+  { label: "settings.group.preferences", panes: [
+    { id: "appearance", labelKey: "settings.pane.appearance", icon: <Palette size={16} /> },
+    { id: "voice", labelKey: "settings.voice.sectionTitle", icon: <Mic size={16} /> },
+    { id: "notifications", labelKey: "settings.pane.notifications", icon: <Bell size={16} /> },
+  ] },
+  { label: "settings.group.tools", panes: [
     { id: "bots", labelKey: "settings.pane.bots", icon: <BotIcon size={16} /> },
     { id: "skills", labelKey: "nav.skills", icon: <Library size={16} /> },
-    { id: "machines", labelKey: "settings.pane.machines", icon: <Network size={16} /> },
     { id: "apps", labelKey: "settings.pane.apps", icon: <LayoutGrid size={16} /> },
-  ],
-  [
-    { id: "voice", labelKey: "settings.voice.sectionTitle", icon: <Mic size={16} /> },
-    { id: "appearance", labelKey: "settings.pane.appearance", icon: <Palette size={16} /> },
-    { id: "notifications", labelKey: "settings.pane.notifications", icon: <Bell size={16} /> },
+    { id: "machines", labelKey: "settings.pane.machines", icon: <Network size={16} /> },
+  ] },
+  { label: "settings.group.system", panes: [
+    { id: "permissions", labelKey: "settings.pane.permissions", icon: <Shield size={16} /> },
+    { id: "vault", labelKey: "settings.pane.vault", icon: <Vault size={16} /> },
     { id: "access", labelKey: "settings.pane.access", icon: <Globe size={16} /> },
-  ],
-  [
     { id: "updates", labelKey: "settings.pane.updates", icon: <Download size={16} /> },
     { id: "beta", labelKey: "settings.pane.labs", icon: <FlaskConical size={16} /> },
-  ],
+  ] },
 ];
-const PANES = PANE_GROUPS.flat();
+const PANES = PANE_GROUPS.flatMap(group => group.panes);
+const groupOf = (id: string) => PANE_GROUPS.findIndex(group => group.panes.some(p => p.id === id));
 /** Panes that were folded into others; links elsewhere in the app may still name them. */
 const MOVED_PANES: Record<string, string> = { computer: "machines", "usage-stats": "general", timezone: "general", mcp: "apps" };
 
@@ -85,6 +86,11 @@ export function SettingsDialog() {
   const overviewScroll = useRef(0);
   const previousPane = useRef(pane);
   const [navQuery, setNavQuery] = useState("");
+  const [expanded, setExpanded] = useState(() => groupOf(pane));
+  // Deep links and search reveal the destination. Going back on a phone keeps the open group.
+  useLayoutEffect(() => {
+    if (pane !== "overview") setExpanded(groupOf(pane));
+  }, [pane]);
   const navigatePane = (settingsPane: string) => {
     if (pane === "overview") overviewScroll.current = content.current?.scrollTop ?? 0;
     useApp.setState({ settingsPane });
@@ -125,48 +131,26 @@ export function SettingsDialog() {
         className={`settings-modal h-[min(640px,88vh)] w-[min(880px,94vw)] ${pane === "appearance" ? "settings-appearance" : ""}`}
       >
         <div className="relative flex h-full min-h-0 flex-col sm:flex-row">
-          <nav aria-label={t("settings.categoriesAria")} className="settings-nav scroll-thin flex shrink-0 gap-1 overflow-x-auto border-b border-line p-2 pr-12 sm:block sm:w-[196px] sm:overflow-y-auto sm:border-r sm:border-b-0 sm:p-3">
-            {!mobile && (
-              <div className="mb-2.5 hidden sm:block">
-                <SettingsSearchInput
-                  value={navQuery}
-                  onChange={setNavQuery}
-                  onSubmitFirst={() => { if (filteredNavPanes?.[0]) navigatePane(filteredNavPanes[0].id); }}
-                />
+          {!mobile && (
+            <nav aria-label={t("settings.categoriesAria")} className="settings-nav scroll-thin w-[212px] shrink-0 overflow-y-auto border-r border-line p-3">
+              <div className="mb-2.5">
+                <SettingsSearchInput value={navQuery} onChange={setNavQuery}
+                  onSubmitFirst={() => { if (filteredNavPanes?.[0]) navigatePane(filteredNavPanes[0].id); }} />
               </div>
-            )}
-            {filteredNavPanes ? (
-              filteredNavPanes.length > 0 ? (
-                <div className="contents sm:flex sm:flex-col sm:gap-0.5">
-                  {filteredNavPanes.map((p) => (
-                    <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
-                      className={clsx("flex h-9 shrink-0 items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] sm:w-full", pane === p.id ? "bg-active" : "hover:bg-hover")}>
-                      <span className="text-muted">{p.icon}</span>{t(p.labelKey)}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <p className="hidden px-2.5 py-3 text-[12.5px] text-faint sm:block">{t("settings.search.noMatch")}</p>
-              )
-            ) : (
-              PANE_GROUPS.map((group, index) => (
-                <div key={index} className={clsx("contents sm:block", index > 0 && "sm:mt-2 sm:border-t sm:border-line sm:pt-2")}>
-                  {group.map((p) => (
-                    <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
-                      className={clsx("flex h-9 shrink-0 items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] sm:w-full", pane === p.id ? "bg-active" : "hover:bg-hover")}>
-                      <span className="text-muted">{p.icon}</span>{t(p.labelKey)}
-                    </button>
-                  ))}
-                </div>
-              ))
-            )}
-          </nav>
+              <PaneList filtered={filteredNavPanes} expanded={expanded} onExpand={setExpanded} render={p => (
+                <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
+                  className={clsx("flex min-h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1 text-start text-[14px]", pane === p.id ? "bg-active" : "hover:bg-hover")}>
+                  <span className="shrink-0 text-muted">{p.icon}</span>{t(p.labelKey)}
+                </button>
+              )} />
+            </nav>
+          )}
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
             {pending && <div role="status" className="shrink-0 px-4 py-2 text-[13px] text-muted">{t("common.saving")}</div>}
             {error && <div role="alert" className="shrink-0 px-4 py-2 text-[13px] text-danger">{t("settings.saveErrorInline", { error })}</div>}
             <div ref={content} key={pane} className="settings-content scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 outline-none sm:px-8 sm:py-6">
               {!settings ? <div role="status" className="grid h-32 place-items-center"><Spinner /></div> : <fieldset disabled={pending} className="min-w-0">
-                {pane === "overview" && <SettingsHome s={settings} onPane={navigatePane} />}
+                {pane === "overview" && <SettingsHome s={settings} onPane={navigatePane} expanded={expanded} onExpand={setExpanded} query={navQuery} onQuery={setNavQuery} filtered={filteredNavPanes} />}
                 {pane === "account" && <AccountPane s={settings} />}
                 {pane === "general" && <GeneralPane s={settings} />}
                 {pane === "voice" && <VoicePane />}
@@ -236,11 +220,35 @@ function SettingsSearchInput({
   );
 }
 
-/** Phones' Settings home: the same panes as the desktop nav, with search and a summary beside each. */
-function SettingsHome({ s, onPane: pane }: { s: Settings; onPane: (pane: string) => void }) {
+type PaneListState = { expanded: number; onExpand: (index: number) => void; filtered: Pane[] | null };
+
+function PaneList({ expanded, onExpand, filtered, render, mobile }: PaneListState & {
+  render: (pane: Pane) => React.ReactNode; mobile?: boolean;
+}) {
+  const t = useT();
+  if (filtered) return filtered.length ? filtered.map(render)
+    : <p role="status" className="px-3 py-4 text-[13px] text-muted">{t("settings.search.noMatch")}</p>;
+  return PANE_GROUPS.map(({ label, panes }, index) => {
+    const open = !label || index === expanded;
+    return (
+      <div key={index} className={clsx(!label && "mb-2 border-b border-line pb-2", mobile && "bg-card")}>
+        {label && (
+          <button type="button" aria-expanded={open} onClick={() => onExpand(open ? -1 : index)}
+            className={clsx("flex w-full items-center justify-between gap-1 text-start hover:bg-hover", mobile ? "min-h-12 px-5 py-2 text-[14.5px]" : "min-h-10 rounded-[10px] px-2.5 py-1 text-[13.5px] font-medium")}>
+            {t(label)}<ChevronRight size={15} aria-hidden="true" className={clsx("shrink-0 text-muted transition-transform", open && "rotate-90")} />
+          </button>
+        )}
+        {open && <div className={label ? "ms-3 border-s border-line ps-1" : undefined}>{panes.map(render)}</div>}
+      </div>
+    );
+  });
+}
+
+function SettingsHome({ s, onPane: pane, query, onQuery, ...list }: PaneListState & {
+  s: Settings; onPane: (pane: string) => void; query: string; onQuery: (value: string) => void;
+}) {
   const t = useT();
   const { locale } = useLocale();
-  const [query, setQuery] = useState("");
   const timezone = s.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const rules = s.rules.alwaysAsk.length + s.rules.allowWithoutAsking.length;
   const { signingOut, signOut } = useSignOut();
@@ -275,42 +283,17 @@ function SettingsHome({ s, onPane: pane }: { s: Settings; onPane: (pane: string)
     </button>
   );
 
-  const filtered = query.trim() ? PANES.filter((p) => matchesPaneQuery(p, query, t)) : null;
-
   return (
     <div className="settings-home pt-16">
       <div className="mb-4">
-        <SettingsSearchInput
-          value={query}
-          onChange={setQuery}
-          onSubmitFirst={() => { if (filtered?.[0]) pane(filtered[0].id); }}
-        />
+        <SettingsSearchInput value={query} onChange={onQuery}
+          onSubmitFirst={() => { if (list.filtered?.[0]) pane(list.filtered[0].id); }} />
       </div>
-
-      {filtered ? (
-        <Group>
-          {filtered.length === 0 ? (
-            <p className="px-5 py-4 text-[14px] text-muted">{t("settings.search.noMatch")}</p>
-          ) : (
-            filtered.map((p) => p.id === "account"
-              ? accountRow
-              : <SettingsHomeLink key={p.id} title={t(p.labelKey)} {...summary[p.id]} onClick={() => pane(p.id)} />)
-          )}
-        </Group>
-      ) : (
-        <>
-          {PANE_GROUPS.map((group, index) => (
-            <Fragment key={index}>
-              <Group>
-                {group.map((p) => p.id === "account"
-                  ? accountRow
-                  : <SettingsHomeLink key={p.id} title={t(p.labelKey)} {...summary[p.id]} onClick={() => pane(p.id)} />)}
-              </Group>
-            </Fragment>
-          ))}
-          <Group><SettingsHomeLink title={signingOut ? t("common.signingOut") : t("common.signOut")} disabled={signingOut} onClick={signOut} /></Group>
-        </>
-      )}
+      <Group>
+        <PaneList {...list} mobile render={p => p.id === "account" ? accountRow
+          : <SettingsHomeLink key={p.id} title={t(p.labelKey)} icon={p.icon} {...summary[p.id]} onClick={() => pane(p.id)} />} />
+      </Group>
+      {!list.filtered && <Group><SettingsHomeLink title={signingOut ? t("common.signingOut") : t("common.signOut")} disabled={signingOut} onClick={signOut} /></Group>}
     </div>
   );
 }

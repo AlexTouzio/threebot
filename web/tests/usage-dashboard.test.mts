@@ -234,16 +234,27 @@ test("renders Grok-Bot style UsageDashboardCard with hero %, lab pills, reset ba
   assert.equal(xLabels[xLabels.length - 1], "Dec 15");
 });
 
+const groupSelector = () => host.querySelector<HTMLSelectElement>('select[aria-label="Group usage by"]')!;
+async function chooseGroup(value: string) {
+  const selector = groupSelector();
+  assert.ok([...selector.options].some(option => option.value === value));
+  await act(async () => {
+    selector.value = value;
+    selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  assert.equal(selector.value, value);
+}
+
 test("switches cleanly between By source, By Bot (with real Bot accent colors), By lab, and Lab filter tabs", async () => {
   await renderCard({ data: multiLabDashboard, defaultLab: "all" });
 
   // Initially on All + By source -> combined 30%
   assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "30%");
-  assert.equal(host.querySelector('[data-group-mode="source"]')?.getAttribute("aria-pressed"), "true");
+  assert.equal(groupSelector().value, "source");
 
   // Switch to By Bot
-  await click(host.querySelector('[data-group-mode="bot"]'));
-  assert.equal(host.querySelector('[data-group-mode="bot"]')?.getAttribute("aria-pressed"), "true");
+  await chooseGroup("bot");
+  assert.equal(groupSelector().value, "bot");
   const botLegendIds = [...host.querySelectorAll<HTMLElement>("[data-usage-legend-item]")].map((el) => el.dataset.usageLegendItem);
   assert.deepEqual(botLegendIds.sort(), ["chief", "codex-bot", "scout", "scribe"]);
   // Verify actual Threebot accent color on Scout (#1CC3B0 teal) and Scribe (#ff309b)
@@ -254,8 +265,8 @@ test("switches cleanly between By source, By Bot (with real Bot accent colors), 
   assert.equal(host.querySelectorAll("[data-usage-area]").length, 4);
 
   // Switch to By lab
-  await click(host.querySelector('[data-group-mode="lab"]'));
-  assert.equal(host.querySelector('[data-group-mode="lab"]')?.getAttribute("aria-pressed"), "true");
+  await chooseGroup("lab");
+  assert.equal(groupSelector().value, "lab");
   const labLegendIds = [...host.querySelectorAll<HTMLElement>("[data-usage-legend-item]")].map((el) => el.dataset.usageLegendItem);
   assert.deepEqual(labLegendIds, ["anthropic", "openai"]);
   assert.equal(host.querySelectorAll("[data-usage-area]").length, 2);
@@ -267,7 +278,7 @@ test("switches cleanly between By source, By Bot (with real Bot accent colors), 
   assert.equal(host.querySelector('[data-usage-reset-pill="true"]')?.textContent?.trim(), "Resets Dec 16");
 
   // Switch back to By source on Codex tab
-  await click(host.querySelector('[data-group-mode="source"]'));
+  await chooseGroup("source");
   assert.deepEqual(
     [...host.querySelectorAll<HTMLElement>("[data-usage-legend-item]")].map((el) => el.dataset.usageLegendItem),
     ["you", "routine"],
@@ -424,8 +435,8 @@ test("supports By model grouping, cache % & in/out token detail, ledgerSince not
   assert.match(host.querySelector('[data-usage-ledger-since="true"]')?.textContent ?? "", /Counting since Dec 9/);
 
   // Switch to By model and verify model slices + in/out legend detail
-  await click(host.querySelector('[data-group-mode="model"]'));
-  assert.equal(host.querySelector('[data-group-mode="model"]')?.getAttribute("aria-pressed"), "true");
+  await chooseGroup("model");
+  assert.equal(groupSelector().value, "model");
   const modelIds = [...host.querySelectorAll<HTMLElement>("[data-usage-legend-item]")].map((el) => el.dataset.usageLegendItem);
   assert.deepEqual(modelIds, ["claude-opus-5-5", "claude-sonnet-4-5"]);
   const legendText = host.querySelector('[data-usage-legend="true"]')?.textContent ?? "";
@@ -540,6 +551,10 @@ test("unified UsagePanel renders one coherent dashboard, one range control, grou
   assert.equal(host.querySelectorAll('[data-reset-credit="claude-main"]').length, 1, "reset credit button shown once per provider");
 
   // Account comparison renders directly from dashboard payload without extra fetches
+  const accounts = host.querySelector<HTMLDetailsElement>("details:has([data-usage-accounts])")!;
+  assert.equal(accounts.open, false);
+  await click(accounts.querySelector("summary"));
+  assert.equal(accounts.open, true);
   const accountsText = host.querySelector('[data-usage-accounts="ready"]')?.textContent ?? "";
   assert.match(accountsText, /Claude/);
   assert.match(accountsText, /≈ \$4\.20/);
@@ -548,7 +563,7 @@ test("unified UsagePanel renders one coherent dashboard, one range control, grou
 
   // Switching lab tabs & By model grouping performs ZERO extra fetches
   await click(host.querySelector('[data-lab-tab="anthropic"]'));
-  await click(host.querySelector('[data-group-mode="model"]'));
+  await chooseGroup("model");
   assert.equal(requests.length, 1);
 
   // Clicking "Use a reset credit" triggers reset action and ONE refresh fetch

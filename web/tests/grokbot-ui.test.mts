@@ -61,6 +61,7 @@ const bundle = await buildOnce({
           ? `
             export { createElement, act } from "react";
             export { createRoot } from "react-dom/client";
+            export { chatDraft } from ${JSON.stringify(src + "lib/chatDrafts.ts")};
             export { ChatComposer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
             export { Details } from ${JSON.stringify(`${src}components/Details.tsx`)};
             export { SettingsDialog } from ${JSON.stringify(`${src}components/SettingsDialog.tsx`)};
@@ -198,13 +199,20 @@ test("switching interface style live keeps every Sidebar, Details and Settings c
   assert.ok(before.length > 20, "the snapshot covers real controls");
 });
 
-test("Details offers the same five tabs, Library search and profile editing in both styles", async () => {
+test("Details keeps two primary tabs, every secondary section, Library search and profile editing in both styles", async () => {
   for (const style of STYLES) {
     useStyle(style);
     useApp.setState({ detailsTab: "details" });
     await reset();
     await act(async () => root.render(h(Details, { bot: sampleBot, threadId: "thread-1" })));
-    assert.deepEqual(labels('[role="tab"]', host), ["Details", "Instructions", "Library", "Computer", "Memory"], style);
+    assert.deepEqual(labels('[role="tab"]', host), ["Details", "Library"], style);
+    await act(async () => host.querySelector<HTMLButtonElement>('.details-tabs [aria-haspopup="menu"]')!.click());
+    const sections = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    assert.deepEqual(sections.map(el => el.querySelectorAll("span")[1].textContent), ["Instructions", "Computer", "Memory"]);
+    await act(async () => sections[0].click());
+    assert.equal(useApp.getState().detailsTab, "instructions");
+    assert.equal(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent, "Instructions");
+    await act(async () => host.querySelector<HTMLButtonElement>('#details-tab-details')!.click());
     assert.ok(host.querySelector('button[title="Change avatar"]'), `${style}: avatar control`);
     assert.ok(host.textContent?.includes("Routines"), `${style}: routines`);
     assert.equal(host.querySelector('[aria-label^="Manage "]'), null, `${style}: no style-only Manage view`);
@@ -226,7 +234,15 @@ test("Settings uses one grouped nav with search, one General pane and one Models
     useApp.setState({ settingsPane: "general" });
     await reset();
     await act(async () => root.render(h(SettingsDialog)));
-    assert.deepEqual(labels(".settings-nav button:not(.settings-search-clear)"), expectedNav, style);
+    assert.deepEqual(labels(".settings-nav button:not(.settings-search-clear)"),
+      ["Account", "General", "Models", "Usage", "Preferences", "Bots & tools", "Access & system"], style);
+    const reach = new Set<string>();
+    for (const group of document.querySelectorAll<HTMLButtonElement>(".settings-nav button[aria-expanded]")) {
+      await act(async () => group.click());
+      assert.equal(document.querySelectorAll('.settings-nav [aria-expanded="true"]').length, 1);
+      labels(".settings-nav button:not([aria-expanded])").forEach(name => reach.add(name));
+    }
+    assert.deepEqual([...reach].sort(), [...expectedNav].sort());
     assert.ok(document.querySelector('input[aria-label="Search settings"]'), `${style}: settings search`);
     for (const label of ["Language", "Timezone", "Keyboard shortcuts"]) assert.ok(document.querySelector(`select[aria-label="${label}"]`), `${style}: ${label}`);
     // Theme and voice settings each live in their own pane, never duplicated into General.
@@ -257,27 +273,28 @@ test("New Bot has the same fields, shortcuts and avatar picker in both styles", 
   }
 });
 
-test("Sidebar keeps create menu, collapse, workspace rows, rooms and account actions in both styles", async () => {
+test("Sidebar centers Work and Create with secondary tools in menus in both styles", async () => {
   for (const style of STYLES) {
     useStyle(style);
     useApp.setState({ dialog: null });
     await reset();
     await act(async () => root.render(h(Sidebar)));
     assert.ok(host.querySelector('[aria-label="Collapse sidebar"]'), `${style}: collapse`);
-    assert.ok(host.textContent?.includes("Bot Map"), `${style}: Bot Map row`);
+    assert.ok(!host.textContent?.includes("Bot Map"), `${style}: Bot Map row`);
     assert.ok(host.textContent?.includes("Work"), `${style}: Work row`);
-    assert.ok(host.querySelector('[aria-label="Apps"]'), `${style}: Apps`);
+    assert.equal(host.querySelector('[aria-label="Apps"]'), null, "Apps lives in the account menu");
 
     await act(async () => host.querySelector<HTMLButtonElement>(".new-bot-button")!.click());
     const createItems = labels('[role="menuitem"]');
-    for (const item of ["New Bot", "Browse Templates", "New Room"]) assert.ok(createItems.some((label) => label?.startsWith(item)), `${style}: ${item}`);
+    for (const item of ["New Bot", "Browse Templates", "New Room", "New routine"]) assert.ok(createItems.some((label) => label?.startsWith(item)), `${style}: ${item}`);
     const newBot = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.trim().startsWith("New Bot"))!;
     await act(async () => newBot.click());
     assert.equal(useApp.getState().dialog, "new-bot", style);
 
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Account menu"], .sidebar-account-footer button')!.click());
     const accountItems = labels('[role="menuitem"]');
-    for (const item of ["Settings", "Usage", "Apps", "Get Threebot for mobile", "What's new", "More", "Sign out"]) assert.ok(accountItems.some((label) => label?.startsWith(item)), `${style}: account ${item} in ${accountItems.join(", ")}`);
+    assert.ok(!accountItems.includes("More"), "Account does not duplicate Work and Create");
+    for (const item of ["Settings", "Usage", "Apps", "Get Threebot for mobile", "What's new", "Sign out"]) assert.ok(accountItems.some((label) => label?.startsWith(item)), `${style}: account ${item} in ${accountItems.join(", ")}`);
   }
 });
 
@@ -294,6 +311,24 @@ test("Permissions uses one rule editor and explains when rules are inactive, in 
     for (const expected of ["Always Ask", "Allow without Asking", "Ask before purchasing", "Read project files", "Rules only apply with Auto-review"]) assert.ok(text.includes(expected), `${style}: ${expected}`);
     assert.equal(document.querySelectorAll('[aria-label="Edit rule"]').length, 2, style);
   }
+});
+
+test("Create routine returns to the main chat and preserves unsent text", async () => {
+  const draft = mod.chatDraft(sampleBot, sampleBot.mainThreadId);
+  draft.setText("Keep this draft");
+  useApp.setState({ selectedThreadId: "side-1", page: "work", detailsOpen: true });
+  await act(async () => root.render(h(Sidebar)));
+  await act(async () => host.querySelector<HTMLButtonElement>(".new-bot-button")!.click());
+  const routine = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.startsWith("New routine"));
+  assert.ok(routine);
+  await act(async () => routine.click());
+  const state = useApp.getState();
+  assert.equal(state.selected, sampleBot.slug);
+  assert.equal(state.selectedThreadId, null);
+  assert.equal(state.page, null);
+  assert.equal(state.detailsOpen, false);
+  assert.equal(draft.getSnapshot().text, "Keep this draft\n\nSet up a routine");
+  draft.setText("");
 });
 
 test("Composer offers Teach a task in both styles and keeps it out of side chats", async () => {
@@ -389,7 +424,10 @@ test("mobile Settings home lists every pane with account and search in both styl
       await act(async () => root.render(h(SettingsDialog)));
       const home = document.querySelector(".settings-home")!;
       assert.ok(home, style);
-      for (const pane of ["Account", "General", "Permissions", "Models", "Appearance", "Remote access", "Labs", "Sign out"]) assert.ok(home.textContent?.includes(pane), `${style}: ${pane}`);
+      assert.ok(!home.textContent?.includes("Remote access"));
+      const system = [...home.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Access & system");
+      await act(async () => system!.click());
+      for (const pane of ["Account", "General", "Permissions", "Models", "Preferences", "Remote access", "Labs", "Sign out"]) assert.ok(home.textContent?.includes(pane), `${style}: ${pane}`);
 
       const search = home.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
       await setInput(search, "tailscale");

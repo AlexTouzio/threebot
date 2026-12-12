@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import { useT, type MessageKey } from "../i18n";
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   computeCachePercent,
@@ -23,11 +24,11 @@ type UsageDashboardCardProps = {
   onDaysChange: (days: 7 | 30) => void;
 };
 
-const GROUP_OPTIONS: readonly { id: UsageGroupBy; label: string }[] = [
-  { id: "source", label: "By source" },
-  { id: "bot", label: "By Bot" },
-  { id: "model", label: "By model" },
-  { id: "lab", label: "By lab" },
+const GROUP_OPTIONS: readonly { id: UsageGroupBy; label: MessageKey }[] = [
+  { id: "source", label: "settings.usage.bySource" },
+  { id: "bot", label: "settings.usage.byBot" },
+  { id: "model", label: "settings.usage.byModel" },
+  { id: "lab", label: "settings.usage.byLab" },
 ];
 
 const RANGE_OPTIONS: readonly { value: 7 | 30; label: string }[] = [
@@ -606,6 +607,7 @@ function StackedAreaChart({
 export function UsageDashboardCard({
   data, loading, error, onRetry, lab: activeLab, days, onDaysChange, onLabChange,
 }: UsageDashboardCardProps) {
+  const t = useT();
   const [groupBy, setGroupBy] = useState<UsageGroupBy>("source");
   const [hoveredSliceId, setHoveredSliceId] = useState<string | null>(null);
   const activeView = data?.views?.[activeLab] ?? data?.view;
@@ -840,32 +842,14 @@ export function UsageDashboardCard({
           )}
         </div>
 
-        <div
-          role="group"
-          aria-label="Group usage by"
-          className="inline-flex shrink-0 flex-wrap items-center rounded-full border border-line bg-pill-soft p-1"
+        <select
+          aria-label={t("settings.usage.groupBy")}
+          value={effectiveGroupBy}
+          onChange={event => handleGroupChange(event.currentTarget.value as UsageGroupBy)}
+          className="min-h-9 max-w-full rounded-xl border border-line bg-card-inner px-3 text-[13px] font-medium text-fg hover:bg-hover"
         >
-          {availableGroups.map((opt) => {
-            const pressed = effectiveGroupBy === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={pressed}
-                data-group-mode={opt.id}
-                onClick={() => handleGroupChange(opt.id)}
-                className={clsx(
-                  "rounded-full px-3 py-1 text-xs font-medium transition-colors sm:text-[13px]",
-                  pressed
-                    ? "bg-card-inner text-fg shadow-xs"
-                    : "text-muted hover:text-fg",
-                )}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
+          {availableGroups.map(opt => <option key={opt.id} value={opt.id}>{t(opt.label)}</option>)}
+        </select>
       </div>
 
       {/* Rounded Horizontal Stacked Progress Bar */}

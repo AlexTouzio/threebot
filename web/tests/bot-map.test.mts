@@ -28,6 +28,8 @@ const bundle = await buildOnce({
     load: (id) => id === "\0bot-map" ? `
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
+      export { WorkPage } from ${JSON.stringify(join(src, "components/Work.tsx"))};
+      export { t3 } from ${JSON.stringify(join(src, "lib/t3.ts"))};
       export { Sidebar } from ${JSON.stringify(join(src, "components/Sidebar.tsx"))};
       export { openBotMap, useApp, watchedView } from ${JSON.stringify(join(src, "store.ts"))};` : undefined,
   }],
@@ -36,14 +38,15 @@ const bundle = await buildOnce({
 const directory = await mkdtemp(join(tmpdir(), "bot-map-test-"));
 const file = join(directory, "sidebar.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, Sidebar, openBotMap, useApp, watchedView } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, Sidebar, WorkPage, t3, openBotMap, useApp, watchedView } = await import(pathToFileURL(file).href);
 after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
   await window.happyDOM.close();
   await rm(directory, { recursive: true });
 });
 
-test("sidebar opens Map with Projects off or on", async () => {
+test("Work opens Bot Map with Projects off or on, and links to the board when enabled", async () => {
+  t3.call = async () => ({});
   const root = createRoot(document.body);
   try {
     for (const projects of [false, true]) {
@@ -51,14 +54,21 @@ test("sidebar opens Map with Projects off or on", async () => {
         useApp.setState({ settings: { sections: [], beta: { projects } }, page: null });
         root.render(h(Sidebar));
       });
-      const map = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.startsWith("Bot Map"));
-      assert.ok(map, `Map entry with Projects ${projects ? "on" : "off"}`);
-      assert.equal(document.querySelectorAll(".projects-nav").length, projects ? 2 : 1);
-      assert.match(map.textContent ?? "", /^Bot Map\d+ Bots?$/);
-      if (projects) assert.match(map.previousElementSibling?.textContent ?? "", /^Projects/);
+      assert.equal(document.querySelector('[aria-label="Bot Map"]'), null);
+      await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Work"]')!.click());
+      assert.equal(useApp.getState().page, "work");
+      await act(async () => root.render(h(WorkPage)));
+      const map = document.querySelector<HTMLButtonElement>('[aria-label="Bot Map"]');
+      const board = document.querySelector<HTMLButtonElement>('[aria-label="Projects"]');
+      assert.ok(map);
+      assert.match(map.getAttribute("aria-description") ?? "", /^\d+ Bots?$/);
+      assert.equal(!!board, projects);
+      if (board) {
+        await act(async () => board.click());
+        assert.equal(useApp.getState().page, "projects");
+      }
       await act(async () => map.click());
       assert.equal(useApp.getState().page, "map");
-      assert.equal(map.getAttribute("aria-current"), "page");
     }
   } finally {
     await act(async () => root.unmount());

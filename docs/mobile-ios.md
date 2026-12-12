@@ -83,5 +83,5 @@ Because iOS Safari does not yet add `manifest.webmanifest` `share_target` entrie
 
 - **Left-edge swipe:** Swipe right from the left edge of a chat to return to your Bot and Room list.
 - **Swipe to reply:** Swipe a message bubble to quote-reply cleanly on small screens.
-- **Needs You inbox:** Open **Needs You** from the sidebar to approve tool calls, answer questions, or submit secure secret requests across all Bots in one place.
+- **Work** shows the number of requests that need you. Tap it in the sidebar to approve tool calls, answer questions or handle secret requests across all Bots.
 - **Memory & Instructions:** On phones, open a Bot's header to reach **Memory**, **Instructions**, **Skills**, and **Routines** from the details sheet.

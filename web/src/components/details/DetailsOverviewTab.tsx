@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
-import { ArrowRightLeft, Brain, ChevronRight, Clock, FileText, Folder, Library as LibraryIcon, Monitor, Sparkles } from "lucide-react";
+import { ArrowRightLeft, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
 import { QuickModelPicker } from "../QuickModelPicker";
 import { CodingWorkRows } from "../MachinesPane";
@@ -17,7 +17,7 @@ import { AuditTimeline } from "../AuditTimeline";
 import { AvatarEditorDialog } from "../AvatarEditor";
 import { ShareTemplateModal } from "../TemplateStore";
 import { Pill, Switch } from "../ui";
-import { botMainThreadKey, botStatus, openDialog, refreshBots, selectThread, setBotModel, toast, updateBot, useApp } from "../../store";
+import { botMainThreadKey, openDialog, refreshBots, selectThread, setBotModel, toast, updateBot, useApp } from "../../store";
 import { sharedObjects } from "../../lib/objectAvatars";
 import { useAvatarDrawing } from "../useAvatarDrawing";
 import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
@@ -59,10 +59,6 @@ export function DetailsOverviewTab({
         <div className="profile-actions mb-6 hidden overflow-hidden rounded-[20px] bg-card px-4">
           <ProfileAction icon={<Clock size={20} />} label={t("bots.routines.title")} detail={t("bots.routines.enabledCount", { count: tasks.filter((t) => t.enabled).length })} onClick={onOpenRoutines} />
           <ProfileAction icon={<Sparkles size={20} />} label={t("bots.skills.title")} onClick={() => onOpenSkills("mobile")} triggerRef={mobileSkillsRef} />
-          <ProfileAction icon={<FileText size={20} />} label={t("bots.tabs.instructions")} onClick={() => useApp.setState({ detailsTab: "instructions" })} />
-          <ProfileAction icon={<Brain size={20} />} label={t("bots.tabs.memory")} onClick={() => useApp.setState({ detailsTab: "memory" })} />
-          <ProfileAction icon={<LibraryIcon size={20} />} label={t("bots.tabs.library")} onClick={() => useApp.setState({ detailsTab: "library" })} />
-          <ProfileAction icon={<Monitor size={20} />} label={t("bots.tabs.computer")} detail={botStatus(bot) === "working" ? t("common.working") : t("common.idle")} onClick={() => useApp.setState({ detailsTab: "computer" })} />
         </div>
       )}
       {!showRoutines && !archived && <ModelSection bot={bot} threadId={threadId} />}

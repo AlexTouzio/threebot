@@ -2,13 +2,13 @@
 
 Make Threebot feel like your own workspace: install themes from Open VSX, import any VS Code Theme JSON, write up to 100 KB of sanitized custom CSS, tune typography and density, tint chats per Bot, or sync with T3 Code's theme.
 
-Open **Settings → Appearance** on desktop or mobile to configure all visual options. The pane is a short list of grouped rows — **Theme**, **Accent**, **This device**, **Typography**, and **Advanced** — and changes apply live with zero page reload.
+Open **Settings → Preferences → Appearance** on desktop or mobile to configure all visual options. The pane is a short list of grouped rows — **Theme**, **Accent**, **This device**, **Typography**, and **Advanced** — and changes apply live with zero page reload.
 
 ## Built-In Modes & Match T3 Code Theme
 
 - **Theme:** One **System / Light / Dark** control. System follows your OS appearance automatically.
 - **Color theme:** One picker lists the built-in palettes (including **Grok Bot**, with adaptive Light and Dark modes) and every theme you've installed from Open VSX, imported from VS Code, or imported as a Threebot theme package.
-- **Interface style** changes window borders, chat bubbles and spacing. Choose **Match theme**, **Threebot**, or **Grok Bot**. All three keep the same sidebar, Share menu, Settings, and five Details tabs. Find **Teach a task** in the composer menu and search from **Details → Library**.
+- **Interface style** changes window borders, chat bubbles and spacing. Choose **Match theme**, **Threebot**, or **Grok Bot**. All three share the same controls. Select the conversation title to open **Details**. Search in **Library** or open **More** for Instructions, Computer and Memory. The **Conversation actions** menu holds sharing options. Find **Teach a task** in the composer menu.
 - **Match T3 Code theme:** Turn on **Match T3 Code theme** to mirror the theme, appearance, and fonts you already use in T3 Code, keeping side-by-side Bot chats and T3 threads visually seamless.
 
 ## Open VSX Theme Browser

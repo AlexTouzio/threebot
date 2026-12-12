@@ -48,7 +48,7 @@ html[data-ui-style="grokbot"] .sidebar-header {
   gap: 6px;
 }
 
-html[data-ui-style="grokbot"] .sidebar-header > button {
+html[data-ui-style="grokbot"] .sidebar-header > button:not(.new-bot-button) {
   width: 30px;
   height: 30px;
   border: 0.5px solid var(--sand-border-tertiary, var(--border));
@@ -57,7 +57,7 @@ html[data-ui-style="grokbot"] .sidebar-header > button {
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-html[data-ui-style="grokbot"] .sidebar-header > button:hover {
+html[data-ui-style="grokbot"] .sidebar-header > button:not(.new-bot-button):hover {
   background: var(--bg-hover);
   border-color: var(--sand-border-secondary, var(--border-strong));
   color: var(--fg);
@@ -139,18 +139,7 @@ html[data-ui-style="grokbot"] .sidebar-account-footer {
   padding-inline: 10px;
 }
 
-html[data-ui-style="grokbot"] .sidebar-apps-btn {
-  border: 0;
-  background: transparent;
-  color: var(--fg-muted);
-}
-
-html[data-ui-style="grokbot"] .sidebar-apps-btn:hover {
-  background: var(--bg-hover);
-  color: var(--fg);
-}
-
-/* ---------- Floating borderless chat header, frosted title pill & Share button ---------- */
+/* ---------- Floating borderless chat header, frosted title pill & actions ---------- */
 html[data-ui-style="grokbot"] .chat-header {
   height: 52px;
   background: linear-gradient(
@@ -186,9 +175,7 @@ html[data-ui-style="grokbot"] .chat-title-name {
 }
 
 html[data-ui-style="grokbot"] .chat-header .chat-back,
-html[data-ui-style="grokbot"] .chat-header .chat-share,
-html[data-ui-style="grokbot"] .chat-header .chat-computer,
-html[data-ui-style="grokbot"] .chat-header [data-details-toggle] {
+html[data-ui-style="grokbot"] .chat-header .chat-actions {
   border: 0.5px solid var(--sand-border-tertiary, var(--border));
   background: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
   backdrop-filter: blur(var(--sand-blur));
@@ -197,8 +184,7 @@ html[data-ui-style="grokbot"] .chat-header [data-details-toggle] {
 }
 
 html[data-ui-style="grokbot"] .chat-header .chat-back:hover,
-html[data-ui-style="grokbot"] .chat-header .chat-computer:hover,
-html[data-ui-style="grokbot"] .chat-header [data-details-toggle]:hover {
+html[data-ui-style="grokbot"] .chat-header .chat-actions:hover {
   background: var(--sand-bg-elevated-hover, var(--bg-hover));
   border-color: var(--sand-border-secondary, var(--border-strong));
 }
@@ -848,7 +834,7 @@ html[data-ui-style="grokbot"] .update-button {
   }
 
   html[data-ui-style="grokbot"] .chat-header .chat-back,
-  html[data-ui-style="grokbot"] .chat-header .chat-computer {
+  html[data-ui-style="grokbot"] .chat-header .chat-actions {
     width: 42px;
     height: 42px;
     border-radius: 9999px;

@@ -145,17 +145,15 @@
 }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
-  .chat-header .chat-back, .chat-title, .chat-header .chat-computer { height: 44px; }
-  .chat-header .chat-back, .chat-header .chat-computer { width: 44px; }
+  .chat-header .chat-back, .chat-title, .chat-header .chat-actions { height: 44px; }
+  .chat-header .chat-back, .chat-header .chat-actions { width: 44px; }
   .chat-title { padding-left: 10px; }
-  .chat-title > span:last-child { font-size: 18px; }
   .chat-view .bubble { font-size: 18px; line-height: 24px; }
   .composer-controls { padding: 5px; }
   .composer-controls textarea { min-height: 32px; padding-block: 5px; }
   .composer-controls > button, .composer-controls button[aria-label="Composer actions"] { width: 30px; height: 30px; }
   .composer-controls button[aria-label="Composer actions"] svg { width: 22px; height: 22px; }
   .composer-dictate svg { width: 18px; height: 18px; }
-  .composer-controls button[title="Start voice chat"] svg { width: 20px; height: 20px; }
 }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .composer-controls .composer-stop { flex-shrink: 0; }

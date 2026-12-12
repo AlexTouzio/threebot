@@ -11,6 +11,7 @@ import {
   type UsageDashboardResponse,
   type UsageLabFilter,
 } from "../lib/usageApi";
+import { useT } from "../i18n";
 import { ProviderUsageLimits } from "./ProviderUsageLimits";
 import { formatShortDay, UsageDashboardCard } from "./UsageDashboardCard";
 import { Spinner } from "./ui";
@@ -65,6 +66,7 @@ export function UsagePanel({
   onResetCredit = consumeProviderResetCredit,
   now,
 }: UsagePanelProps = {}) {
+  const t = useT();
   const [range, setRange] = useState<7 | 30>(7);
   const [lab, setLab] = useState<UsageLabFilter>("all");
   const [dashboard, setDashboard] = useState<UsageDashboardResponse | null>(null);
@@ -155,7 +157,7 @@ export function UsagePanel({
 
       {!error && (
         <>
-          <p className="usage-label">Limits</p>
+          <p className="usage-label">{t("settings.usage.limits")}</p>
           {!dashboard ? (
             <Spinner />
           ) : (
@@ -168,8 +170,15 @@ export function UsagePanel({
             />
           )}
 
-          <p className="usage-label">All use on this computer</p>
-          {!dashboard ? <Spinner /> : <AccountTotals accounts={dashboard.accounts} />}
+          {dashboard && (
+            <details className="mt-4 border-t border-line">
+              <summary className="cursor-pointer py-3 text-[13.5px] font-medium text-fg">
+                {t("settings.usage.accounts")}
+                {dashboard.accounts.available && <span className="ms-2 text-muted tabular-nums">{formatTokens(dashboard.accounts.totalTokens)}</span>}
+              </summary>
+              <AccountTotals accounts={dashboard.accounts} />
+            </details>
+          )}
         </>
       )}
     </div>

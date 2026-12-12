@@ -70,11 +70,11 @@ const key = (k) => act(async () => { window.dispatchEvent(new window.KeyboardEve
 
 test("the sidebar shows Needs you with the live count only while something waits, and opens Work", async () => {
   await render(Sidebar, { wide: false }, rows);
-  const pill = button("Needs you, 3");
-  assert.ok(pill);
-  assert.equal(pill.textContent.trim(), "Needs you · 3");
-  assert.equal(button("Work").textContent.trim(), "Work", "the expanded Work row leaves the count to the pill");
-  await click(pill);
+  const work = button("Work");
+  assert.match(work.textContent, /Needs you · 3/);
+  assert.ok(work.getAttribute("aria-description")?.includes("3"));
+  assert.equal(button("Needs you, 3"), undefined);
+  await click(work);
   assert.equal(useApp.getState().page, "work");
 
   await render(Sidebar, { wide: false }, rows.filter((row) => row.group !== "needs"));

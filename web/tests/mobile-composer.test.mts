@@ -81,7 +81,7 @@ after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
   await window.happyDOM.close(); await rm(directory, { recursive: true });
 });
-const render = async ({ threadId = "child", working = false, key = "composer" } = {}) => runtime.act(async () => root.render(runtime.createElement(runtime.Composer, { key, bot, threadId, working })));
+const render = async ({ threadId = "child", working = false, key = "composer", onVoiceChat = () => {} } = {}) => runtime.act(async () => root.render(runtime.createElement(runtime.Composer, { key, bot, threadId, working, onVoiceChat })));
 const textarea = () => host.querySelector("textarea");
 const send = () => host.querySelector('[title="Send"]');
 const attachments = () => [...host.querySelectorAll(".chat-pending-attachment")];
@@ -102,6 +102,19 @@ const finishUpload = async (index = 0) => runtime.act(async () => uploads[index]
 
 const actions = () => host.querySelector('[aria-label="Composer actions"]');
 const menuItems = () => [...host.querySelectorAll('[role="menuitem"]')].map((element) => element.textContent.trim());
+
+test("an idle conversation offers voice chat in the menu alongside one-tap dictation", async () => {
+  let calls = 0;
+  await render({ threadId: bot.mainThreadId, onVoiceChat: () => { calls++; } });
+  assert.ok(host.querySelector('[title="Start voice input"]'));
+  await click(actions());
+  await click([...host.querySelectorAll('[role="menuitem"]')].find(item => item.textContent.trim() === "Start voice chat"));
+  assert.equal(calls, 1);
+  assert.equal(menuItems().length, 0);
+  await render({ threadId: bot.mainThreadId, working: true });
+  await click(actions());
+  assert.ok(!menuItems().includes("Start voice chat"));
+});
 
 test("the mobile writing row has no model controls and keeps the raw draft across remounts", async () => {
   await render();
@@ -296,11 +309,11 @@ test("a T3 Code without a speech model leaves the browser's dictation in place",
 
 test("desktop has no model controls in the writing row either", async () => {
   window.happyDOM.setWindowSize({ width: 1200, height: 900 });
-  await render({ key: "desktop" });
+  await render({ key: "desktop", threadId: bot.mainThreadId });
   assert.equal(host.querySelector('.composer-controls [aria-label="Opus 5.5"]'), null);
   assert.equal(host.querySelector('.composer-controls [aria-label="Effort: Medium"]'), null);
   await click(actions());
-  assert.deepEqual(menuItems(), ["Attach files", "Teach a task"]);
+  assert.deepEqual(menuItems(), ["Attach files", "Start voice chat", "Teach a task"]);
 });
 
 test("full Chat keeps ordinary input and Stop while waiting, after acknowledgement, and during generation", async () => {

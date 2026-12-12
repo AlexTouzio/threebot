@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowLeft, ChevronRight } from "lucide-react";
-import { botReferenceKey, selectThread, useApp } from "../store";
+import { ArrowLeft, ChevronRight, FolderKanban, Map as MapIcon } from "lucide-react";
+import { botReferenceKey, openBotMap, openProjects, selectThread, useApp, useProjectsOn } from "../store";
 import { isSettled } from "../store/botsSlice";
 import { readThreadGroupsSetting } from "../store/threadsSlice";
 import { threadTarget } from "../lib/t3";
@@ -12,7 +12,7 @@ import { Avatar } from "./Avatar";
 import { useWorkRows } from "./useWorkOverview";
 import { PendingThreadCards } from "./RunControls";
 import { ThreadGroupHeading, ThreadPlaceDetail } from "./ThreadGroupHeading";
-import { timeAgo } from "../lib/projects";
+import { followBoard, isOpenTask, timeAgo, useBoard } from "../lib/projects";
 import { useFormat, useT, type MessageKey, type TranslateFn } from "../i18n";
 
 const groups = [
@@ -92,9 +92,21 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
   </li>;
 }
 
+function ProjectsLink() {
+  const t = useT();
+  // Only watch the board while its count is on screen.
+  useEffect(() => followBoard(), []);
+  const count = useBoard(s => s.status === "ready" ? Object.values(s.items).filter(isOpenTask).length : null);
+  return <button type="button" className="inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2 hover:bg-hover" onClick={() => openProjects()} aria-label={t("nav.projects")} aria-description={count === null ? t("nav.projectsDesc") : t("projects.openTodosCount", { count })}>
+    <FolderKanban size={16} aria-hidden="true" />{t("nav.projects")}{count !== null && <span className="text-muted tabular-nums">{count}</span>}
+  </button>;
+}
+
 export function WorkPage({ onBack }: { onBack?: () => void }) {
   const t = useT();
   const rows = useWorkRows();
+  const projectsOn = useProjectsOn();
+  const botCount = useApp(s => Object.values(s.bots).filter(bot => !bot.hidden).length);
   const [now, setNow] = useState(Date.now);
   const [filter, setFilter] = useState<Filter>("all");
   const list = useRef<HTMLDivElement>(null);
@@ -128,9 +140,15 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
   const count = (id: Filter) => id === "all" ? visible.length : visible.filter((row) => row.group === id).length;
   const shown = groups.filter(({ id }) => filter === "all" || filter === id);
   return <div className="flex min-w-0 flex-1 flex-col">
-    <header className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2 sm:px-6">
+    <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 sm:px-6">
       {onBack && <button className="grid size-10 place-items-center rounded-full hover:bg-hover" aria-label={t("common.back")} onClick={onBack}><ArrowLeft size={20} aria-hidden="true" /></button>}
       <h1 className="text-[20px] font-medium">{t("nav.work")}</h1>
+      <div className="ms-auto flex flex-wrap items-center gap-1 text-[13px]">
+        {projectsOn && <ProjectsLink />}
+        <button type="button" className="inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2 hover:bg-hover" onClick={openBotMap} aria-label={t("nav.botMap")} aria-description={t("nav.botMapCount", { count: botCount })}>
+          <MapIcon size={16} aria-hidden="true" />{t("nav.botMap")}<span className="text-muted tabular-nums">{botCount}</span>
+        </button>
+      </div>
     </header>
     <div ref={list} aria-keyshortcuts="j k ArrowDown ArrowUp" className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pt-4 pb-8 sm:px-6 sm:pt-6">
       <div className="mx-auto flex max-w-[720px] flex-col gap-5">
