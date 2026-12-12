@@ -7,6 +7,7 @@ import path from "node:path";
 import { MANAGED_END, MANAGED_START, replaceCustom, splitManaged } from "./bot-template.mts";
 import { withFileLock } from "./file-lock.mts";
 import { writeTextAtomic } from "./memory.mts";
+import { budgetProjectInstructions, projectInstructionWarning, warnProjectInstructions, type CodexInstructionFile } from "./project-instructions.mts";
 
 /** What the Instructions tab may write, and when it warns. */
 export const INSTRUCTION_LIMITS = Object.freeze({
@@ -27,8 +28,9 @@ export type InstructionFile = {
   totalBytes: number;
   maxChars: number;
   warnAt: number;
-  /** The whole file's hard limit; the tab disables Save before the server has to reject it. */
-  maxTotalBytes: number;
+  /** A hard save limit, only when the gateway doesn't budget the rendered file. */
+  maxTotalBytes: number | null;
+  projectDocWarning?: ReturnType<typeof projectInstructionWarning>;
   /** False when the file has no managed block yet; the gateway repairs it before reading. */
   managed: boolean;
 };
@@ -88,9 +90,10 @@ function customText(existing: string): { managed: boolean; text: string } {
  *   block of `CLAUDE.local.md` and `AGENTS.override.md`. The text after those blocks is the user's
  *   own file content from before adoption, so this tab never writes there.
  */
-export type InstructionsTarget =
+export type InstructionsTarget = (
   | { kind: "agents"; botDir: string }
-  | { kind: "adopted"; botDir: string; renderedFiles: string[] };
+  | { kind: "adopted"; botDir: string; renderedFiles: string[] }
+) & { projectDoc?: { slug: string; file: CodexInstructionFile; path: string } };
 
 export const ADOPTED_INSTRUCTIONS = "INSTRUCTIONS.md";
 
@@ -121,15 +124,20 @@ async function current(target: InstructionsTarget) {
 /** What the Instructions tab loads: the owner's text, its revision, and the file's size. */
 export async function readInstructions(target: InstructionsTarget): Promise<InstructionFile> {
   const { existing, managed, text } = await current(target);
+  const totalBytes = await renderedBytes(target, existing);
+  const projectDoc = target.projectDoc;
+  const projectDocWarning = projectDoc && projectInstructionWarning(projectDoc.file, target.kind === "agents"
+    ? totalBytes : Buffer.byteLength(await readTextIfExists(projectDoc.path), "utf8"));
   return {
     path: target.kind === "agents" ? "AGENTS.md" : `.bot/${ADOPTED_INSTRUCTIONS}`,
     text,
     revision: revisionOf(text),
     bytes: Buffer.byteLength(text, "utf8"),
-    totalBytes: await renderedBytes(target, existing),
+    totalBytes,
     maxChars: INSTRUCTION_LIMITS.customChars,
     warnAt: INSTRUCTION_LIMITS.warnTotalBytes,
-    maxTotalBytes: INSTRUCTION_LIMITS.maxTotalBytes,
+    maxTotalBytes: projectDoc ? null : INSTRUCTION_LIMITS.maxTotalBytes,
+    ...(projectDocWarning ? { projectDocWarning } : {}),
     managed,
   };
 }
@@ -137,7 +145,7 @@ export async function readInstructions(target: InstructionsTarget): Promise<Inst
 /**
  * Save the Instructions tab's text. The save only goes through if the owner's text still has
  * the revision the tab loaded; otherwise the Bot (or another tab) changed it, and the caller
- * gets the current text. A managed block is read from disk at save time and left untouched.
+ * gets the current text. The managed block is read from disk at save time.
  */
 export function saveInstructions(target: InstructionsTarget, { text, expectedRevision }: {
   text: unknown; expectedRevision: unknown;
@@ -155,15 +163,17 @@ export function saveInstructions(target: InstructionsTarget, { text, expectedRev
       return { ok: false, code: "conflict", message: "The instructions changed since you opened them.", revision: revisionOf(before), text: before };
     }
     const next = sanitizeInstructions(text).trim();
-    const content = target.kind === "agents" ? replaceCustom(existing, next) : next ? `${next}\n` : "";
+    let content = target.kind === "agents" ? replaceCustom(existing, next) : next ? `${next}\n` : "";
+    if (target.projectDoc && target.kind === "agents") content = budgetProjectInstructions(content);
     // An adopted Bot's text lands inside other files; estimate the largest one after the change.
     const totalBytes = target.kind === "agents"
       ? Buffer.byteLength(content, "utf8")
       : await renderedBytes(target, existing) - adoptedSectionBytes(before) + adoptedSectionBytes(content);
-    const totalError = instructionTotalError(totalBytes);
+    const totalError = target.projectDoc ? null : instructionTotalError(totalBytes);
     if (totalError) return { ok: false, code: "invalid", message: totalError };
     // Keep the temp-and-rename write, so a reader never sees half a file.
     await writeTextAtomic(file, content);
+    if (target.projectDoc && target.kind === "agents") warnProjectInstructions(target.projectDoc.slug, target.projectDoc.file, totalBytes);
     // Return what is actually on disk: the separator and trailing newline are added here, and a
     // revision that disagreed with the next read would turn the next save into a false 409.
     const saved = target.kind === "agents" ? customText(content).text : content;

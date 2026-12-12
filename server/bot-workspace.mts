@@ -42,7 +42,7 @@ import {
   stripBotPolicyFields,
   type BotPolicyStore,
 } from "./bot-policy.mts";
-import { mergeManaged, renderAgentsMd, type TemplateSettings } from "./bot-template.mts";
+import { mergeManaged, renderAgentsMd, splitManaged, type TemplateSettings } from "./bot-template.mts";
 import { tokenForBot, tokenMatches } from "./bot-token.mts";
 import type { AuditInput, ThreebotDb } from "./db.mts";
 import type { EnvironmentPool } from "./environment-pool.mts";
@@ -76,6 +76,7 @@ import {
 import { extractOwnerLockedLines, guardMemoryWrite } from "./memory-guard.mts";
 import { isAllowedSyncPath } from "./node-sync.mts";
 import { objectAvatarPatch } from "./object-avatars.mts";
+import { budgetProjectInstructions, warnProjectInstructions, type CodexInstructionFile } from "./project-instructions.mts";
 import {
   adoptRemoteProject,
   createRemoteBotOnEnvironment,
@@ -519,11 +520,15 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     if (adoption) return writeAdoptedInstructions(adoption, block);
     const file = path.join(dir, "AGENTS.md");
     const existing = await readTextIfExists(file);
-    const content = mergeManaged(existing, block);
-    await writeInside(dir, "AGENTS.md", content);
-    if (Buffer.byteLength(content, "utf8") > 24_000) console.warn(`[memory] ${bot.slug}'s AGENTS.md is over 24 KB; some harnesses may cut it`);
+    await writeProjectInstructions(dir, "AGENTS.md", bot.slug, mergeManaged(existing, block));
     const claude = path.join(dir, "CLAUDE.md");
     if (!existsSync(claude)) await fs.symlink("AGENTS.md", claude).catch(() => {});
+  }
+
+  async function writeProjectInstructions(dir: string, name: CodexInstructionFile, slug: string, content: string) {
+    const rendered = budgetProjectInstructions(content);
+    await writeInside(dir, name, rendered);
+    warnProjectInstructions(slug, name, Buffer.byteLength(rendered, "utf8"));
   }
 
   /**
@@ -538,15 +543,17 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       const file = path.join(adoption.path, name);
       const text = name === CODEX_FILE && entry.mode === "created" ? withProjectAgents(block, await projectAgentsMd(adoption.path)) : block;
       const content = mergeManaged(await readTextIfExists(file), text);
-      await writeInside(adoption.path, name, content);
-      if (Buffer.byteLength(content, "utf8") > 32_000) console.warn(`[memory] ${adoption.slug}'s ${name} is over 32 KB; Codex cuts project instructions there`);
+      if (name === CODEX_FILE) await writeProjectInstructions(adoption.path, name, adoption.slug, content);
+      else await writeInside(adoption.path, name, content);
     }
   }
 
   /** Where the Instructions tab reads and writes a Bot's standing instructions (see instructions.mts). */
   function instructionsTarget(bot: Bot): InstructionsTarget {
-    if (!bot.adopted) return { kind: "agents", botDir: bot.dataDir };
-    return { kind: "adopted", botDir: bot.dataDir, renderedFiles: [CLAUDE_FILE, CODEX_FILE].map((name) => path.join(bot.workspaceRoot, name)) };
+    const file: CodexInstructionFile = bot.adopted ? CODEX_FILE : "AGENTS.md";
+    const projectDoc = { slug: bot.slug, file, path: path.join(bot.workspaceRoot, file) };
+    if (!bot.adopted) return { kind: "agents", botDir: bot.dataDir, projectDoc };
+    return { kind: "adopted", botDir: bot.dataDir, projectDoc, renderedFiles: [CLAUDE_FILE, CODEX_FILE].map((name) => path.join(bot.workspaceRoot, name)) };
   }
 
   /** The tab's view of a Bot's instructions; a free zone without its managed block is repaired first. */
@@ -653,14 +660,17 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           try {
             await reconcileOwnerLocksOnDisk(bot.dataDir, "memory/MEMORY.md", bot.slug).catch(() => {});
             const snapshot = await readSnapshot({ botDir: bot.dataDir, sharedFile: sharedMemoryFile });
-            // An adopted Bot's AGENTS.override.md also carries the project's AGENTS.md, so follow that file too.
-            // Its standing instructions live in .bot/INSTRUCTIONS.md and are copied into the block, so follow that too.
+            // Standing instructions change the room left for memory, even if memory itself didn't change.
+            const agents = await readTextIfExists(path.join(bot.workspaceRoot, bot.adopted ? CODEX_FILE : "AGENTS.md"));
+            const parts = splitManaged(agents);
+            const custom = parts ? `${parts.prefix}${parts.custom}` : agents;
             const signature = memorySignature(snapshot) + (bot.adopted
               ? createHash("sha256")
+                  .update(custom)
                   .update(await projectAgentsMd(bot.workspaceRoot))
-                  .update(await fs.readFile(path.join(bot.dataDir, ADOPTED_INSTRUCTIONS), "utf8").catch(() => ""))
+                  .update(await readTextIfExists(path.join(bot.dataDir, ADOPTED_INSTRUCTIONS)))
                   .digest("hex")
-              : "");
+              : createHash("sha256").update(custom).digest("hex"));
             if (seen.get(bot.slug) === signature) continue;
             await writeAgentsMd(bot, settings, snapshot);
             seen.set(bot.slug, signature);

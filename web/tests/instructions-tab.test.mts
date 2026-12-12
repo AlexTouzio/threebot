@@ -38,7 +38,7 @@ const revision = (text: string) => `r${text.length}:${text.slice(-8)}`;
 const baseText = "## What this Bot is for\n- Review code changes.\n";
 let root, host, disk, puts;
 beforeEach(() => {
-  disk = { text: baseText, total: 19000 };
+  disk = { text: baseText, total: 19000, projectDocWarning: undefined as { file: string; bytes: number; limitBytes: number } | undefined };
   puts = [];
   useApp.setState({ bots: { alpha: bot } });
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
@@ -54,7 +54,8 @@ beforeEach(() => {
     assert.match(String(url), /^\/api\/instructions\?slug=alpha$/u);
     return new Response(JSON.stringify({
       path: "AGENTS.md", text: disk.text, revision: revision(disk.text), bytes: disk.text.length,
-      totalBytes: disk.total, maxChars: 12000, warnAt: 24000, maxTotalBytes: 32000, managed: true,
+      totalBytes: disk.total, maxChars: 12000, warnAt: 24000, maxTotalBytes: disk.projectDocWarning ? null : 32000, managed: true,
+      projectDocWarning: disk.projectDocWarning,
     }), { status: 200 });
   }) as typeof fetch;
   host = document.createElement("main"); document.body.append(host); root = createRoot(host);
@@ -87,6 +88,24 @@ test("the Instructions tab shows the owner's part and saves an edit", async () =
   assert.equal(dialog(), null);
   assert.equal(host.querySelector("textarea"), null);
   assert.match(host.textContent ?? "", /Reproduce the bug first/u);
+});
+
+test("a Codex truncation warning doesn't prevent saving the owner's rules", async () => {
+  disk.total = 34_000;
+  disk.projectDocWarning = { file: "AGENTS.override.md", bytes: disk.total, limitBytes: 32_768 };
+  await act(async () => root.render(h(InstructionsTab, { bot })));
+  await settle();
+  const warning = host.querySelector('[role="alert"]')?.textContent ?? "";
+  assert.match(warning, /Codex may not read all your rules/u);
+  assert.match(warning, /AGENTS\.override\.md/u);
+  await click(button("Edit"));
+  const modal = dialog();
+  assert.ok(modal);
+  const edited = `${baseText}- Never publish without asking.\n`;
+  await type(modal.querySelector("textarea") as HTMLTextAreaElement, edited);
+  await click(button("Save", modal));
+  assert.equal(disk.text, edited);
+  assert.doesNotMatch(host.textContent ?? "", /The next session will read it/u);
 });
 
 test("an edit the Bot made meanwhile is never overwritten without asking", async () => {

@@ -126,8 +126,10 @@ export function InstructionsEditor({
       <div className="instructions-editor-footer">
         <div className="instructions-editor-meta">
           <span>{draft.length.toLocaleString()} / {file.maxChars.toLocaleString()} characters</span>
-          <span aria-hidden="true">·</span>
-          <span className={overWarn ? "text-attention" : undefined}>{formatBytes(totalBytes)} total / {formatBytes(file.maxTotalBytes)} max</span>
+          {file.maxTotalBytes !== null && <>
+            <span aria-hidden="true">·</span>
+            <span className={overWarn ? "text-attention" : undefined}>{formatBytes(totalBytes)} total / {formatBytes(file.maxTotalBytes)} max</span>
+          </>}
         </div>
         <div className="instructions-editor-actions">
           <Pill variant="soft" className="instructions-editor-cancel" onClick={onRequestClose}>Cancel</Pill>

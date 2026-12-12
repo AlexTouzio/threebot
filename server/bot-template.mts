@@ -241,12 +241,13 @@ export function mergeManaged(existing: string, block: string): string {
 }
 
 /** The two parts of `AGENTS.md`: the block Threebot owns and the text the owner owns. */
-export function splitManaged(existing: string): { managed: string; custom: string } | null {
+export function splitManaged(existing: string): { prefix: string; managed: string; custom: string } | null {
   const start = existing.indexOf(MANAGED_START);
   if (start === -1) return null;
   const end = existing.indexOf(MANAGED_END, start + MANAGED_START.length);
   if (end === -1) return null;
   return {
+    prefix: existing.slice(0, start),
     managed: existing.slice(start, end + MANAGED_END.length),
     custom: existing.slice(end + MANAGED_END.length),
   };
@@ -257,5 +258,5 @@ export function replaceCustom(existing: string, custom: string): string {
   const parts = splitManaged(existing);
   if (!parts) throw new Error("The managed block is missing.");
   const body = custom.trim();
-  return body ? `${parts.managed.trimEnd()}\n\n${body}\n` : `${parts.managed.trimEnd()}\n`;
+  return `${parts.prefix}${parts.managed.trimEnd()}${body ? `\n\n${body}\n` : "\n"}`;
 }

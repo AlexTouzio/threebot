@@ -10,7 +10,8 @@ export type InstructionFile = {
   totalBytes: number;
   maxChars: number;
   warnAt: number;
-  maxTotalBytes: number;
+  maxTotalBytes: number | null;
+  projectDocWarning?: { file: string; bytes: number; limitBytes: number };
   managed: boolean;
 };
 

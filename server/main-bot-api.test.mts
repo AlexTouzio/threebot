@@ -79,6 +79,41 @@ async function gateway(root: string, t3Url = 'http://127.0.0.1:1', allowGlobalCo
 
 // This gateway only sees temporary fixture directories and an unreachable local T3 port.
 // It never reads real credentials, connects to a real T3, or changes a user's Bots.
+test('gateway budgets AGENTS.md on save and warns without logging owner rules', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'instruction-budget-api-'));
+  const botsRoot = await seedBots(root);
+  const memoryDir = path.join(botsRoot, 'alpha', 'memory');
+  const memory = `# Memory\n${Array.from({ length: 60 }, (_, index) => `- Fact ${index}: ${'🦫'.repeat(50)}`).join('\n')}\n`;
+  await mkdir(memoryDir, { recursive: true });
+  await writeFile(path.join(memoryDir, 'MEMORY.md'), memory);
+  const app = await gateway(root);
+  t.after(async () => { await app.stop(); await rm(root, { recursive: true, force: true }); });
+  await app.start();
+  const route = '/api/instructions?slug=alpha';
+  const agents = path.join(botsRoot, 'alpha', 'AGENTS.md');
+  const before = (await app.request(route)).body;
+  assert.match(await readFile(agents, 'utf8'), /Fact 59/u);
+  const rules = `${'a'.repeat(9_000)}\nNever publish without asking.`;
+  assert.ok(before.totalBytes + Buffer.byteLength(rules) > 32_768);
+  const fitted = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: rules, expectedRevision: before.revision });
+  assert.equal(fitted.status, 200);
+  const content = await readFile(agents, 'utf8');
+  assert.ok(Buffer.byteLength(content) <= 32_768);
+  assert.match(content, /Snapshot shortened/u);
+  assert.ok(content.endsWith(`${rules}\n`));
+  assert.equal(await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8'), memory);
+  assert.equal((await app.request(route)).body.projectDocWarning, undefined);
+
+  const oversized = `${'無'.repeat(11_000)}\nprivate-rule-marker`;
+  const saved = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: oversized, expectedRevision: fitted.body.revision });
+  assert.equal(saved.status, 200);
+  const warned = (await app.request(route)).body;
+  assert.equal(warned.text, `${oversized}\n`);
+  assert.deepEqual(warned.projectDocWarning, { file: 'AGENTS.md', bytes: warned.totalBytes, limitBytes: 32_768 });
+  assert.match(app.logs(), /\[instructions\] alpha\/AGENTS\.md: \d+ bytes; Codex may truncate/u);
+  assert.doesNotMatch(app.logs(), /private-rule-marker/u);
+});
+
 test('gateway main-Bot endpoints persist replacement and reject unsafe hides/deletes', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'main-bot-api-'));
   t.after(() => rm(root, { recursive: true, force: true }));
