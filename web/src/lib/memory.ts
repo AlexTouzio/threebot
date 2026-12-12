@@ -38,3 +38,44 @@ export const memoryApi = {
     return result.body;
   },
 };
+
+/** External memory retain, as the Memory tab sees it: the provider settings, this Bot's switch, and the exact call. */
+export type ExternalMemorySettings = import("../../../shared/external-memory.mts").ExternalMemorySettings;
+export type ExternalMemoryPreview = {
+  transport: "http-webhook" | "mcp";
+  method: "POST";
+  url: string;
+  headers: Record<string, string>;
+  tool?: string;
+  arguments?: Record<string, string>;
+  body?: unknown;
+  note: string;
+};
+export type ExternalMemoryBotState = { slug: string; name: string; enabled: boolean; autoRetain: boolean; namespace: string };
+export type ExternalMemoryState = {
+  settings: ExternalMemorySettings;
+  credentials: { id: string; title: string }[];
+  bot: ExternalMemoryBotState | null;
+  enabledBots: { slug: string; namespace: string }[];
+};
+export type RetainTool = { name: string; description: string; arguments: { name: string; type: string; required: boolean }[] };
+
+async function externalMemoryRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, { ...init, headers: init.body ? { "content-type": "application/json" } : undefined, cache: "no-store" });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(body?.error ?? body?.message ?? `HTTP ${res.status}`), { status: res.status });
+  return body as T;
+}
+
+export const externalMemoryApi = {
+  get: (slug: string) => externalMemoryRequest<ExternalMemoryState>(`/api/memory/external?slug=${encodeURIComponent(slug)}`),
+  save: (settings: ExternalMemorySettings) =>
+    externalMemoryRequest<{ settings: ExternalMemorySettings }>("/api/memory/external", { method: "PUT", body: JSON.stringify({ settings }) }).then((body) => body.settings),
+  preview: (slug: string) => externalMemoryRequest<{ preview: ExternalMemoryPreview }>("/api/memory/external/preview", { method: "POST", body: JSON.stringify({ slug }) }).then((body) => body.preview),
+  tools: (endpoint: string, credentialId: string | null) =>
+    externalMemoryRequest<{ tools: RetainTool[]; suggestion: { tool: string; textArgument: string } | null }>(
+      `/api/memory/external/tools?endpoint=${encodeURIComponent(endpoint)}${credentialId ? `&credentialId=${encodeURIComponent(credentialId)}` : ""}`,
+    ),
+  setBot: (slug: string, input: { enabled: boolean; namespace?: string; autoRetain?: boolean; confirm?: boolean }) =>
+    externalMemoryRequest<{ bot: ExternalMemoryBotState }>(`/api/bots/${encodeURIComponent(slug)}/external-memory`, { method: "PUT", body: JSON.stringify(input) }).then((body) => body.bot),
+};

@@ -10,6 +10,7 @@ import { avatarMaterial } from "../shared/avatar-material.mts";
 import { readAvatarImage, decodeAvatarImage } from "./avatar-images.mts";
 import { MANAGED_START, splitManaged } from "./bot-template.mts";
 import { sanitizeInstructions } from "./instructions.mts";
+import { redactSecrets } from "../shared/secret-text.mts";
 import type { Bot } from "./main-bot.mts";
 import { objectAvatarPatch } from "./object-avatars.mts";
 
@@ -40,16 +41,8 @@ export function excludedArchivePath(name: string): boolean {
     || /^(?:\.npmrc|\.netrc|\.pypirc|\.pgpass|id_(?:rsa|dsa|ecdsa|ed25519))$/i.test(part) || /\.(?:p12|pfx|keystore|jks)$/i.test(part));
 }
 
-/** High-confidence patterns only; this is not a guarantee that text has no secrets. */
-export function redactArchiveText(text: string): { text: string; redacted: boolean } {
-  const pattern = /-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----[\s\S]*?-----END (?:[A-Z ]*PRIVATE KEY)-----|\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b|\bBearer\s+[A-Za-z0-9._~+\/=-]{20,}/g;
-  // A value assigned to a credential-looking name ("password: …", API_KEY=…) is dropped; the name stays.
-  const assignment = /\b((?:password|passwd|pwd|api[_-]?key|secret|access[_-]?token|auth[_-]?token|client[_-]?secret)["']?\s*[:=]\s*)(["']?)[^\s"']{6,}\2/gi;
-  let redacted = false;
-  const cleaned = text.replace(pattern, () => { redacted = true; return "[REDACTED]"; })
-    .replace(assignment, (_match, name: string, quote: string) => { redacted = true; return `${name}${quote}[REDACTED]${quote}`; });
-  return { text: cleaned, redacted };
-}
+/** Re-exported for the callers that already import it here; the rules live in shared/secret-text.mts. */
+export const redactArchiveText = redactSecrets;
 
 export async function readBotArchive(buffer: Buffer): Promise<Map<string, Buffer>> {
   if (buffer.length > ARCHIVE_MAX_BYTES) throw new Error("ZIP is too large.");

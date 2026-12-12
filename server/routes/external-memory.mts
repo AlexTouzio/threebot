@@ -1,0 +1,165 @@
+// External memory routes: the provider settings, the per-Bot switch, the exact outgoing call as a
+// preview, and the owner's MCP server tools to pick a mapping from. Secrets never appear in an
+// answer: a credential is named by its Vault item id, and every value here is masked or a name.
+import type { IncomingMessage } from "node:http";
+import { withFileLock } from "../file-lock.mts";
+import { writeJson } from "../gateway-http.mts";
+import type { Bot } from "../main-bot.mts";
+import {
+  RETAIN_NAMESPACE, botNamespace, externalMemoryBotConfig, externalMemorySettings, externalMemorySettingsPatch, namespaceConflict,
+  retainEnabled, type ExternalMemoryBotConfig,
+} from "../../shared/external-memory.mts";
+import { previewRetainCall, type RetainVault } from "../external-memory.mts";
+import { listRetainTools, McpRetainError, suggestRetainMapping } from "../mcp-retain.mts";
+import { createRouter, type RouteContext, type SendFn } from "./router.mts";
+
+/** What the routes need from the worker: settings or a Bot's switch changed, re-read them. */
+export type ExternalMemoryWorkerLink = { refresh: () => Promise<unknown> };
+
+const bad = (message: string, status = 400) => Object.assign(new Error(message), { status });
+
+export function createExternalMemoryRoutes({
+  settingsStore, listBots, getBot, saveBot, vault, worker, fetchImpl, send, readBody, requireJson,
+}: {
+  settingsStore: { settingsPath: string; getSettings: () => Promise<Record<string, unknown>>; settingsOrDefaults: () => Promise<Record<string, unknown>> };
+  listBots: () => Promise<Bot[]>;
+  getBot: (slug: string) => Promise<Bot | null>;
+  saveBot: (slug: string, patch: Record<string, unknown>) => Promise<Bot>;
+  vault: RetainVault & { list: () => Promise<{ id: string; type?: string; title?: string; username?: string; hasPassword?: boolean }[]> };
+  worker: ExternalMemoryWorkerLink;
+  fetchImpl?: typeof fetch;
+  send: SendFn;
+  readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
+  requireJson: (req: IncomingMessage) => void;
+}) {
+  const router = createRouter();
+  const safe = (handler: (ctx: RouteContext) => Promise<unknown>) => async (ctx: RouteContext) => {
+    try { return send(ctx.res, 200, await handler(ctx), { "cache-control": "no-store" }); }
+    catch (error) {
+      const status = Number((error as { status?: number }).status) || 500;
+      const message = status === 500 ? "Something went wrong with external memory." : String((error as Error).message);
+      return send(ctx.res, status, { error: message }, { "cache-control": "no-store" });
+    }
+  };
+  const object = async (req: IncomingMessage, limit = 16 * 1024) => {
+    requireJson(req);
+    const value = await readBody(req, limit);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw bad("Send a JSON object.");
+    return value as Record<string, unknown>;
+  };
+  const currentSettings = async () => externalMemorySettings((await settingsStore.settingsOrDefaults()).externalMemory);
+  const credentials = async () => (await vault.list())
+    .filter((item) => (item.type ?? "login") === "login" && item.hasPassword !== false)
+    .slice(0, 200)
+    .map((item) => ({ id: item.id, title: item.title || item.username || "Login" }));
+  const botConfig = (bot: Bot): ExternalMemoryBotConfig => externalMemoryBotConfig((bot as Record<string, unknown>).externalMemory);
+  const tokenFor = async (credentialId: string | null) => {
+    if (!credentialId) return null;
+    try {
+      const item = await vault.get(credentialId, { reveal: true });
+      return typeof item?.password === "string" ? item.password : null;
+    } catch { return null; }
+  };
+
+  router.get("/api/memory/external", safe(async ({ url }) => {
+    const settings = await currentSettings();
+    const bots = await listBots();
+    const slug = url.searchParams.get("slug");
+    const bot = slug ? bots.find((entry) => entry.slug === slug) ?? null : null;
+    if (slug && !bot) throw bad("Bot not found", 404);
+    const config = bot ? botConfig(bot) : {};
+    return {
+      settings,
+      credentials: await credentials(),
+      bot: bot ? {
+        slug: bot.slug, name: bot.name, enabled: config.enabled === true, autoRetain: config.autoRetain !== false,
+        namespace: botNamespace(bot.slug, config),
+      } : null,
+      enabledBots: bots.filter((entry) => retainEnabled(botConfig(entry))).map((entry) => ({ slug: entry.slug, namespace: botNamespace(entry.slug, botConfig(entry)) })),
+    };
+  }));
+
+  router.put("/api/memory/external", safe(async ({ req }) => {
+    const body = await object(req);
+    const parsed = externalMemorySettingsPatch(body.settings ?? body);
+    if ("message" in parsed) throw bad(parsed.message);
+    if (parsed.settings.credentialId) {
+      const item = await vault.get(parsed.settings.credentialId, { reveal: true });
+      if (!item) throw bad("That Vault login no longer exists. Pick another one.");
+    }
+    await withFileLock(settingsStore.settingsPath, async () => {
+      const current = await settingsStore.getSettings();
+      await writeJson(settingsStore.settingsPath, { ...current, externalMemory: parsed.settings });
+    });
+    await worker.refresh();
+    return { settings: parsed.settings };
+  }));
+
+  router.post("/api/memory/external/preview", safe(async ({ req }) => {
+    const body = await object(req);
+    const settings = await currentSettings();
+    if (settings.provider === "none") throw bad("Choose a provider first.", 409);
+    const bot = await getBot(String(body.slug ?? ""));
+    if (!bot) throw bad("Bot not found", 404);
+    const config = botConfig(bot);
+    const namespace = botNamespace(bot.slug, config);
+    const preview = previewRetainCall({ settings, bot: { slug: bot.slug, name: bot.name }, namespace, hasCredential: Boolean(await tokenFor(settings.credentialId)) });
+    if (!preview) throw bad("Choose a provider first.", 409);
+    return { preview };
+  }));
+
+  router.get("/api/memory/external/tools", safe(async ({ url }) => {
+    const settings = await currentSettings();
+    const endpoint = (url.searchParams.get("endpoint") ?? settings.endpoint).trim();
+    const credentialId = url.searchParams.get("credentialId") ?? settings.credentialId;
+    let parsed: URL;
+    try { parsed = new URL(endpoint); } catch { throw bad("Enter the MCP server's http:// or https:// URL first."); }
+    if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) throw bad("Enter the MCP server's http:// or https:// URL first.");
+    const token = await tokenFor(credentialId || null);
+    try {
+      const tools = await listRetainTools({
+        endpoint: parsed.toString(), headers: token ? { authorization: `Bearer ${token}` } : {},
+        timeoutMs: settings.timeoutMs, fetchImpl: fetchImpl ?? fetch,
+      });
+      return { tools, suggestion: suggestRetainMapping(tools) };
+    } catch (error) {
+      // The server's own words are remote input: only our fixed message goes out.
+      throw bad(error instanceof McpRetainError ? error.message : "Couldn't read the MCP server's tools.", 422);
+    }
+  }));
+
+  router.put(/^\/api\/bots\/([^/]+)\/external-memory$/u, safe(async ({ req, match }) => {
+    let slug: string;
+    try { slug = decodeURIComponent(match![1]); } catch { throw bad("Invalid Bot."); }
+    const body = await object(req);
+    const bot = await getBot(slug);
+    if (!bot) throw bad("Bot not found", 404);
+    const existing = botConfig(bot);
+    const enabled = body.enabled === true;
+    if (body.autoRetain !== undefined && typeof body.autoRetain !== "boolean") throw bad("autoRetain must be true or false.");
+    const namespaceInput = typeof body.namespace === "string" ? body.namespace.trim() : existing.namespace ?? "";
+    if (namespaceInput && !RETAIN_NAMESPACE.test(namespaceInput)) throw bad("A namespace can use letters, numbers, and . : @ + - only.");
+    const namespace = namespaceInput || `bot:${slug}`;
+    if (!enabled) {
+      await saveBot(slug, { externalMemory: { ...existing, enabled: false } });
+      await worker.refresh();
+      return { bot: { slug, enabled: false, autoRetain: existing.autoRetain !== false, namespace } };
+    }
+    const settings = await currentSettings();
+    if (settings.provider === "none") throw bad("Choose a provider first.", 409);
+    if (body.confirm !== true) throw bad("Show the outgoing call first, then enable retain.", 409);
+    if (settings.provider === "mcp" && !settings.namespaceArgument) {
+      const other = (await listBots()).find((entry) => entry.slug !== slug && retainEnabled(botConfig(entry)));
+      if (other) throw bad(`${other.name} already retains with this server, and no namespace argument is set: two Bots would share one namespace.`, 409);
+    }
+    const bots = await listBots();
+    const conflict = namespaceConflict(bots.map((entry) => ({ slug: entry.slug, externalMemory: botConfig(entry) })), slug, namespace);
+    if (conflict) throw bad(`Another Bot already writes to ${namespace}. Give this Bot its own namespace.`, 409);
+    const next: ExternalMemoryBotConfig = { enabled: true, autoRetain: body.autoRetain !== false, namespace };
+    await saveBot(slug, { externalMemory: next });
+    await worker.refresh();
+    return { bot: { slug, enabled: true, autoRetain: next.autoRetain, namespace } };
+  }));
+
+  return { handle: router.handle };
+}

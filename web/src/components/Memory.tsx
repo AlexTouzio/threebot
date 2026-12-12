@@ -9,6 +9,7 @@ import { measureMemorySnapshot, type MemoryProximity, type MemoryScope, type Mem
 import { findTidyTask, tidyScheduleText, tidyState } from "../lib/memoryTidy";
 import { setRoutineModel } from "../lib/routines";
 import { ModelPicker, modelDisplayName } from "./ModelPicker";
+import { ExternalMemoryCard } from "./MemoryExternal";
 import type { Bot, ModelSelection } from "../lib/types";
 
 // While no one is editing, the tab picks up the Bot's own edits on this beat.
@@ -139,6 +140,8 @@ export function MemoryTab({ bot }: { bot: Bot }) {
         onSaved={() => void load(true)}
         botName={bot.name}
       />
+
+      <ExternalMemoryCard bot={{ slug: bot.slug, name: bot.name }} />
 
       <div className="memory-tidy mt-1 rounded-xl border border-line bg-card p-3">
         <div className="flex flex-wrap items-center gap-2">

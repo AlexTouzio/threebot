@@ -53,6 +53,8 @@ import { sameOriginRequest } from "./request-origin.mts";
 import { createRooms } from "./rooms.mts";
 import { createRoutineAlertRoutes, createRoutinePrefs } from "./routine-alerts.mts";
 import { createRoutineHistoryRoutes } from "./routine-history.mts";
+import { createExternalMemoryWorker } from "./external-memory.mts";
+import { createExternalMemoryRoutes } from "./routes/external-memory.mts";
 import { createAuthRoutes } from "./routes/auth.mts";
 import { createBotSkillsRoutes } from "./routes/bot-skills.mts";
 import { createBotRoutes } from "./routes/bots.mts";
@@ -633,6 +635,15 @@ const gatewayRooms = createGatewayRooms({
 const vaultRoutes = createVaultRoutes({ vault, send, readBody, requireJson });
 const pushRoutes = createPushRoutes({ pushStore, sendBotImage, getLocale: settingsStore.resolveLocale, send, readBody, requireJson });
 const routineHistoryRoutes = createRoutineHistoryRoutes({ rpc: t3rpc, file: path.join(appDir, "routine-history.json"), db, maskObject: secretMasker.maskObject });
+// External memory retain: idle until a provider is chosen and a Bot opts in (see external-memory.mts).
+const externalMemory = createExternalMemoryWorker({
+  rpc: t3rpc, getSettings: () => settingsStore.getSettings(), listBots: botWorkspace.listBots, vault,
+  file: path.join(appDir, "external-memory.json"),
+});
+const externalMemoryRoutes = createExternalMemoryRoutes({
+  settingsStore, listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, saveBot: botWorkspace.saveBot, vault,
+  worker: externalMemory, send, readBody, requireJson,
+});
 const routineAlertRoutes = createRoutineAlertRoutes({ store: routinePrefs, botExists: async (slug) => (await botWorkspace.getBot(slug)) !== null, readBody });
 const routineProgressRoutes = createRoutineProgressRoutes({
   getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
@@ -773,7 +784,7 @@ const authenticatedHandlers = [
   machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
-  settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle,
+  settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,
   routineAlertRoutes.handle, routineProgressRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
   memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle,
@@ -907,6 +918,8 @@ onProfileDisconnect = stopGateway;
 
 await updateRoutes.boot();
 if (!secondaryProfile) monitors.telemetry.start();
+// Idle unless a provider is configured and a Bot opted in; it never backfills history.
+void externalMemory.refresh().catch((error) => console.error("external memory:", error instanceof Error ? error.message : error));
 
 const onListening = () => {
   console.log(`bot gateway on http://${cfg.host}:${cfg.port} → T3 ${cfg.t3Url}, bots in ${cfg.botsRoot}`);

@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import type { AddressInfo } from 'node:net';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import http from 'node:http';
+import { once } from 'node:events';
+import {
+  botNamespace, buildRetainPayload, externalMemoryBotConfig, externalMemorySettings, externalMemorySettingsPatch, namespaceConflict, retainEnabled,
+  type ExternalMemorySettings, type RetainPayload,
+} from '../shared/external-memory.mts';
+import { collectRetainedTurns, createExternalMemoryWorker, deliverRetain, previewRetainCall, type RetainProjection } from './external-memory.mts';
+import { callRetainTool, listRetainTools, suggestRetainMapping } from './mcp-retain.mts';
+import { createExternalMemoryRoutes } from './routes/external-memory.mts';
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const webhook = (patch: Partial<ExternalMemorySettings> = {}): ExternalMemorySettings => externalMemorySettings({ provider: 'http-webhook', endpoint: 'http://127.0.0.1:9/remember', ...patch });
+const mcp = (patch: Partial<ExternalMemorySettings> = {}): ExternalMemorySettings => externalMemorySettings({ provider: 'mcp', endpoint: 'http://127.0.0.1:9/mcp', tool: 'retain', textArgument: 'content', ...patch });
+const bot = (slug: string, externalMemory?: Record<string, unknown>) => ({ slug, name: slug[0].toUpperCase() + slug.slice(1), projectId: `project-${slug}`, mainThreadId: `thread-${slug}`, externalMemory });
+
+async function dir(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'external-memory-test-'));
+  t.after(async () => { const { rm } = await import('node:fs/promises'); await rm(root, { recursive: true, force: true }); });
+  return root;
+}
+
+/** One completed run with a secret requested inside it, which must never be retained. */
+const projection = (): RetainProjection => ({
+  runs: [{ id: 'run-1', status: 'completed', startedAt: '2026-12-12T10:00:00.000Z', requestedAt: '2026-12-12T09:59:59.000Z' }],
+  turnItems: [
+    { type: 'user_message', runId: 'run-1', text: 'Deploy it; my key is sk-abcdefghijklmnopqrstuvwx.' },
+    { type: 'dynamic_tool', runId: 'run-1', toolName: 'request_secret', text: 'hunter2-should-never-travel' },
+    { type: 'assistant_message', runId: 'run-1', text: 'Deployed.\n\u0007 password: hunter2pass' },
+    { type: 'assistant_message', runId: 'other-run', text: 'not this turn' },
+  ],
+});
+
+test('the payload carries the turn, and recognizable secrets and control characters never do', () => {
+  const payload = buildRetainPayload({
+    bot: { slug: 'scout', name: 'Scout' }, namespace: 'bot:scout', threadId: 'thread-scout', runId: 'run-1', occurredAt: '2026-12-12T10:00:00Z',
+    messages: [
+      { role: 'user', text: 'key sk-abcdefghijklmnopqrstuvwx and ghp_' + 'a'.repeat(36) },
+      { role: 'assistant', text: 'ok\u0007 password: hunter2pass\nAPI_KEY="abcdef123456"' },
+      { role: 'assistant', text: '   ' },
+    ],
+  });
+  assert.equal(payload.version, 1);
+  assert.equal(payload.turnId, 'thread-scout:run-1');
+  assert.equal(payload.messages.length, 2, 'an empty message is dropped');
+  const sent = JSON.stringify(payload);
+  for (const secret of ['sk-abcdefghijklmnopqrstuvwx', 'ghp_aaaa', 'hunter2pass', 'abcdef123456']) assert.ok(!sent.includes(secret), `${secret} is masked`);
+  assert.ok(!sent.includes('\u0007'));
+  assert.match(payload.text, /^User: .+\n\nAssistant: /u);
+});
+
+test('a turn longer than the budget keeps its newest messages and stays bounded', () => {
+  const messages = Array.from({ length: 60 }, (_, index) => ({ role: 'user' as const, text: `${index}: ${'x'.repeat(2_000)}` }));
+  const payload = buildRetainPayload({ bot: { slug: 'a', name: 'A' }, namespace: 'bot:a', threadId: 'thread-a', runId: 'run', occurredAt: '2026-12-12T10:00:00Z', messages });
+  assert.ok(payload.text.length <= 16_000 + 32, `bounded: ${payload.text.length}`);
+  assert.match(payload.messages.at(-1)!.text, /^59: /u, 'the newest message survives');
+});
+
+test('each Bot has an explicit namespace, and two Bots cannot share one', () => {
+  assert.equal(botNamespace('scout', {}), 'bot:scout');
+  assert.equal(botNamespace('scout', { namespace: 'work' }), 'work');
+  assert.deepEqual(externalMemoryBotConfig({ enabled: true, autoRetain: false, namespace: 'bad namespace!' }), { enabled: true, autoRetain: false });
+  assert.equal(retainEnabled({ enabled: true }), true, 'enabling is enough; autoRetain only opts out');
+  assert.equal(retainEnabled({ enabled: true, autoRetain: false }), false);
+  assert.equal(retainEnabled({ autoRetain: true }), false, 'a Bot that never enabled retain stays off');
+  const bots = [
+    { slug: 'a', externalMemory: { enabled: true, namespace: 'shared' } },
+    { slug: 'b', externalMemory: { enabled: true, namespace: 'bot:b' } },
+    { slug: 'c', externalMemory: { enabled: false, namespace: 'shared' } },
+  ];
+  assert.equal(namespaceConflict(bots, 'b', 'shared'), 'a');
+  assert.equal(namespaceConflict(bots, 'b', 'bot:b'), null, 'a Bot does not conflict with itself');
+  assert.equal(namespaceConflict(bots, 'c', 'shared'), 'a', 'a disabled Bot may not take a namespace in use');
+});
+
+test('settings keep off safe and refuse a URL that carries a credential', () => {
+  const off = externalMemorySettingsPatch({ provider: 'none', endpoint: 'https://example.com/hook', timeoutMs: 4000 });
+  assert.ok('settings' in off);
+  assert.equal(off.settings.provider, 'none');
+  assert.equal(off.settings.endpoint, '', 'off keeps no endpoint');
+  assert.ok('message' in externalMemorySettingsPatch({ provider: 'hindsight' }));
+  assert.ok('message' in externalMemorySettingsPatch({ provider: 'http-webhook', endpoint: 'https://user:pass@example.com/hook' }));
+  assert.ok('message' in externalMemorySettingsPatch({ provider: 'mcp', endpoint: 'https://example.com/mcp', tool: '' }));
+  assert.equal(externalMemorySettings({ provider: 'mcp', endpoint: 'file:///etc/passwd' }).provider, 'none', 'an unusable saved value falls back to off');
+});
+
+test('disabled is nothing at all: no subscription, no projection read, no send', async (t) => {
+  const root = await dir(t);
+  let streams = 0, reads = 0, sends = 0;
+  const client = { stream() { streams++; return { cancel() {}, done: new Promise(() => {}) }; }, async call() { reads++; return projection(); } };
+  const worker = createExternalMemoryWorker({
+    rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
+    getSettings: async () => ({ externalMemory: { provider: 'none' } }), listBots: async () => [bot('alpha', { enabled: true })],
+    now: () => '2026-12-12T09:00:00.000Z', retryMs: 5,
+  });
+  t.after(() => worker.stop());
+  assert.equal(await worker.refresh(), false);
+  assert.equal(streams, 0);
+  assert.equal(reads, 0);
+  assert.equal(sends, 0);
+
+  // A provider with no Bot opt-in is just as quiet.
+  const second = createExternalMemoryWorker({
+    rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
+    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [bot('alpha')],
+    now: () => '2026-12-12T09:00:00.000Z', retryMs: 5,
+  });
+  t.after(() => second.stop());
+  assert.equal(await second.refresh(), false);
+  assert.equal(streams, 0);
+});
+
+test('a completed turn is sent once, with no secret, and a repeated read sends nothing', async (t) => {
+  const root = await dir(t);
+  const sent: RetainPayload[] = [];
+  let listener: ((event: unknown) => void) | null = null;
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listener = onItem;
+      queueMicrotask(() => onItem({ kind: 'snapshot', snapshot: { threads: [{ id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't0' }] } }));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call() { return projection(); },
+  };
+  const worker = createExternalMemoryWorker({
+    rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
+    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [bot('alpha', { enabled: true })],
+    now: () => '2026-12-12T09:00:00.000Z', retryMs: 5,
+    fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch,
+  });
+  t.after(() => worker.stop());
+  assert.equal(await worker.refresh(), true);
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
+  for (let i = 0; i < 50 && sent.length === 0; i++) await sleep(10);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].namespace, 'bot:alpha');
+  assert.ok(!JSON.stringify(sent[0]).includes('hunter2-should-never-travel'), 'request_secret text is never retained');
+  assert.ok(!JSON.stringify(sent[0]).includes('not this turn'), 'another run stays out');
+  assert.ok(worker.hasRetained('thread-alpha:run-1'));
+
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't2' } });
+  await sleep(150);
+  assert.equal(sent.length, 1, 'the same turn is never sent twice');
+  assert.ok((await readFile(join(root, 'state.json'), 'utf8')).includes('thread-alpha:run-1'));
+});
+
+test('a history read before the worker started is never backfilled', async (t) => {
+  const root = await dir(t);
+  let sent = 0;
+  let listener: ((event: unknown) => void) | null = null;
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listener = onItem;
+      queueMicrotask(() => onItem({ kind: 'snapshot', snapshot: { threads: [{ id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't0' }] } }));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call() { return projection(); },
+  };
+  const worker = createExternalMemoryWorker({
+    rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
+    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [bot('alpha', { enabled: true })],
+    now: () => '2026-12-12T11:00:00.000Z', retryMs: 5,
+    fetchImpl: (async () => { sent++; return new Response('', { status: 200 }); }) as typeof fetch,
+  });
+  t.after(() => worker.stop());
+  await worker.refresh();
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
+  await sleep(150);
+  assert.equal(sent, 0, 'a turn that ended before retain started is left alone');
+});
+
+test('a dead or slow provider never throws and never blocks a turn', async () => {
+  const unreachable = await deliverRetain({ settings: webhook(), payload: buildRetainPayload({ bot: { slug: 'a', name: 'A' }, namespace: 'bot:a', threadId: 't', runId: 'r', occurredAt: '2026-12-12T10:00:00Z', messages: [{ role: 'user', text: 'hi' }] }), fetchImpl: (async () => { throw new Error('ECONNREFUSED'); }) as typeof fetch });
+  assert.deepEqual(unreachable, { ok: false, error: 'ECONNREFUSED' });
+
+  const hanging = (async () => new Promise<Response>(() => {})) as typeof fetch;
+  const started = Date.now();
+  const timedOut = await deliverRetain({
+    settings: webhook({ timeoutMs: 500 }), fetchImpl: hanging,
+    payload: buildRetainPayload({ bot: { slug: 'a', name: 'A' }, namespace: 'bot:a', threadId: 't', runId: 'r', occurredAt: '2026-12-12T10:00:00Z', messages: [{ role: 'user', text: 'hi' }] }),
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.error, 'timeout');
+  assert.ok(Date.now() - started < 3_000, 'the send gave up on its own timeout');
+
+  const failing = await deliverRetain({ settings: webhook(), payload: buildRetainPayload({ bot: { slug: 'a', name: 'A' }, namespace: 'bot:a', threadId: 't', runId: 'r', occurredAt: '2026-12-12T10:00:00Z', messages: [] }), fetchImpl: (async () => new Response('', { status: 500 })) as typeof fetch });
+  assert.deepEqual(failing, { ok: false, error: 'HTTP 500' });
+});
+
+test('the MCP save tool and text argument come from the server’s own tools/list', async (t) => {
+  const bodies: any[] = [];
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    const message = JSON.parse(String(init.body));
+    bodies.push(message);
+    if (message.method === 'initialize') return new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }), { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': 'session-1' } });
+    if (message.method === 'notifications/initialized') return new Response('', { status: 202 });
+    if (message.method === 'tools/list') return new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [
+      { name: 'recall', description: 'Search', inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
+      { name: 'retain', description: 'Save', inputSchema: { type: 'object', properties: { content: { type: 'string' }, collection: { type: 'string' } }, required: ['content'] } },
+    ] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (message.method === 'tools/call') return new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { content: [] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+  const request = { endpoint: 'http://127.0.0.1:9/mcp', headers: {}, timeoutMs: 2_000, fetchImpl };
+
+  const tools = await listRetainTools(request);
+  assert.deepEqual(tools.map((tool) => tool.name), ['recall', 'retain']);
+  assert.deepEqual(suggestRetainMapping(tools), { tool: 'retain', textArgument: 'content' });
+
+  await callRetainTool(request, 'retain', { content: 'User: hi', collection: 'bot:alpha' });
+  const call = bodies.find((message) => message.method === 'tools/call');
+  assert.deepEqual(call.params, { name: 'retain', arguments: { content: 'User: hi', collection: 'bot:alpha' } });
+});
+
+test('an MCP send puts the text and this Bot’s namespace in the configured arguments', async () => {
+  const sent: any[] = [];
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    const message = JSON.parse(String(init.body));
+    if (message.method === 'tools/call') sent.push(message.params);
+    const result = message.method === 'tools/list' ? { tools: [] } : {};
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const payload = buildRetainPayload({ bot: { slug: 'alpha', name: 'Alpha' }, namespace: 'work', threadId: 't', runId: 'r', occurredAt: '2026-12-12T10:00:00Z', messages: [{ role: 'user', text: 'hi' }] });
+  const result = await deliverRetain({ settings: mcp({ namespaceArgument: 'collection' }), payload, fetchImpl });
+  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(sent[0], { name: 'retain', arguments: { content: payload.text, collection: 'work' } });
+});
+
+test('the preview shows the exact call, with the token masked and never read from the Vault here', () => {
+  const shown = previewRetainCall({ settings: webhook({ credentialId: 'vault-1' }), bot: { slug: 'alpha', name: 'Alpha' }, namespace: 'bot:alpha', hasCredential: true });
+  assert.equal(shown!.transport, 'http-webhook');
+  assert.equal(shown!.url, 'http://127.0.0.1:9/remember');
+  assert.equal(shown!.headers.authorization, 'Bearer [Vault token]');
+  assert.equal(shown!.body!.namespace, 'bot:alpha');
+  assert.match(shown!.note, /may run its own model/u);
+  const mcpShown = previewRetainCall({ settings: mcp({ namespaceArgument: 'collection' }), bot: { slug: 'alpha', name: 'Alpha' }, namespace: 'bot:alpha', hasCredential: false });
+  assert.equal(mcpShown!.tool, 'retain');
+  assert.deepEqual(Object.keys(mcpShown!.arguments!), ['content', 'collection']);
+  assert.equal(previewRetainCall({ settings: externalMemorySettings(undefined), bot: { slug: 'a', name: 'A' }, namespace: 'bot:a', hasCredential: false }), null);
+});
+
+test('the routes refuse to enable retain before a preview, and keep two Bots apart', async (t) => {
+  const root = await dir(t);
+  const settingsPath = join(root, 'settings.json');
+  let saved: ExternalMemorySettings = webhook({ credentialId: 'vault-1' });
+  await writeFile(settingsPath, JSON.stringify({ externalMemory: saved }));
+  const bots: any[] = [bot('alpha'), bot('beta')];
+  const routes = createExternalMemoryRoutes({
+    settingsStore: {
+      settingsPath,
+      getSettings: async () => ({ externalMemory: saved }),
+      settingsOrDefaults: async () => ({ externalMemory: saved }),
+    },
+    listBots: async () => bots.map((entry) => ({ ...entry, externalMemory: bots.find((candidate) => candidate.slug === entry.slug)!.externalMemory })) as any,
+    getBot: async (slug: string) => bots.find((entry) => entry.slug === slug) ?? null,
+    saveBot: async (slug: string, patch: Record<string, unknown>) => {
+      const target = bots.find((entry) => entry.slug === slug)!;
+      Object.assign(target, patch);
+      return target;
+    },
+    vault: { get: async () => ({ password: 'vault-secret-value' }), list: async () => [{ id: 'vault-1', type: 'login', title: 'Memory token', hasPassword: true }] },
+    worker: { refresh: async () => true },
+    send: (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); },
+    readBody: async (req: any) => JSON.parse(await new Promise<string>((resolve, reject) => { let data = ''; req.on('data', (chunk: Buffer) => { data += chunk; }); req.on('end', () => resolve(data || '{}')); req.on('error', reject); })),
+    requireJson: () => {},
+  });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const api = async (path: string, init: RequestInit = {}) => {
+    const response = await fetch(`${base}${path}`, { ...init, headers: init.body ? { 'content-type': 'application/json' } : undefined });
+    return { status: response.status, body: await response.json() };
+  };
+
+  const state = await api('/api/memory/external?slug=alpha');
+  assert.equal(state.status, 200);
+  assert.equal(state.body.settings.provider, 'http-webhook');
+  assert.equal(state.body.bot.namespace, 'bot:alpha');
+  assert.deepEqual(state.body.credentials, [{ id: 'vault-1', title: 'Memory token' }], 'only the id and label leave, never the token');
+
+  const shown = await api('/api/memory/external/preview', { method: 'POST', body: JSON.stringify({ slug: 'alpha' }) });
+  assert.equal(shown.status, 200);
+  assert.equal(shown.body.preview.headers.authorization, 'Bearer [Vault token]');
+  assert.ok(!JSON.stringify(shown.body).includes('vault-secret-value'), 'the Vault token is never in the preview');
+
+  const early = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true }) });
+  assert.equal(early.status, 409, 'a Bot cannot be enabled before the call is shown');
+
+  const enabled = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, namespace: 'shared' }) });
+  assert.equal(enabled.status, 200);
+  assert.equal(enabled.body.bot.namespace, 'shared');
+
+  const taken = await api('/api/bots/beta/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, namespace: 'shared' }) });
+  assert.equal(taken.status, 409);
+  assert.match(taken.body.error, /already writes to shared/u);
+
+  const off = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: false }) });
+  assert.equal(off.status, 200);
+  assert.equal(off.body.bot.enabled, false);
+});
