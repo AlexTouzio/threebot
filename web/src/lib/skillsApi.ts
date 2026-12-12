@@ -47,6 +47,8 @@ export type EffectiveSkillEnforcement = "enforced" | "suggested";
 export type EffectiveSkill = {
   slug: string; title: string; description: string; origin: EffectiveSkillOrigin; source: string;
   harnesses: ("claude" | "codex" | "pi" | "antigravity")[]; enforcement: EffectiveSkillEnforcement; disabled: boolean;
+  /** For a copy another source replaced everywhere it was loaded. */
+  shadowedBy?: string;
 };
 export type EffectiveSkills = { skills: EffectiveSkill[]; shadowed: EffectiveSkill[]; incomplete: boolean };
 /** What one Bot's workspace holds. `available: false` says why nothing was read; never that there are none. */
@@ -162,6 +164,7 @@ const describeEffectiveSkill = (value: unknown): EffectiveSkill | null => {
     enforcement,
     // Only an enforced copy can be turned off, whatever a gateway says.
     disabled: enforcement === "enforced" && value.disabled === true,
+    ...(typeof value.shadowedBy === "string" && value.shadowedBy ? { shadowedBy: value.shadowedBy } : {}),
   };
 };
 

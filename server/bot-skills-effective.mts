@@ -65,6 +65,8 @@ export type EffectiveSkill = {
   enforcement: SkillEnforcement;
   /** Turned off for this Bot by its owner. Only ever true for an enforced copy. */
   disabled: boolean;
+  /** For a copy another source replaced everywhere: the folder that won instead. */
+  shadowedBy?: string;
 };
 
 export type EffectiveSkills = {
@@ -88,8 +90,6 @@ export type EffectiveSkillsOptions = {
 };
 
 const HARNESSES: readonly Harness[] = HARNESS_LIST;
-/** One name in two folders of the same origin is one skill, unless the origin keeps copies apart. */
-const MERGEABLE_ORIGINS: readonly SkillOrigin[] = ["bot", "project", "shared", "user"];
 /** Origins a Bot-owned copy can replace for this Bot while the harness still loads them elsewhere. */
 const REPORTABLE_SHADOWS: readonly SkillOrigin[] = ["project", "user", "plugin", "harness"];
 const MAX_PLUGIN_DEPTH = 5;
@@ -173,8 +173,19 @@ async function pluginSkillDirs(root: string): Promise<string[]> {
 const homePath = (home: string, relative: string) => path.join(home, ...relative.split("/"));
 const displayHomePath = (relative: string, slug: string) => `~/${relative}/${slug}`;
 
+/** One copy of a skill on disk, and the harnesses that would load it from that folder. */
+type Copy = {
+  slug: string;
+  title: string;
+  description: string;
+  origin: SkillOrigin;
+  source: string;
+  harnesses: Harness[];
+  enforcement: SkillEnforcement;
+};
+
 /** Reads each folder once, however many harnesses share it, and hands every skill it holds to `add`. */
-async function collect(options: EffectiveSkillsOptions, harnessFolders: Record<Harness, readonly string[]>, base: (relative: string) => string, origin: SkillOrigin, enforcement: SkillEnforcement, add: (skill: Omit<EffectiveSkill, "disabled">, harnesses: readonly Harness[]) => void) {
+async function collect(harnessFolders: Record<Harness, readonly string[]>, base: (relative: string) => string, origin: SkillOrigin, enforcement: SkillEnforcement, add: (copy: Copy, harnesses: readonly Harness[]) => void) {
   let incomplete = false;
   const folders = [...new Set(HARNESSES.flatMap((harness) => harnessFolders[harness]))];
   for (const folder of folders) {
@@ -187,16 +198,23 @@ async function collect(options: EffectiveSkillsOptions, harnessFolders: Record<H
   return incomplete;
 }
 
+/** Rows group by origin and name; a turned-off copy keeps its own row so a surviving copy is never hidden. */
+const rowKey = (copy: { origin: SkillOrigin; slug: string }, off = false) => `${copy.origin} ${copy.slug}${off ? " off" : ""}`;
+
 /**
- * Every skill a new session for this Bot loads, by the folders its harnesses read, with the first
- * source of a name winning over the rest (a Bot skill over the shared library, a workspace copy over
- * the user's own, a plugin over the harness's built-ins).
+ * Every skill a new session for this Bot loads, by the folders its harnesses read.
+ *
+ * A name is resolved for each harness separately, because each harness reads its own folders: a
+ * Claude-only workspace copy does not hide the user's copy that Codex, Pi and Antigravity load. Within
+ * one harness the first source wins (the Bot's canonical folder over the shared library over the Bot's
+ * own harness folders over the user's, then plugins, then what the harness ships with), and a copy
+ * turned off for this Bot does not win at all, so the inherited copy behind it shows through.
  */
 export async function resolveEffectiveSkills(options: EffectiveSkillsOptions): Promise<EffectiveSkills> {
   const { workspaceRoot } = options;
   const home = options.home ?? os.homedir();
-  const enforced = options.disabled ?? [];
-  const seen = new Map<string, EffectiveSkill>();
+  const disabled = new Set(options.disabled ?? []);
+  const copies: Copy[] = [];
   const shadowed: EffectiveSkill[] = [];
   let incomplete = false;
   // A workspace that is gone or unreadable is not a Bot with no skills: the list may not be the whole story.
@@ -206,50 +224,23 @@ export async function resolveEffectiveSkills(options: EffectiveSkillsOptions): P
     return { skills: [], shadowed: [], incomplete: true };
   }
 
-  const add = (skill: { slug: string; title: string; description: string; origin: SkillOrigin; source: string; harnesses: Harness[]; enforcement: SkillEnforcement }, harnesses: readonly Harness[] = skill.harnesses) => {
-    const existing = seen.get(skill.slug);
-    if (existing) {
-      // The same Bot-owned name in two workspace folders is one skill its harnesses both read.
-      const mergeable = existing.origin === skill.origin && existing.enforcement === skill.enforcement && MERGEABLE_ORIGINS.includes(skill.origin);
-      if (mergeable) {
-        existing.harnesses = [...new Set([...existing.harnesses, ...harnesses])];
-        return;
-      }
-      // A copy of the Bot's own skill in a harness folder is its projection, not a second origin.
-      if (existing.origin === skill.origin) return;
-      // Only a source the user can actually find and change is worth reporting as replaced.
-      if (REPORTABLE_SHADOWS.includes(skill.origin)) shadowed.push({ ...skill, harnesses: [...harnesses], disabled: false });
-      return;
-    }
-    const entry: EffectiveSkill = { ...skill, harnesses: [...harnesses], disabled: false };
-    if (entry.enforcement === "enforced" && enforced.includes(entry.slug)) entry.disabled = true;
-    seen.set(entry.slug, entry);
-  };
-
-  // The Bot's own canonical folder: Threebot projects it into every harness folder it manages.
+  // The Bot's own canonical folder first: Threebot projects it into every harness folder it manages.
   const canonical = await listSkills(path.join(workspaceRoot, ...CANONICAL_SKILL_ROOT.split("/")));
   if (canonical.incomplete) incomplete = true;
   for (const skill of canonical.skills) {
-    add({ ...skill, origin: "bot", source: `${CANONICAL_SKILL_ROOT}/${skill.slug}`, harnesses: [...HARNESSES], enforcement: "enforced" });
+    copies.push({ ...skill, origin: "bot", source: `${CANONICAL_SKILL_ROOT}/${skill.slug}`, harnesses: [...HARNESSES], enforcement: "enforced" });
   }
 
   // The shared library, one entry per skill this Bot enables.
   for (const skill of options.shared ?? []) {
-    if (seen.has(skill.slug)) {
-      shadowed.push({ ...skill, origin: "shared", source: "shared library", harnesses: [...HARNESSES], enforcement: "enforced", disabled: false });
-      continue;
-    }
-    add({ ...skill, origin: "shared", source: "shared library", harnesses: [...HARNESSES], enforcement: "enforced" });
+    copies.push({ ...skill, origin: "shared", source: "shared library", harnesses: [...HARNESSES], enforcement: "enforced" });
   }
 
-  // The Bot's workspace harness folders, minus the copies already counted above.
+  // The Bot's workspace harness folders, then the user's own, then plugins, then harness built-ins.
   const workspaceOrigin: SkillOrigin = options.adopted ? "project" : "bot";
-  incomplete = await collect(options, HARNESS_WORKSPACE_SKILLS, (folder) => path.join(workspaceRoot, ...folder.split("/")), workspaceOrigin, "suggested", add) || incomplete;
+  incomplete = await collect(HARNESS_WORKSPACE_SKILLS, (folder) => path.join(workspaceRoot, ...folder.split("/")), workspaceOrigin, "suggested", (copy) => { copies.push(copy); }) || incomplete;
+  incomplete = await collect(HARNESS_USER_SKILLS, (folder) => homePath(home, folder), "user", "suggested", (copy) => { copies.push({ ...copy, source: displayHomePath(copy.source, copy.slug) }); }) || incomplete;
 
-  // The user's own folders: every Bot that harness serves loads them.
-  incomplete = await collect(options, HARNESS_USER_SKILLS, (folder) => homePath(home, folder), "user", "suggested", (skill, harnesses) => add({ ...skill, source: displayHomePath(skill.source, skill.slug) }, harnesses)) || incomplete;
-
-  // Plugins, which a harness loads on top of its user folders.
   if (options.plugins !== false) {
     for (const harness of HARNESSES) {
       for (const relative of HARNESS_PLUGIN_ROOTS[harness]) {
@@ -257,24 +248,59 @@ export async function resolveEffectiveSkills(options: EffectiveSkillsOptions): P
           const scan = await listSkills(dir);
           if (scan.incomplete) incomplete = true;
           for (const skill of scan.skills) {
-            add({ ...skill, origin: "plugin", source: `~/${path.relative(home, dir).split(path.sep).join("/")}`, harnesses: [harness], enforcement: "suggested" }, [harness]);
+            copies.push({ ...skill, origin: "plugin", source: `~/${path.relative(home, dir).split(path.sep).join("/")}`, harnesses: [harness], enforcement: "suggested" });
           }
         }
       }
     }
   }
 
-  // Skills the harness ships with: present in every session, and outside Threebot's control.
   for (const harness of HARNESSES) {
     for (const relative of HARNESS_DEFAULT_SKILLS[harness]) {
       const scan = await listSkills(homePath(home, relative));
       if (scan.incomplete) incomplete = true;
       for (const skill of scan.skills) {
-        add({ ...skill, origin: "harness", source: `~/${relative}`, harnesses: [harness], enforcement: "suggested" }, [harness]);
+        copies.push({ ...skill, origin: "harness", source: `~/${relative}`, harnesses: [harness], enforcement: "suggested" });
       }
     }
   }
 
-  const skills = [...seen.values()].sort((a, b) => a.slug.localeCompare(b.slug) || a.origin.localeCompare(b.origin));
+  // One winner per harness and name, in the order the copies were collected (that order is the precedence).
+  const winners = new Map<string, Copy>();
+  for (const copy of copies) {
+    // A skill turned off for this Bot is not a candidate, so whatever the harness would load instead wins.
+    if (copy.enforcement === "enforced" && disabled.has(copy.slug)) continue;
+    for (const harness of copy.harnesses) {
+      const key = `${harness} ${copy.slug}`;
+      if (!winners.has(key)) winners.set(key, copy);
+    }
+  }
+
+  const rows = new Map<string, EffectiveSkill>();
+  for (const copy of copies) {
+    const isOff = copy.enforcement === "enforced" && disabled.has(copy.slug);
+    const key = rowKey(copy, isOff);
+    if (isOff) {
+      // Still a row, so the owner can turn it back on: the harnesses it would cover are what turning it on gives back.
+      const existing = rows.get(key);
+      if (existing) existing.harnesses = [...new Set([...existing.harnesses, ...copy.harnesses])];
+      else rows.set(key, { ...copy, disabled: true });
+      continue;
+    }
+    const won = copy.harnesses.filter((harness) => winners.get(`${harness} ${copy.slug}`) === copy);
+    if (won.length > 0) {
+      // One name from one origin is one row, however many of its folders load it.
+      const existing = rows.get(key);
+      if (existing) existing.harnesses = [...new Set([...existing.harnesses, ...won])];
+      else rows.set(key, { ...copy, harnesses: won, disabled: false });
+      continue;
+    }
+    // A copy another source replaced everywhere it was loaded: reported, never silently dropped.
+    if (!REPORTABLE_SHADOWS.includes(copy.origin)) continue;
+    const winner = winners.get(`${copy.harnesses[0]} ${copy.slug}`);
+    shadowed.push({ ...copy, disabled: false, ...(winner ? { shadowedBy: winner.source } : {}) });
+  }
+
+  const skills = [...rows.values()].sort((a, b) => a.slug.localeCompare(b.slug) || a.origin.localeCompare(b.origin) || a.source.localeCompare(b.source));
   return { skills, shadowed: shadowed.sort((a, b) => a.slug.localeCompare(b.slug)), incomplete };
 }

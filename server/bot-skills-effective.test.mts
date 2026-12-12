@@ -105,7 +105,7 @@ test("a shared-library skill is enforced, and a Bot skill of the same name shado
   assert.equal(byS.library.origin, "shared");
   assert.equal(byS.library.enforcement, "enforced");
   assert.equal(byS.both.origin, "bot");
-  assert.equal(result.shadowed.filter((entry) => entry.slug === "both").length, 1);
+  assert.equal(result.skills.filter((entry) => entry.slug === "both").length, 1, "a Bot skill and a shared copy of the same name are one row");
 });
 
 test("plugin skills and harness defaults are reported as their own origins", async () => {
@@ -119,6 +119,32 @@ test("plugin skills and harness defaults are reported as their own origins", asy
   assert.equal(byS["plugin-skill"].enforcement, "suggested");
   assert.equal(byS["builtin-skill"].origin, "harness");
   assert.deepEqual(byS["builtin-skill"].harnesses, ["antigravity"]);
+});
+
+test("a Claude-only workspace copy does not hide the user's Codex copy of the same name", async () => {
+  // The maintainer's regression case: the harnesses do not intersect, so both copies are loaded.
+  const { workspace, home } = await lab();
+  await skill(workspace, ".claude/skills", "demo", "Workspace Claude");
+  await skill(home, ".agents/skills", "demo", "Home Codex");
+  const result = await resolveEffectiveSkills({ workspaceRoot: workspace, home });
+  const demo = result.skills.filter((entry) => entry.slug === "demo");
+  assert.equal(demo.length, 2, "one row per origin that a harness actually loads");
+  assert.deepEqual(demo.find((entry) => entry.origin === "user")?.harnesses, ["codex", "pi", "antigravity"]);
+  assert.equal(demo.find((entry) => entry.origin === "user")?.title, "Home Codex");
+  assert.deepEqual(demo.find((entry) => entry.origin === "bot")?.harnesses, ["claude"]);
+});
+
+test("turning off a managed copy lets the inherited copy behind it show through", async () => {
+  const { workspace, home } = await lab();
+  await skill(workspace, ".bot/skills", "demo");
+  await skill(home, ".agents/skills", "demo", "Home Codex");
+  await skill(workspace, ".claude/skills", "demo", "Workspace Claude");
+  const result = await resolveEffectiveSkills({ workspaceRoot: workspace, home, disabled: ["demo"] });
+  const demo = result.skills.filter((entry) => entry.slug === "demo");
+  // The turned-off row stays, so the owner can turn it back on; the copies the harnesses fall back to are shown too.
+  assert.equal(demo.find((entry) => entry.origin === "bot" && entry.enforcement === "enforced")?.disabled, true);
+  assert.deepEqual(demo.find((entry) => entry.origin === "user")?.harnesses, ["codex", "pi", "antigravity"]);
+  assert.deepEqual(demo.filter((entry) => entry.origin === "bot" && entry.enforcement === "suggested").map((entry) => entry.harnesses), [["claude"]]);
 });
 
 test("a disabled slug only ever affects an enforced copy", async () => {

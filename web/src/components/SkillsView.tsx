@@ -492,6 +492,14 @@ export function SkillsView(props: SkillsViewProps) {
       if (!current()) return;
       setLocal(result);
       setAnnouncement(disabled ? t("bots.skills.skillTurnedOff", { title: entry.title }) : t("bots.skills.skillTurnedOn", { title: entry.title }));
+      // What the projection actually did, so a copy left alone is never mistaken for one that went away.
+      const summary = result.summary;
+      const notes = [
+        summary && summary.deleted > 0 ? t("bots.skills.removeSummary", { deleted: summary.deleted }) : "",
+        summary && summary.conflicts > 0 ? t("bots.skills.removeConflicts", { count: summary.conflicts }) : "",
+        result.incomplete ? t("bots.skills.incompleteNote") : "",
+      ].filter(Boolean);
+      setHint(notes.join(" "));
     } catch (error) {
       if (!current()) return;
       setRowFailure({ key: `policy:${entry.slug}`, message: error instanceof Error && error.message ? error.message : t("bots.skills.policyFailed") });
@@ -648,11 +656,12 @@ export function SkillsView(props: SkillsViewProps) {
   const renderEffectiveSection = () => {
     const effective = local?.available ? local.effective : undefined;
     if (!effective || effective.skills.length === 0) return null;
-    return <Section title={t("bots.skills.effectiveTitle")} note={t("bots.skills.effectiveNote")}>
+    return <Section title={t("bots.skills.effectiveTitle")} note={`${t("bots.skills.effectiveNote")} ${t("bots.skills.effectiveEnforcedNote")}`}>
       <ul className="skills-list">{effective.skills.map((skill) => {
         const busy = policy?.key === skill.slug;
         const enforced = skill.enforcement === "enforced";
-        return <li className="skill-row" key={`effective:${skill.slug}`} data-skill-row={`effective:${skill.slug}`}>
+        const rowKey = `effective:${skill.origin}:${skill.slug}${skill.disabled ? ":off" : ""}`;
+        return <li className="skill-row" key={rowKey} data-skill-row={rowKey}>
           <div>
             <strong>{skill.title}</strong>
             {skill.description && <p>{skill.description}</p>}
@@ -665,6 +674,7 @@ export function SkillsView(props: SkillsViewProps) {
           </div>
           <div className="skill-actions max-sm:ml-0 max-sm:w-full">
             <Pill variant="soft" className="max-sm:min-h-11 shrink-0">{enforced ? t("bots.skills.loadEnforced") : t("bots.skills.loadSuggested")}</Pill>
+            {skill.disabled && <Pill variant="soft" className="max-sm:min-h-11 shrink-0">{t("bots.skills.disabled")}</Pill>}
             {enforced && <span className="skill-switch"><Switch checked={!skill.disabled} label={t("bots.skills.loadInBot", { title: skill.title })} busy={busy} disabled={busy || anyBusy} onChange={(next) => void setDisabled(skill, !next)} /></span>}
           </div>
         </li>;

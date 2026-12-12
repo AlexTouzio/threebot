@@ -403,7 +403,18 @@ test("new sessions name each skill's origin, and only an enforced copy gets a co
     if (url === "/api/bots/alpha/skills") return answerWith(effective.skills);
     if (url === "/api/bots/alpha/skills/policy") {
       policyBody = JSON.parse(String(init.body));
-      return answerWith(effective.skills.map((skill) => skill.slug === "demo" ? { ...skill, disabled: true } : skill));
+      // The managed copies leave, and the loose copy the harness still reads stays visible.
+      return Response.json({
+        available: true, skills: [], incomplete: false,
+        summary: { written: 0, unchanged: 0, deleted: 1, conflicts: 0 },
+        effective: {
+          ...effective,
+          skills: [
+            ...effective.skills.map((skill) => skill.slug === "demo" && skill.enforcement === "enforced" ? { ...skill, disabled: true } : skill),
+            { slug: "demo", title: "Demo workspace copy", description: "", origin: "bot", source: ".claude/skills", harnesses: ["claude"], enforcement: "suggested", disabled: false },
+          ],
+        },
+      });
     }
     return new Response("{}", { status: 404 });
   };
@@ -419,11 +430,14 @@ test("new sessions name each skill's origin, and only an enforced copy gets a co
   assert.match(rows[0], /Claude, Codex/, "a row names the harnesses that load it");
 
   // The inherited copy has no switch: Threebot can label it, not turn it off for this Bot alone.
-  const inherited = host.querySelector('li[data-skill-row="effective:house"]');
+  const inherited = host.querySelector('li[data-skill-row="effective:user:house"]');
   assert.equal(inherited?.querySelector('[role="switch"]'), null);
-  const owned = host.querySelector('li[data-skill-row="effective:demo"] [role="switch"]');
+  const owned = host.querySelector('li[data-skill-row="effective:bot:demo"] [role="switch"]');
   assert.equal(owned?.getAttribute("aria-checked"), "true");
   await click(owned); await settle();
   assert.deepEqual(policyBody, { slug: "demo", disabled: true });
-  assert.equal(host.querySelector('li[data-skill-row="effective:demo"] [role="switch"]')?.getAttribute("aria-checked"), "false");
+  assert.equal(host.querySelector('li[data-skill-row="effective:bot:demo:off"] [role="switch"]')?.getAttribute("aria-checked"), "false");
+  // The surviving copy is its own row, not hidden behind the turned-off one.
+  assert.match(host.querySelector('li[data-skill-row="effective:bot:demo"]')?.textContent ?? "", /Demo workspace copy/);
+  assert.match(text(), /1 managed copy removed\./);
 });
