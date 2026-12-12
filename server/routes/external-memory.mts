@@ -144,7 +144,8 @@ export function createExternalMemoryRoutes({
     if (namespaceInput && !RETAIN_NAMESPACE.test(namespaceInput)) throw bad("A namespace can use letters, numbers, and . : @ + - only.");
     const namespace = namespaceInput || `bot:${slug}`;
     if (!enabled) {
-      await saveBot(slug, { externalMemory: { ...existing, enabled: false } });
+      // The typed namespace is kept even while retain is off, so the preview shows where turns would go.
+      await saveBot(slug, { externalMemory: { ...existing, enabled: false, namespace } });
       await worker.refresh();
       return { bot: { slug, enabled: false, autoRetain: existing.autoRetain !== false, namespace } };
     }

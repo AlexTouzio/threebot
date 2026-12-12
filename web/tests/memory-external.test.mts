@@ -43,6 +43,8 @@ const preview = {
 let root, host, state, calls;
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
 const button = (label: string) => [...host.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim().includes(label));
+/** A button by its exact label, so "Save" never matches "Saved". */
+const exact = (label: string) => [...host.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label);
 const toggle = () => host.querySelector('[role="switch"]');
 async function click(target: Element | null | undefined) { assert.ok(target, "the control is rendered"); await act(async () => { target.dispatchEvent(new window.MouseEvent("click", { bubbles: true })); }); await settle(); }
 async function typeInto(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -124,6 +126,20 @@ test("a new provider or a namespace edit is a visible, separate step", async () 
   assert.equal(toggle()?.hasAttribute("disabled"), true);
   // The namespace is explicit and shown for this Bot.
   assert.equal((host.querySelector("input[aria-label=\"This Bot's namespace\"]") as HTMLInputElement).value, "bot:alpha");
+});
+
+test("changing the namespace withdraws a preview that named the old one", async () => {
+  state.settings = settings({ provider: "http-webhook", endpoint: "http://127.0.0.1:8765/remember" });
+  await act(async () => root.render(h(ExternalMemoryCard, { bot })));
+  await settle();
+  await click(button("Preview the outgoing call"));
+  assert.match(host.textContent ?? "", /This is exactly what leaves the machine/u);
+  const field = host.querySelector("input[aria-label=\"This Bot's namespace\"]") as HTMLInputElement;
+  await typeInto(field, "threebot-tester");
+  assert.equal((host.textContent ?? "").includes("This is exactly what leaves the machine"), false, "the old preview described another destination");
+  assert.equal(toggle()?.hasAttribute("disabled"), true, "and the switch waits for a preview of the new namespace");
+  await click(exact("Save"));
+  assert.equal(state.bot.namespace, "threebot-tester", "the typed namespace is saved even while retain is off");
 });
 
 test("an MCP server's own tools fill the mapping", async () => {

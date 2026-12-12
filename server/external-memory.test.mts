@@ -242,9 +242,15 @@ test('eligibility uses the loaded start time, not the clock at the moment of the
   assert.equal(await h.worker.refresh(), true);
   clock = '2026-12-12T11:00:00.000Z';
   h.update('thread-alpha', 't1');
-  for (let i = 0; i < 50 && h.sent.length === 0; i++) await sleep(10);
+  for (let i = 0; i < 100 && h.sent.length === 0; i++) await sleep(10);
   assert.equal(h.sent.length, 1, 'a turn that finished after retain started goes out');
-  const persisted = JSON.parse(await readFile(join(root, 'state.json'), 'utf8'));
+  // The send and the mark are two steps: wait for the watermark to reach disk, not just for the send.
+  let persisted: any = null;
+  for (let i = 0; i < 200; i++) {
+    persisted = JSON.parse(await readFile(join(root, 'state.json'), 'utf8').catch(() => 'null'));
+    if (persisted?.watermarks?.alpha === '2026-12-12T10:00:00.000Z') break;
+    await sleep(10);
+  }
   assert.equal(persisted.version, 2);
   assert.equal(persisted.watermarks.alpha, '2026-12-12T10:00:00.000Z');
 });
@@ -357,6 +363,22 @@ test('an MCP send puts the text and this Bot’s namespace in the configured arg
   assert.deepEqual(sent[0], { name: 'retain', arguments: { content: payload.text, collection: 'work' } });
 });
 
+test('a delivery to a bank-in-path server goes to this Bot’s own path', async () => {
+  const urls: string[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const message = JSON.parse(String(init.body));
+    if (message.method === 'tools/call') urls.push(String(url));
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const payload = buildRetainPayload({ bot: { slug: 'alpha', name: 'Alpha' }, namespace: 'threebot-tester', threadId: 't', runId: 'r', occurredAt: '2026-12-12T10:00:00Z', messages: [{ role: 'user', text: 'hi' }] });
+  const configured = mcp({ endpoint: 'http://127.0.0.1:9/mcp/{namespace}/' });
+  const shown = previewRetainCall({ settings: configured, bot: { slug: 'alpha', name: 'Alpha' }, namespace: 'threebot-tester', hasCredential: false });
+  assert.equal(shown!.url, 'http://127.0.0.1:9/mcp/threebot-tester/', 'the preview names the non-default namespace');
+  const result = await deliverRetain({ settings: configured, payload, fetchImpl });
+  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(urls, [shown!.url], 'what was previewed is the URL that receives the turn');
+});
+
 test('the preview shows the exact call, with the token masked and never read from the Vault here', () => {
   const shown = previewRetainCall({ settings: webhook({ credentialId: 'vault-1' }), bot: { slug: 'alpha', name: 'Alpha' }, namespace: 'bot:alpha', hasCredential: true });
   assert.equal(shown!.transport, 'http-webhook');
@@ -413,9 +435,16 @@ test('the routes refuse to enable retain before a preview, and keep two Bots apa
   assert.equal(state.body.bot.namespace, 'bot:alpha');
   assert.deepEqual(state.body.credentials, [{ id: 'vault-1', title: 'Memory token' }], 'only a Vault login the owner marked readable is offered, and only by id and label');
 
+  // A namespace typed while retain is off is kept, so the preview describes where turns would go.
+  const named = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: false, namespace: 'shared' }) });
+  assert.equal(named.status, 200);
+  assert.equal(named.body.bot.namespace, 'shared');
+  assert.equal((await api('/api/memory/external?slug=alpha')).body.bot.namespace, 'shared', 'the typed namespace is stored while retain is off');
+
   const shown = await api('/api/memory/external/preview', { method: 'POST', body: JSON.stringify({ slug: 'alpha' }) });
   assert.equal(shown.status, 200);
   assert.equal(shown.body.preview.headers.authorization, 'Bearer [Vault token]');
+  assert.equal(shown.body.preview.body.namespace, 'shared', 'the preview names the namespace that will receive the turn');
   assert.ok(!JSON.stringify(shown.body).includes('vault-secret-value'), 'the Vault token is never in the preview');
 
   const early = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true }) });

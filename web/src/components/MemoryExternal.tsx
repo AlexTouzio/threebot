@@ -111,6 +111,8 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
     try {
       const next = await externalMemoryApi.setBot(bot.slug, { enabled: state.bot?.enabled === true, namespace, confirm: state.bot?.enabled === true });
       apply({ ...state, bot: next });
+      // The preview names a namespace; a new one makes it describe a different destination.
+      setPreview(null);
       toast(t("bots.details.externalMemoryNamespaceSaved"));
       setError("");
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryNamespaceFailed")); }
@@ -213,7 +215,7 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
       </div>
       <label className="block text-[12px] text-muted">{t("bots.details.externalMemoryNamespace")}
         <div className="mt-1 flex gap-2">
-          <input aria-label={t("bots.details.externalMemoryNamespace")} value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder={`bot:${bot.slug}`} autoCapitalize="off" spellCheck={false} className="settings-input min-w-0 flex-1 font-mono text-[13px]" />
+          <input aria-label={t("bots.details.externalMemoryNamespace")} value={namespace} onChange={(event) => { setNamespace(event.target.value); setPreview(null); }} placeholder={`bot:${bot.slug}`} autoCapitalize="off" spellCheck={false} className="settings-input min-w-0 flex-1 font-mono text-[13px]" />
           <Pill variant="soft" disabled={Boolean(busy) || namespace === (state.bot?.namespace ?? "")} onClick={() => void saveNamespace()}>{t("common.save")}</Pill>
         </div>
         <span className="mt-1 block text-[11.5px] text-muted">{t("bots.details.externalMemoryNamespaceHint")} {otherNamespaces.length ? t("bots.details.externalMemoryNamespaceInUse", { namespaces: otherNamespaces.join(", ") }) : t("bots.details.externalMemoryNamespaceFree")}</span>
