@@ -265,7 +265,7 @@ h3 { font-size: 19px; line-height: 1.3; font-weight: 500; letter-spacing: -.015e
 /* The film, a cinema screen */
 .cinema { position: relative; margin-top: clamp(56px, 8vw, 104px); padding: 10px; border-radius: 30px; background: linear-gradient(#ffffff14, #ffffff05 40%); box-shadow: inset 0 0 0 1px var(--line-2), 0 60px 160px -40px #000, 0 0 120px -40px #8b7fd133; }
 .cinema .screen { position: relative; border-radius: 21px; overflow: hidden; background: #000; box-shadow: 0 0 0 1px #00000080; }
-.cinema video { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #000; }
+.cinema video { width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; background: #000; }
 .play { position: absolute; inset: 0; display: none; align-items: flex-end; justify-content: flex-start; gap: 14px; border: 0; padding: clamp(16px, 2.6vw, 34px); background: linear-gradient(180deg, transparent 45%, #0000009e); color: #fff; text-align: left; cursor: pointer; transition: opacity .35s var(--ease), background .3s; }
 .play:hover { background: linear-gradient(180deg, transparent 35%, #000000b8); }
 .play .disc { flex: none; display: grid; place-items: center; width: clamp(52px, 6vw, 80px); aspect-ratio: 1; border-radius: 50%; background: #ffffff26; box-shadow: inset 0 0 0 1px #ffffff4d, 0 20px 60px -10px #0009; backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); transition: transform .35s var(--spring), background .2s; }
@@ -828,10 +828,14 @@ footer span { max-width: 620px; }
       </div>
 
       <div class="cinema reveal" id="film" data-film>
-        <span class="tag" aria-hidden="true">Launch film</span>
+        <span class="tag" aria-hidden="true">Launch film · 0:36</span>
         <div class="screen">
-          <video controls playsinline preload="none" poster="/welcome/img/film-poster.webp?v=2" width="1920" height="1080" aria-label="The Threebot launch film" data-video><source src="/welcome/img/film.mp4?v=4" type="video/mp4" /></video>
-          <button type="button" class="play" data-play><span class="disc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.6v10.8a.7.7 0 0 0 1.07.6l8.6-5.4a.7.7 0 0 0 0-1.2l-8.6-5.4A.7.7 0 0 0 4 2.6Z"/></svg></span><span class="label">Watch the launch film<small>The launch film. Turn your sound on.</small></span></button>
+          <video controls playsinline preload="none" poster="/welcome/img/film-poster.webp?v=3" width="1920" height="1080" aria-label="Threebot — At Home" data-video>
+            <source src="https://nist.al/films/media/threebot-at-home.mp4" type="video/mp4" />
+            <track kind="captions" label="English" srclang="en" src="/welcome/img/at-home.vtt" />
+            <a href="https://nist.al/films/media/threebot-at-home.mp4">Watch Threebot — At Home</a>
+          </video>
+          <button type="button" class="play" data-play><span class="disc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.6v10.8a.7.7 0 0 0 1.07.6l8.6-5.4a.7.7 0 0 0 0-1.2l-8.6-5.4A.7.7 0 0 0 4 2.6Z"/></svg></span><span class="label">Watch “At Home”<small>Five machines. One phone.</small></span></button>
         </div>
       </div>
     </div>
@@ -1221,7 +1225,7 @@ footer span { max-width: 620px; }
 
 <footer class="wrap">
   <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>), and isn't affiliated with its team. Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="https://threebot.dev/catalog/">Catalog</a> · <a href="https://threebot.dev/roadmap/">Roadmap</a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/vs/grok-bot/">vs Grok Bot</a> · <a href="https://threebot.dev/vs/openclaw/">vs OpenClaw</a> · <a href="https://threebot.dev/hermes/">For Hermes</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://threebot.dev/llms-full.txt">llms-full.txt</a> · <a href="https://github.com/swk-tools/threebot/blob/main/LICENSE" rel="noopener">MIT License</a></span>
-  <span>Screenshots are of the real app on sample data. Film music: "House Vibes" by Alejandro Magaña, Mixkit.</span>
+  <span>Screenshots use sample data. <a href="#film">At Home</a> by Jaime Nistal features <a href="https://www.youtube.com/watch?v=mimgWuGJKqE">“Out of My Mind” by Ye</a>.</span>
 </footer>
 
 <script>

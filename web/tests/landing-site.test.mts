@@ -67,6 +67,23 @@ test('the landing page also works where the gateway serves it at /welcome/: it l
   }
 });
 
+test('At Home plays on demand with its own poster and English captions, without shipping the film in app updates', () => {
+  const html = read('index.html');
+  const film = html.match(/<video[^>]*data-video[^>]*>[\s\S]*?<\/video>/)?.[0] ?? '';
+  has(film, /controls playsinline preload="none"/, 'launch film');
+  has(film, /poster="\/welcome\/img\/film-poster\.webp\?v=3"/, 'launch poster');
+  const source = film.match(/<source src="([^"]+)"/)?.[1];
+  assert.equal(source, 'https://nist.al/films/media/threebot-at-home.mp4');
+  has(film, /<track kind="captions"[^>]+srclang="en"[^>]+src="\/welcome\/img\/at-home\.vtt"/, 'captions');
+  const track = read('img/at-home.vtt');
+  assert.ok(track.startsWith('WEBVTT') && track.includes('--> 00:00:36.000'));
+  assert.ok(!existsSync(site + 'img/film.mp4'));
+  const workflow = readFileSync(repo + '.github/workflows/landing.yml', 'utf8');
+  assert.ok(workflow.includes(`source_url="${source}"`) && workflow.includes('sha256sum --check'));
+  assert.ok(workflow.includes('/welcome/img/film.mp4?v=5|g" _site/index.html _site/welcome/index.html'));
+  lacks(html, /House Vibes|film\.mp4\?v=4/, 'retired cut');
+});
+
 test('the landing page describes the app and answers the common questions', () => {
   const html = read('index.html');
   const app = jsonLd(html).flatMap((doc) => doc['@graph'] ?? [doc]).find((node) => [node['@type']].flat().includes('SoftwareApplication'));

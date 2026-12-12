@@ -26,6 +26,7 @@ async function startGateway(t3Url = "http://127.0.0.1:1") {
   await writeFile(path.join(root, "dist/assets/tiny.js"), tiny);
   await writeFile(path.join(root, "dist/assets/logo.png"), png);
   await writeFile(path.join(root, "dist/media/clip.mp4"), mp4);
+  await writeFile(path.join(root, "dist/media/clip.vtt"), "WEBVTT\n");
   // Port 0 for both: the gateway binds free ports itself and prints them, so no other test can take one
   // between a choice here and the bind.
   const child = spawn(process.execPath, [fileURLToPath(new URL("./gateway.mts", import.meta.url))], {
@@ -111,6 +112,12 @@ describe("static responses are compressed for clients that ask", () => {
     assert.equal(png.headers["vary"], "Accept-Encoding", "an identity refusal can still change the response");
     const tiny = await request(gateway.port, "/assets/tiny.js", { "accept-encoding": "br, gzip" });
     assert.equal(tiny.headers["content-encoding"], undefined, "below the floor the overhead wins");
+  });
+
+  test("video captions are served as WebVTT", async () => {
+    const res = await request(gateway.port, "/media/clip.vtt");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers["content-type"], "text/vtt; charset=utf-8");
   });
 
   test("range requests stay uncompressed and byte-exact", async () => {

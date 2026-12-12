@@ -165,6 +165,6 @@ Active MIT open-source project. Threebot can install T3 Code automatically or us
 
 Threebot stands on [T3 Code](https://t3.codes) ([GitHub](https://github.com/pingdotgg/t3code)), made by T3 Tools Inc. and [its contributors](https://github.com/pingdotgg/t3code/graphs/contributors). The threads, subagents, scheduled tasks, browser, secure requests, MCP Gateway, and visualizations protocol are all theirs. Thank you.
 
-Connected apps use T3 Code's MCP servers, [`swk-tools/threebot-catalog`](https://github.com/swk-tools/threebot-catalog), and optionally [Executor](https://executor.sh). The type is [Rubik](https://fonts.google.com/specimen/Rubik). The film's music is "House Vibes" by Alejandro Magaña from [Mixkit](https://mixkit.co), with sound effects from Pixabay, made with [HyperFrames](https://hyperframes.heygen.com). The full list, including every open source library, is in [NOTICE](NOTICE).
+Connected apps use T3 Code's MCP servers, [`swk-tools/threebot-catalog`](https://github.com/swk-tools/threebot-catalog), and optionally [Executor](https://executor.sh). The type is [Rubik](https://fonts.google.com/specimen/Rubik). The launch film [At Home](https://threebot.dev/#film) by Jaime Nistal features [“Out of My Mind” by Ye](https://www.youtube.com/watch?v=mimgWuGJKqE). The full list, including every open source library, is in [NOTICE](NOTICE).
 
 Threebot is an independent project, not affiliated with or endorsed by T3 Tools Inc. MIT licensed; see [LICENSE](LICENSE).
