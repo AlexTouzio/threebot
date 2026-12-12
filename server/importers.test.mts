@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import {
-  defaultWorkspaceRoot, importWorkspace, isSecretFileName, nameFromIdentity, planAgentMcpImports, planToServerInput, previewHermes, previewOpenClaw,
-  previewWorkspace, safeFileName, suggestMcpServerName, type ImportedFile,
+  IMPORT_LIMITS, defaultWorkspaceRoot, importWorkspace, isSecretFileName, nameFromIdentity, planAgentMcpImports, planToServerInput, previewHermes,
+  previewOpenClaw, previewWorkspace, safeFileName, suggestMcpServerName, type ImportedFile, type WorkspaceImportTarget,
 } from "./importers.mts";
+import { createImportRoutes } from "./routes/importers.mts";
 import { readAgentMcpServer, type AgentMcpServerImport } from "./t3-extended-rpc.mts";
 
 async function folder(t: TestContext) {
@@ -227,6 +228,296 @@ test("Hermes import re-reads the disk and creates only the picked Bots, with saf
   assert.deepEqual(memory, [["hermes", "MEMORY.md"], ["hermes", "USER.md"], ["hermes", "USER-root.md"], ["hermes", "2026-12-01.md"], ["coder", "MEMORY.md"]]);
   assert.ok(skills.some(([slug, name]) => slug === "coder" && name === "tdd"));
   assert.deepEqual(result.imported.map((bot) => [bot.key, bot.memory, bot.skills]), [[".", 4, 5], ["profiles/coder", 1, 1]]);
+});
+
+/** A workspace import target that records what the importer writes, without a Bot store. */
+function recorder() {
+  const created: Array<{ name: string; instructions: string; source: string }> = [];
+  const memory: Array<[string, string]> = [];
+  const skills: Array<[string, string]> = [];
+  const target: WorkspaceImportTarget = {
+    createBot: async ({ name, instructions, source }) => { created.push({ name, instructions, source }); return { slug: name.toLowerCase() }; },
+    writeMemory: async (slug, file) => { memory.push([slug, file.name]); },
+    writeSkill: async (slug, skill) => { skills.push([slug, skill.name]); },
+  };
+  return { created, memory, skills, target };
+}
+
+/**
+ * `~/.hermes` with a `sena` profile to import and an `alpha` profile that spends the whole import budget on
+ * itself: 400 memory files (the file cap) or 20 files of 220 KiB (over the 4 MiB cap).
+ */
+async function starvedHome(home: string, spent: "files" | "bytes") {
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "SOUL.md"), "You are Hermes.");
+  const alpha = path.join(root, "profiles", "alpha", "memories");
+  await mkdir(alpha, { recursive: true });
+  const notes = spent === "files" ? IMPORT_LIMITS.files : 17;
+  const text = spent === "files" ? (n: number) => `Note ${n}.` : () => "x".repeat(IMPORT_LIMITS.fileBytes);
+  for (let n = 0; n < notes; n++) await writeFile(path.join(alpha, `${String(n).padStart(3, "0")}.md`), text(n));
+  const sena = path.join(root, "profiles", "sena");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(sena, "memories", "MEMORY.md"), "Sena's notes.");
+  for (const name of ["alpha", "beta", "gamma", "delta", "epsilon"]) {
+    await put(path.join(sena, "skills", name, "SKILL.md"), `---\nname: ${name}\n---\nSkill ${name}.`);
+  }
+  return root;
+}
+
+for (const spent of ["files", "bytes"] as const) {
+  test(`Hermes: importing one profile isn't starved by the import budget another profile spends (${spent})`, async (t) => {
+    const home = await folder(t);
+    const root = await starvedHome(home, spent);
+    const rec = recorder();
+    const result = await importWorkspace({ source: "hermes", root, keys: ["profiles/sena"], allowedRoots: [home] }, rec.target);
+    assert.deepEqual(rec.created.map((bot) => bot.name), ["sena"], "the picked profile is created");
+    assert.deepEqual(rec.memory, [["sena", "MEMORY.md"]], "its memory comes along");
+    assert.deepEqual(rec.skills.map(([, name]) => name).sort(), ["alpha", "beta", "delta", "epsilon", "gamma"]);
+    assert.deepEqual(result.imported.map((bot) => [bot.key, bot.name, bot.instructions, bot.memory, bot.skills, bot.skippedMemory, bot.skippedSkills]),
+      [["profiles/sena", "sena", true, 1, 5, 0, 0]]);
+    assert.deepEqual(result.imported[0].skipped, [], "nothing from the other profile is charged to this one");
+    assert.deepEqual(result.notImported, []);
+    assert.deepEqual(result.failed, []);
+  });
+}
+
+test("Hermes: a profile the preview limit emptied still shows up, and only a Bot with content is created", async (t) => {
+  const home = await folder(t);
+  const root = await starvedHome(home, "files");
+  const preview = await previewHermes(root, [home]);
+  assert.deepEqual(preview.bots.map((bot) => bot.key), [".", "profiles/alpha", "profiles/sena"], "a profile emptied by the limit still offers itself");
+  const sena = preview.bots[2];
+  assert.deepEqual([sena.instructions, sena.memory.length, sena.skills.length], ["", 0, 0]);
+  assert.ok(sena.skipped.some((skip) => skip.path === "profiles/sena/SOUL.md" && skip.reason === "limit"));
+
+  // Picked alone, it gets the whole budget and comes over complete.
+  const alone = recorder();
+  const one = await importWorkspace({ source: "hermes", root, keys: ["profiles/sena"], allowedRoots: [home] }, alone.target);
+  assert.deepEqual(one.imported.map((bot) => [bot.key, bot.memory, bot.skills]), [["profiles/sena", 1, 5]]);
+
+  // Picked together with the greedy profile, it can't be read: no empty Bot is made for it.
+  const both = recorder();
+  const result = await importWorkspace({ source: "hermes", root, keys: [".", "profiles/alpha", "profiles/sena"], allowedRoots: [home] }, both.target);
+  assert.deepEqual(both.created.map((bot) => bot.name), ["Hermes", "alpha"]);
+  assert.deepEqual(result.imported.map((bot) => bot.key), [".", "profiles/alpha"]);
+  assert.deepEqual(result.notImported.map((bot) => [bot.key, bot.name, bot.reason]), [["profiles/sena", "sena", "limit"]]);
+  assert.ok(result.notImported[0].skipped.some((skip) => skip.reason === "limit"), "the reason carries the skips behind it");
+});
+
+test("Hermes: import keys pick the home, a profile or the profiles folder, and nothing else is read", async (t) => {
+  const home = await folder(t);
+  const outside = await folder(t);
+  await put(path.join(outside, "SOUL.md"), "STOLEN SOUL");
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "SOUL.md"), "You are the home agent.");
+  await put(path.join(root, "memories", "MEMORY.md"), "Home notes.");
+  await put(path.join(root, "profiles", "coder", "SOUL.md"), "You write code.");
+  await put(path.join(root, "profiles", "coder", "memories", "MEMORY.md"), "Uses pnpm.");
+  await put(path.join(root, "profiles", "coder", "skills", "tdd", "SKILL.md"), "Tests first.");
+  await linkDir(outside, path.join(root, "profiles", "linked"));
+
+  const onlyHome = recorder();
+  const atHome = await importWorkspace({ source: "hermes", root, keys: ["."], allowedRoots: [home] }, onlyHome.target);
+  assert.deepEqual(atHome.imported.map((bot) => [bot.key, bot.name, bot.memory, bot.skills]), [[".", "Hermes", 1, 0]]);
+  assert.deepEqual(atHome.skipped, [], "the linked profile isn't even looked at, so it leaves no skip behind");
+
+  const onlyCoder = recorder();
+  const atCoder = await importWorkspace({ source: "hermes", root, keys: ["profiles/coder", "profiles/coder"], allowedRoots: [home] }, onlyCoder.target);
+  assert.deepEqual(onlyCoder.created.map((bot) => bot.name), ["coder"], "a repeated key is imported once");
+  assert.deepEqual(atCoder.imported.map((bot) => [bot.memory, bot.skills, bot.instructions]), [[1, 1, true]]);
+  assert.deepEqual(atCoder.skipped, []);
+
+  // The profiles folder itself can be the root: keys are then the profile names.
+  const atProfiles = recorder();
+  const inside = await importWorkspace({ source: "hermes", root: path.join(root, "profiles"), keys: ["coder"], allowedRoots: [home] }, atProfiles.target);
+  assert.deepEqual(inside.imported.map((bot) => [bot.key, bot.name]), [["coder", "coder"]]);
+
+  // A linked profile is only reported when it is the one picked.
+  const linked = recorder();
+  const throughLink = await importWorkspace({ source: "hermes", root, keys: ["profiles/linked"], allowedRoots: [home] }, linked.target);
+  assert.deepEqual(linked.created, []);
+  assert.deepEqual(throughLink.notImported.map((bot) => [bot.key, bot.name, bot.reason]), [["profiles/linked", "linked", "link"]]);
+  assert.deepEqual(throughLink.notImported[0].skipped, [{ path: "profiles/linked", reason: "link" }]);
+  assert.doesNotMatch(JSON.stringify(throughLink), /STOLEN SOUL/);
+
+  // Keys that name nothing on disk read nothing and are reported, never resolved as a path.
+  const stray = recorder();
+  const missing = await importWorkspace({ source: "hermes", root, keys: ["profiles/ghost", "../escape", "profiles/../profiles/coder"], allowedRoots: [home] }, stray.target);
+  assert.deepEqual(stray.created, []);
+  assert.deepEqual(missing.imported, []);
+  assert.deepEqual(missing.notImported.map((bot) => [bot.key, bot.reason]), [["profiles/ghost", "not-found"], ["../escape", "not-found"], ["profiles/../profiles/coder", "not-found"]]);
+});
+
+test("Hermes: each skip belongs to its Bot, and only eligible files count as memory or skills", async (t) => {
+  const home = await folder(t);
+  const outside = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(sena, "memories", "MEMORY.md"), "Notes.");
+  await put(path.join(sena, "memories", "credentials.md"), SECRET);
+  await put(path.join(sena, "memories", "huge.md"), "x".repeat(IMPORT_LIMITS.fileBytes + 1));
+  await put(path.join(sena, "memory", "photo.png"), "not text");
+  await put(path.join(sena, "skills", "weather", "SKILL.md"), "Forecast.");
+  await put(path.join(sena, "skills", "heavy", "SKILL.md"), "x".repeat(IMPORT_LIMITS.fileBytes + 1));
+  await linkDir(outside, path.join(sena, "skills", "linked-category"));
+  const skipped = [
+    "profiles/sena/memories/credentials.md:secret",
+    "profiles/sena/memories/huge.md:too-large",
+    "profiles/sena/memory/photo.png:unsupported",
+    "profiles/sena/skills/heavy/SKILL.md:too-large",
+    "profiles/sena/skills/linked-category:link",
+  ].sort();
+
+  const preview = await previewHermes(path.join(home, ".hermes"), [home]);
+  const draft = preview.bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  assert.deepEqual(draft.skipped.map((skip) => `${skip.path}:${skip.reason}`).sort(), skipped);
+  assert.deepEqual([draft.skippedMemory, draft.skippedSkills], [1, 1], "a secret, an image and a linked category aren't memory or skills");
+  assert.deepEqual(preview.skipped.map((skip) => `${skip.path}:${skip.reason}`).sort(), skipped, "once each, not once per Bot and again at the root");
+
+  const rec = recorder();
+  const result = await importWorkspace({ source: "hermes", root: path.join(home, ".hermes"), keys: ["profiles/sena"], allowedRoots: [home] }, rec.target);
+  assert.deepEqual(result.imported.map((bot) => [bot.memory, bot.skills, bot.skippedMemory, bot.skippedSkills, bot.skipped.length]), [[1, 1, 1, 1, 5]]);
+  assert.deepEqual(result.imported[0].skipped.map((skip) => `${skip.path}:${skip.reason}`).sort(), skipped);
+  assert.deepEqual(result.notImported, []);
+});
+
+test("Hermes: an enormous skipped list is capped and says so", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(sena, "memory", "notes.md"), "Kept.");
+  await mkdir(path.join(sena, "memory"), { recursive: true });
+  for (let n = 0; n < IMPORT_LIMITS.skipped + 100; n++) await writeFile(path.join(sena, "memory", `photo-${n}.png`), "not text");
+  // A clean profile read after the skip cap was hit is not falsely marked as truncated.
+  await put(path.join(home, ".hermes", "profiles", "zeta", "SOUL.md"), "You are Zeta.");
+  const preview = await previewHermes(path.join(home, ".hermes"), [home]);
+  assert.equal(preview.skipped.length, IMPORT_LIMITS.skipped);
+  assert.equal(preview.skippedTruncated, true);
+  const draft = preview.bots.find((bot) => bot.key === "profiles/sena");
+  const zeta = preview.bots.find((bot) => bot.key === "profiles/zeta");
+  assert.ok(draft && zeta);
+  assert.equal(draft.skipped.length, IMPORT_LIMITS.skipped);
+  assert.equal(draft.skippedTruncated, true);
+  assert.equal(draft.skippedMemory, 0, "images are not memory files");
+  assert.equal(zeta.skippedTruncated, undefined, "a clean Bot after a truncated one keeps its own flag unset");
+  const result = await importWorkspace({ source: "hermes", root: path.join(home, ".hermes"), keys: ["profiles/sena"], allowedRoots: [home] }, recorder().target);
+  assert.equal(result.imported[0].skipped.length, IMPORT_LIMITS.skipped);
+  assert.equal(result.imported[0].skippedTruncated, true);
+  assert.equal(result.skippedTruncated, true);
+});
+
+test("Hermes: a profile emptied by the limit after the skip list is full still surfaces with accurate counts", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  const alpha = path.join(root, "profiles", "alpha");
+  await mkdir(path.join(alpha, "memories"), { recursive: true });
+  for (let n = 0; n < IMPORT_LIMITS.files; n++) await writeFile(path.join(alpha, "memories", `${String(n).padStart(3, "0")}.md`), `Note ${n}.`);
+  for (let n = 0; n < IMPORT_LIMITS.skipped + 20; n++) await writeFile(path.join(alpha, "memories", `img-${n}.png`), "x");
+  const sena = path.join(root, "profiles", "sena");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await put(path.join(sena, "memories", "MEMORY.md"), "Notes.");
+  await put(path.join(sena, "skills", "tdd", "SKILL.md"), "Tests first.");
+
+  const preview = await previewHermes(root, [home]);
+  const draft = preview.bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft, "sena still shows up in preview even after the 500-entry skip list filled up");
+  assert.equal(draft.skippedTruncated, true);
+  assert.equal(draft.skippedMemory, 1);
+  assert.equal(draft.skippedSkills, 1);
+
+  const both = await importWorkspace({ source: "hermes", root, keys: ["profiles/alpha", "profiles/sena"], allowedRoots: [home] }, recorder().target);
+  assert.deepEqual(both.notImported.map((bot) => [bot.key, bot.reason, bot.skippedTruncated]), [["profiles/sena", "limit", true]]);
+});
+
+test("Hermes: a file is read within the per-file size and the whole budget, whatever it does while reading", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  const soul = "You are Sena.";
+  await put(path.join(sena, "SOUL.md"), soul);
+  // A file of exactly the per-file cap is read whole.
+  await put(path.join(sena, "memories", "a-exact.md"), "x".repeat(IMPORT_LIMITS.fileBytes));
+  // Then files that fill what the budget has left, down to the last byte.
+  const left = IMPORT_LIMITS.totalBytes - IMPORT_LIMITS.fileBytes - soul.length;
+  for (let n = 0, room = left; room > 0; n++, room = left - n * IMPORT_LIMITS.fileBytes) {
+    const size = Math.min(IMPORT_LIMITS.fileBytes, room);
+    await put(path.join(sena, "memories", `b${String(n).padStart(2, "0")}.md`), "x".repeat(size));
+    if (size < IMPORT_LIMITS.fileBytes) break;
+  }
+  await put(path.join(sena, "memories", "zz-after-budget.md"), "x");
+  await put(path.join(sena, "memories", "zz-over.md"), "x".repeat(IMPORT_LIMITS.fileBytes + 1));
+  const preview = await previewHermes(path.join(home, ".hermes"), [home]);
+  const draft = preview.bots.find((bot) => bot.key === "profiles/sena");
+  assert.ok(draft);
+  assert.equal(draft.memory.find((file) => file.name === "a-exact.md")?.text.length, IMPORT_LIMITS.fileBytes, "a file of exactly the cap is read whole");
+  const reasons = Object.fromEntries(draft.skipped.map((skip) => [skip.path, skip.reason]));
+  assert.equal(reasons["profiles/sena/memories/zz-after-budget.md"], "limit", "the file the spent budget can't take");
+  assert.equal(reasons["profiles/sena/memories/zz-over.md"], "too-large", "the per-file cap comes first");
+  assert.equal(draft.skippedMemory, 2);
+  const read = draft.memory.reduce((total, file) => total + Buffer.byteLength(file.text), 0) + soul.length;
+  assert.ok(read <= IMPORT_LIMITS.totalBytes, `read ${read} bytes, within the ${IMPORT_LIMITS.totalBytes} budget`);
+});
+
+test("Hermes: a Bot that can't be saved leaves the others imported", async (t) => {
+  const home = await folder(t);
+  const root = await hermesHome(home);
+  const created: string[] = [];
+  const result = await importWorkspace({ source: "hermes", root, keys: [".", "profiles/coder", "profiles/writer"], allowedRoots: [home] }, {
+    createBot: async ({ name }) => {
+      if (name === "coder") throw Object.assign(new Error("A Bot with that name already exists."), { status: 409 });
+      created.push(name);
+      return { slug: name.toLowerCase() };
+    },
+    writeMemory: async () => {},
+    writeSkill: async () => {},
+  });
+  assert.deepEqual(created, ["Hermes", "Quill"]);
+  assert.deepEqual(result.imported.map((bot) => bot.key), [".", "profiles/writer"]);
+  assert.deepEqual(result.failed.map((bot) => [bot.key, bot.name, bot.slug, bot.error]), [["profiles/coder", "coder", undefined, "A Bot with that name already exists."]]);
+
+  const half = await importWorkspace({ source: "hermes", root, keys: [".", "profiles/coder"], allowedRoots: [home] }, {
+    createBot: async ({ name }) => ({ slug: name.toLowerCase() }),
+    writeMemory: async (slug) => { if (slug === "coder") throw new Error("ENOSPC: no space left on device"); },
+    writeSkill: async () => {},
+  });
+  assert.deepEqual(half.imported.map((bot) => bot.key), ["."], "what was written before the failure stays imported");
+  assert.deepEqual(half.failed.map((bot) => [bot.key, bot.slug, bot.error]), [["profiles/coder", "coder", "Couldn't save all files for this Bot."]]);
+});
+
+test("workspace import route only takes a sane list of keys", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "SOUL.md"), "You are Hermes.");
+  await put(path.join(root, "profiles", "coder", "SOUL.md"), "You write code.");
+  const post = async (value: unknown) => {
+    const answers: Array<{ status: number; body: Record<string, unknown> }> = [];
+    const routes = createImportRoutes({
+      rpc: {} as never,
+      mcpNames: async () => [],
+      saveMcp: async () => ({}),
+      adoptSession: async () => ({ slug: "adopted" }),
+      workspace: recorder().target,
+      allowedRoots: [home],
+      send: (_res, status, body) => { answers.push({ status, body: body as Record<string, unknown> }); },
+      readBody: async () => value,
+      requireJson: () => {},
+    });
+    assert.ok(await routes.handle({ method: "POST" } as never, {} as never, new URL("http://gateway.test/api/import/workspace")));
+    return answers[0];
+  };
+  assert.deepEqual(await post({ source: "hermes", root, keys: [] }), { status: 400, body: { error: "Choose at least one Bot to import." } });
+  assert.deepEqual(await post({ source: "hermes", root }), { status: 400, body: { error: "Choose at least one Bot to import." } });
+  const tooMany = await post({ source: "hermes", root, keys: Array.from({ length: IMPORT_LIMITS.bots + 1 }, (_, n) => `profiles/p${n}`) });
+  assert.equal(tooMany.status, 400);
+  assert.match(String(tooMany.body.error), /up to 50 Bots/);
+  for (const keys of [[".", 42], [".", ""], [".", "x".repeat(201)], [".", "  "]]) {
+    const answer = await post({ source: "hermes", root, keys });
+    assert.equal(answer.status, 400, `rejects ${JSON.stringify(keys)}`);
+  }
+  assert.equal((await post({ source: "vercel", root, keys: ["."] })).status, 400);
+  const ok = await post({ source: "hermes", root, keys: [".", "profiles/coder", "."] });
+  assert.equal(ok.status, 200);
+  assert.deepEqual((ok.body.imported as Array<{ key: string }>).map((bot) => bot.key), [".", "profiles/coder"], "a repeated key is imported once");
 });
 
 test("secret-looking file names are recognised", () => {

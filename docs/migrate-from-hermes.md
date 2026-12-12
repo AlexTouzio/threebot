@@ -43,7 +43,7 @@ Use this when Threebot runs on the same machine (and user account) as Hermes.
 4. Untick anything you don't want and press **Import**. Each Bot opens as its own T3 Code thread.
 5. Do steps 6–9 of Path B for routines, MCP servers, secrets and checks. The importer does not touch those.
 
-Limits: up to 50 Bots, 400 files and 4 MB per preview, 256 KB per file. The folder must be inside the home folder of the user running Threebot. The limits count everything the preview reads, so if the **Skipped** list says "over the import limit", import the remaining profiles one folder at a time (`~/.hermes/profiles/<name>`). Importing never overwrites a Bot; it makes new ones.
+Limits: up to 50 Bots, 400 files and 4 MB per preview or import, 256 KB per file. The folder must be inside the home folder of the user running Threebot. When you import, the limit applies only to the Bots you select — so if the preview says it reached the import limit, untick the Bots you don't need right now and import in batches (or point the importer at a single profile folder, `~/.hermes/profiles/<name>`). On completion, the dialog reports what was imported and anything skipped per Bot. Importing never overwrites a Bot; it makes new ones.
 
 ## Path B: agent-driven migration (local, NAS or Docker)
 
@@ -167,5 +167,5 @@ request_secret so it goes to the Vault, never in chat.
 
 - **"Import only from folders in your home folder."** The importer reads only under the home folder of the user running Threebot. Copy the Hermes home there first (Path B, step 2).
 - **A profile is missing from the preview.** It had no `SOUL.md`, memory or skills, or it is a link (links are never followed). Check the **Skipped** list.
-- **"over the import limit".** Unticking Bots doesn't help, because the limit counts everything the preview reads. Import what fits (untick the incomplete ones), then point the importer at each remaining profile folder, `~/.hermes/profiles/<name>`, and import it on its own.
+- **"over the import limit".** A preview reads every profile in the folder, so large setups can hit the limit during preview. When you click **Import**, the limit applies only to the Bots you checked: untick the rest and import in smaller batches (or point the importer directly at `~/.hermes/profiles/<name>`).
 - **The importer isn't in the menu.** It is hidden when you use Threebot from another machine; run it on the machine where `~/.hermes` lives.

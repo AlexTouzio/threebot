@@ -9,7 +9,7 @@ import { isFeatureUnsupported } from "../../shared/t3-features.mts";
 import type { McpServerInput } from "../mcp-servers.mts";
 import type { AgentSession, T3ExtendedRpc } from "../t3-extended-rpc.mts";
 import {
-  importWorkspace, planAgentMcpImports, planToServerInput, previewWorkspace,
+  IMPORT_LIMITS, importWorkspace, planAgentMcpImports, planToServerInput, previewWorkspace,
   type WorkspaceImportTarget, type WorkspaceSource,
 } from "../importers.mts";
 
@@ -54,6 +54,12 @@ export function createImportRoutes(options: ImportRoutesOptions) {
     return value as WorkspaceSource;
   };
   const root = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
+  /** The Bots picked: plain keys, in order and once each. Anything else is a browser bug, not a folder. */
+  const workspaceKeys = (value: unknown): string[] => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || !value.every((key) => typeof key === "string" && key.trim() && key.length <= 200)) throw bad("Choose the Bots to import.");
+    return [...new Set(value as string[])];
+  };
 
   const plans = async () => planAgentMcpImports(await rpc.agentMcpServers(), await options.mcpNames());
 
@@ -97,9 +103,10 @@ export function createImportRoutes(options: ImportRoutesOptions) {
   }));
   router.post("/api/import/workspace", safe(async ({ req }) => {
     const value = await body(req, 16 * 1024);
-    const keys = Array.isArray(value.keys) ? value.keys.filter((key): key is string => typeof key === "string") : [];
-    if (!keys.length) throw bad("Choose at least one Bot to import.");
-    return importWorkspace({ source: source(value.source), root: root(value.root), keys, allowedRoots: options.allowedRoots }, options.workspace);
+    const picked = workspaceKeys(value.keys);
+    if (!picked.length) throw bad("Choose at least one Bot to import.");
+    if (picked.length > IMPORT_LIMITS.bots) throw bad(`Choose up to ${IMPORT_LIMITS.bots} Bots to import.`);
+    return importWorkspace({ source: source(value.source), root: root(value.root), keys: picked, allowedRoots: options.allowedRoots }, options.workspace);
   }));
 
   return { handle: router.handle };

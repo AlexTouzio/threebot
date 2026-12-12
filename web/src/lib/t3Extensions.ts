@@ -116,9 +116,43 @@ export type AgentMcpImportPlan = { key: string; agent: string; originalName: str
 export type AgentSession = { id: string; agent: string; title: string; workspaceRoot: string | null; messageCount: number; updatedAt: string | null };
 export type AcpRegistryProvider = { id: string; name: string; description: string; enabled: boolean; installed: boolean };
 export type ImportedFile = { name: string; text: string };
-export type ImportedBotDraft = { key: string; name: string; instructions: string; memory: ImportedFile[]; skills: ImportedFile[]; color: string | null };
+export type ImportSkipReason = "link" | "outside" | "too-large" | "unsupported" | "limit" | "unreadable" | "secret";
+export type ImportSkip = { path: string; reason: ImportSkipReason };
+export type ImportedBotDraft = {
+  key: string;
+  name: string;
+  instructions: string;
+  memory: ImportedFile[];
+  skills: ImportedFile[];
+  color: string | null;
+  skipped: ImportSkip[];
+  skippedTruncated?: boolean;
+  skippedMemory: number;
+  skippedSkills: number;
+};
 export type WorkspaceSource = "openclaw" | "hermes";
-export type WorkspacePreview = { source: WorkspaceSource; root: string; bots: ImportedBotDraft[]; skipped: Array<{ path: string; reason: string }> };
+export type WorkspacePreview = { source: WorkspaceSource; root: string; bots: ImportedBotDraft[]; skipped: ImportSkip[]; skippedTruncated?: boolean };
+export type ImportedBotResult = {
+  key: string;
+  slug: string;
+  name: string;
+  instructions: boolean;
+  memory: number;
+  skills: number;
+  skippedMemory: number;
+  skippedSkills: number;
+  skipped: ImportSkip[];
+  skippedTruncated?: boolean;
+};
+export type NotImportedBotResult = { key: string; name: string; reason: "limit" | "link" | "empty" | "not-found"; skipped: ImportSkip[]; skippedTruncated?: boolean };
+export type FailedBotResult = { key: string; name: string; slug?: string; error: string };
+export type WorkspaceImportResult = {
+  imported: ImportedBotResult[];
+  notImported: NotImportedBotResult[];
+  failed: FailedBotResult[];
+  skipped: ImportSkip[];
+  skippedTruncated?: boolean;
+};
 type Maybe<K extends string, T> = { supported: boolean } & { [key in K]: T | null };
 
 // ---------- calls ----------
@@ -155,7 +189,7 @@ export const t3Extensions = {
   agentSessions: () => tracked("agentSessions", () => extensionRequest<Maybe<"sessions", AgentSession[]>>("/api/import/agent-sessions")),
   importAgentSessions: (ids: string[]) => tracked("agentSessions", () => extensionRequest<{ supported?: boolean; bots?: Array<{ id: string; threadId: string; slug: string }> }>("/api/import/agent-sessions", json("POST", { ids }))),
   previewWorkspace: (source: WorkspaceSource, root?: string) => extensionRequest<{ preview: WorkspacePreview }>("/api/import/workspace/preview", json("POST", { source, ...(root ? { root } : {}) })),
-  importWorkspace: (source: WorkspaceSource, keys: string[], root?: string) => extensionRequest<{ imported: Array<{ key: string; slug: string; name: string }> }>("/api/import/workspace", json("POST", { source, keys, ...(root ? { root } : {}) })),
+  importWorkspace: (source: WorkspaceSource, keys: string[], root?: string) => extensionRequest<WorkspaceImportResult>("/api/import/workspace", json("POST", { source, keys, ...(root ? { root } : {}) })),
 };
 
 /** Follow a provider sign-in: the gateway's SSE relay where the browser has EventSource, else polling. */
