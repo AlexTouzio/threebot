@@ -156,6 +156,30 @@ test("a canonical skill is copied into both harness folders and hashed in the ma
   assert.equal(partial.summary.conflicts, 1);
 });
 
+test("a skill this Bot turned off leaves its folders, and turning it back on restores the copies", async (t) => {
+  const root = await workspace(t);
+  await canonical(root, "keep");
+  await canonical(root, "off");
+  const first = await syncBotSkills({ workspaceRoot: root });
+  assert.deepEqual(first.canonical.map((skill) => [skill.slug, skill.disabled ?? false]), [["keep", false], ["off", false]]);
+
+  const turnedOff = await syncBotSkills({ workspaceRoot: root, disabledSlugs: ["off"] });
+  const offState = turnedOff.canonical.find((skill) => skill.slug === "off")!;
+  assert.equal(offState.disabled, true);
+  assert.equal(turnedOff.canonical.find((skill) => skill.slug === "keep")!.targets.every((target) => target.status === "synced"), true);
+  for (const folder of [".agents/skills", ".claude/skills"]) {
+    assert.equal(exists(root, `${folder}/off/SKILL.md`), false, `${folder} no longer carries the turned-off skill`);
+    assert.equal(exists(root, `${folder}/off`), false, "the folder Threebot created goes too");
+  }
+  // The skill stays in the Bot's own folder: turning it back on does not need it reinstalled.
+  assert.equal(exists(root, ".bot/skills/off/SKILL.md"), true);
+
+  const turnedOn = await syncBotSkills({ workspaceRoot: root });
+  assert.equal(turnedOn.canonical.find((skill) => skill.slug === "off")!.disabled, undefined);
+  assert.equal(exists(root, ".claude/skills/off/SKILL.md"), true);
+  assert.equal(exists(root, ".agents/skills/off/SKILL.md"), true);
+});
+
 test("a sync of a Bot with no canonical skills writes nothing at all", async (t) => {
   const root = await workspace(t);
   const result = await syncBotSkills({ workspaceRoot: root });

@@ -388,3 +388,42 @@ test("the view shares one heading ref and announces loading without moving focus
   assert.equal(status.getAttribute("aria-live"), "polite");
   assert.ok(status.className.includes("sr-only"), "the announcement is not shown as a line of text");
 });
+
+test("new sessions name each skill's origin, and only an enforced copy gets a control", async () => {
+  const effective = {
+    skills: [
+      { slug: "demo", title: "Demo", description: "Owned by this Bot.", origin: "bot", source: ".bot/skills/demo", harnesses: ["claude", "codex"], enforcement: "enforced", disabled: false },
+      { slug: "house", title: "House style", description: "", origin: "user", source: "~/.claude/skills/house", harnesses: ["claude"], enforcement: "suggested", disabled: false },
+    ],
+    shadowed: [], incomplete: false,
+  };
+  const answerWith = (skills) => Response.json({ available: true, skills: [], incomplete: false, effective: { ...effective, skills } });
+  let policyBody = null;
+  reply = (url, init) => {
+    if (url === "/api/bots/alpha/skills") return answerWith(effective.skills);
+    if (url === "/api/bots/alpha/skills/policy") {
+      policyBody = JSON.parse(String(init.body));
+      return answerWith(effective.skills.map((skill) => skill.slug === "demo" ? { ...skill, disabled: true } : skill));
+    }
+    return new Response("{}", { status: 404 });
+  };
+
+  await openSkills();
+  assert.match(text(), /Loaded by new sessions/);
+  assert.match(text(), /This Bot's folder/);
+  assert.match(text(), /Your harness folders/);
+  assert.match(text(), /Enforced/);
+  assert.match(text(), /Suggested only/);
+  const rows = sections().find((section) => section.title === "Loaded by new sessions")?.rows ?? [];
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /Claude, Codex/, "a row names the harnesses that load it");
+
+  // The inherited copy has no switch: Threebot can label it, not turn it off for this Bot alone.
+  const inherited = host.querySelector('li[data-skill-row="effective:house"]');
+  assert.equal(inherited?.querySelector('[role="switch"]'), null);
+  const owned = host.querySelector('li[data-skill-row="effective:demo"] [role="switch"]');
+  assert.equal(owned?.getAttribute("aria-checked"), "true");
+  await click(owned); await settle();
+  assert.deepEqual(policyBody, { slug: "demo", disabled: true });
+  assert.equal(host.querySelector('li[data-skill-row="effective:demo"] [role="switch"]')?.getAttribute("aria-checked"), "false");
+});

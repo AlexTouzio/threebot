@@ -2,8 +2,9 @@
 // harness folders. Reading is free and writes nothing; syncing and sharing are explicit actions.
 import type { IncomingMessage } from "node:http";
 import type { Bot } from "../main-bot.mts";
-import { sanitizeSharedSkills } from "../main-bot.mts";
+import { sanitizeDisabledSkills, sanitizeSharedSkills } from "../main-bot.mts";
 import { scanBotSkills } from "../bot-skills.mts";
+import { resolveEffectiveSkills } from "../bot-skills-effective.mts";
 import {
   adoptSkillToCanonical,
   deleteSharedSkill,
@@ -27,12 +28,13 @@ const ADOPT = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/adopt$/;
 const REPLACE = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/replace-symlink$/;
 const SHARED = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/shared$/;
 const PROMOTE = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/promote$/;
+const POLICY = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/policy$/;
 const LIBRARY = /^\/api\/skills\/shared$/;
 const LIBRARY_SLUG = /^\/api\/skills\/shared\/([a-z0-9][a-z0-9-]{0,62})$/;
 
 const bad = (message: string) => Object.assign(new Error(message), { status: 400 });
 
-export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, readBody, requireJson, appDir, listBots, saveBot, onSync }: {
+export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, readBody, requireJson, appDir, listBots, saveBot, onSync, home }: {
   getBot: (slug: string) => Promise<Bot | null>;
   /** Whether this gateway can read that Bot's folder: it is the machine that hosts it. */
   runsHere: (bot: Bot) => Promise<boolean>;
@@ -43,6 +45,8 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
   requireJson: (req: IncomingMessage) => void;
   /** `.botapp`, whose `skills/` folder is the shared library. Absent keeps the pre-library routes working. */
   appDir?: string | null;
+  /** The user's home, where the harnesses keep their own skill folders; tests point this at a disposable one. */
+  home?: string;
   listBots?: () => Promise<Bot[]>;
   saveBot?: (slug: string, patch: { [key: string]: unknown }) => Promise<Bot>;
   onSync?: () => void;
@@ -59,6 +63,17 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
   };
 
   const sharedSlugsOf = (bot: Bot) => sanitizeSharedSkills(bot.sharedSkills);
+  const disabledSlugsOf = (bot: Bot) => sanitizeDisabledSkills(bot.disabledSkills);
+
+  /** Every skill a new session loads for this Bot, and where it came from. Reads only. */
+  const effectiveFor = async (bot: Bot, state: BotSkillsSyncState) => resolveEffectiveSkills({
+    workspaceRoot: bot.workspaceRoot,
+    home,
+    adopted: Boolean(await adoptedEntry(bot.slug)),
+    shared: state.shared.filter((entry) => entry.enabled && entry.availability === "available" && !entry.overriddenByBot)
+      .map(({ slug, title, description }) => ({ slug, title, description })),
+    disabled: disabledSlugsOf(bot),
+  });
 
   const usedByFor = (slug: string, bots: Bot[], exceptSlug?: string) => bots
     .filter((bot) => bot.slug !== exceptSlug && sanitizeSharedSkills(bot.sharedSkills).includes(slug))
@@ -91,7 +106,7 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
     const adopted = await adoptedEntry(bot.slug);
     const [scan, canonical] = await Promise.all([
       scanBotSkills(bot.workspaceRoot),
-      inspectBotSkillsSync({ workspaceRoot: bot.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(bot) }),
+      inspectBotSkillsSync({ workspaceRoot: bot.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(bot), disabledSlugs: disabledSlugsOf(bot) }),
     ]);
     return {
       skills: scan.skills,
@@ -100,6 +115,7 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
       manifestError: canonical.manifestError,
       shared: await enrichShared(bot, canonical),
       sharedIncomplete: canonical.sharedIncomplete,
+      effective: await effectiveFor(bot, canonical),
     };
   };
 
@@ -114,6 +130,7 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
       manifestError: state.manifestError,
       shared: await enrichShared(bot, state),
       sharedIncomplete: state.sharedIncomplete,
+      effective: await effectiveFor(bot, state),
     };
   };
 
@@ -132,7 +149,7 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
     // The copies belong to the disk the Bot lives on: another machine's Bot is not this machine's to write.
     if (!(await runsHere(bot))) return send(res, 409, { error: "Sync this Bot's skills on the machine that hosts it." });
     const adopted = await adoptedEntry(bot.slug);
-    const result = await syncBotSkills({ workspaceRoot: bot.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(bot) });
+    const result = await syncBotSkills({ workspaceRoot: bot.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(bot), disabledSlugs: disabledSlugsOf(bot) });
     return send(res, 200, { ...(await stateAfter(bot, result)), summary: result.summary }, { "cache-control": "no-store" });
   });
 
@@ -145,7 +162,7 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
     const sourceFolder = typeof body?.sourceFolder === "string" ? body.sourceFolder : "";
     const slug = typeof body?.slug === "string" ? body.slug : "";
     const adopted = await adoptedEntry(bot.slug);
-    const result = await adoptSkillToCanonical({ workspaceRoot: bot.workspaceRoot, sourceFolder, slug, adopted, appDir, sharedSlugs: sharedSlugsOf(bot) });
+    const result = await adoptSkillToCanonical({ workspaceRoot: bot.workspaceRoot, sourceFolder, slug, adopted, appDir, sharedSlugs: sharedSlugsOf(bot), disabledSlugs: disabledSlugsOf(bot) });
     onSync?.();
     return send(res, 200, { ...(await stateAfter(bot, result)), adopted: result.adopted }, { "cache-control": "no-store" });
   });
@@ -159,7 +176,7 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
     const root = typeof body?.root === "string" ? body.root : "";
     const slug = typeof body?.slug === "string" ? body.slug : "";
     const adopted = await adoptedEntry(bot.slug);
-    const result = await replaceSkillSymlink({ workspaceRoot: bot.workspaceRoot, appDir, root, slug, sharedSlugs: sharedSlugsOf(bot), adopted });
+    const result = await replaceSkillSymlink({ workspaceRoot: bot.workspaceRoot, appDir, root, slug, sharedSlugs: sharedSlugsOf(bot), disabledSlugs: disabledSlugsOf(bot), adopted });
     onSync?.();
     return send(res, 200, { ...(await stateAfter(bot, result)), summary: result.summary }, { "cache-control": "no-store" });
   });
@@ -186,7 +203,7 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
       // The Bot registry lock is taken and released before the shared/skills locks below (lock DAG order).
       const saved = await saveBot(bot.slug, { sharedSkills: next });
       const adopted = await adoptedEntry(bot.slug);
-      const result = await syncBotSkills({ workspaceRoot: saved.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(saved) });
+      const result = await syncBotSkills({ workspaceRoot: saved.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(saved), disabledSlugs: disabledSlugsOf(saved) });
       onSync?.();
       return send(res, 200, { ...(await stateAfter(saved, result)), summary: result.summary }, { "cache-control": "no-store" });
     });
@@ -204,8 +221,31 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
     await promoteBotSkillToShared({ workspaceRoot: bot.workspaceRoot, appDir, slug });
     onSync?.();
     const adopted = await adoptedEntry(bot.slug);
-    const result = await inspectBotSkillsSync({ workspaceRoot: bot.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(bot) });
+    const result = await inspectBotSkillsSync({ workspaceRoot: bot.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(bot), disabledSlugs: disabledSlugsOf(bot) });
     return send(res, 200, { ...(await stateAfter(bot, result)), promoted: slug }, { "cache-control": "no-store" });
+  });
+
+  /** Turn one of the Bot's own skills off (or back on) for this Bot only: the copies leave its folders. */
+  router.post(POLICY, async ({ req, res, match }) => {
+    requireJson(req);
+    const botSlug = match![1];
+    if (!saveBot) throw bad("Skill controls are not available on this machine.");
+    const body = await readBody(req);
+    const slug = typeof body?.slug === "string" ? body.slug : "";
+    if (!isSkillSlug(slug)) throw bad("Choose a skill name of lowercase letters, numbers and dashes.");
+    if (typeof body?.disabled !== "boolean") throw bad("Tell Threebot whether this Bot loads the skill.");
+    return serializeSharedToggle(botSlug, async () => {
+      const bot = await getBot(botSlug);
+      if (!bot) return send(res, 404, { error: "Bot not found" });
+      if (!(await runsHere(bot))) return send(res, 409, { error: "Change this Bot's skills on the machine that hosts it." });
+      const current = disabledSlugsOf(bot);
+      const next = body.disabled ? [...new Set([...current, slug])] : current.filter((entry) => entry !== slug);
+      const saved = await saveBot(bot.slug, { disabledSkills: next });
+      const adopted = await adoptedEntry(bot.slug);
+      const result = await syncBotSkills({ workspaceRoot: saved.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(saved), disabledSlugs: disabledSlugsOf(saved) });
+      onSync?.();
+      return send(res, 200, { ...(await stateAfter(saved, result)), summary: result.summary }, { "cache-control": "no-store" });
+    });
   });
 
   router.get(LIBRARY, async ({ res }) => {
@@ -229,7 +269,7 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
       reconcile: async (syncBot) => {
         const cleanup: { slug: string; summary: BotSkillsSyncState & { summary?: unknown } | unknown }[] = [];
         for (const bot of local) {
-          const synced = await syncBot({ workspaceRoot: bot.workspaceRoot, adopted: adoptedBySlug.get(bot.slug) ?? null, sharedSlugs: sharedSlugsOf(bot) });
+          const synced = await syncBot({ workspaceRoot: bot.workspaceRoot, adopted: adoptedBySlug.get(bot.slug) ?? null, sharedSlugs: sharedSlugsOf(bot), disabledSlugs: disabledSlugsOf(bot) });
           cleanup.push({ slug: bot.slug, summary: synced.summary });
         }
         return cleanup;

@@ -31,7 +31,7 @@ export type BotSkill = { name: string; title: string; description: string; folde
 export type SkillSyncStatus = "synced" | "pending" | "unmanaged" | "modified" | "git-tracked" | "symlink";
 export type SkillTargetState = { root: SkillFolder; destination: string; status: SkillSyncStatus; replaceableSymlink?: boolean };
 /** A skill in the Bot's own `.bot/skills/`, which the gateway copies into the harness folders. */
-export type CanonicalSkill = { slug: string; title: string; description: string; targets: SkillTargetState[] };
+export type CanonicalSkill = { slug: string; title: string; description: string; targets: SkillTargetState[]; disabled?: boolean };
 export type SkillSyncSummary = { written: number; unchanged: number; deleted: number; conflicts: number };
 /** What came back from sharing one harness skill: the canonical skill and where its copies stand. */
 export type SharedSkill = { slug: string; sourceFolder: SkillFolder; targets: SkillTargetState[] };
@@ -40,8 +40,17 @@ export type SharedLibrarySkill = { slug: string; title: string; description: str
 export type SharedLibraryBot = { slug: string; name: string; sharedSkills: string[] };
 export type SharedLibrary = { skills: SharedLibrarySkill[]; bots: SharedLibraryBot[]; incomplete: boolean };
 export type SharedSkillDeleteResult = { removed: boolean; cleanup: { slug: string; summary?: SkillSyncSummary }[]; library: SharedLibrary };
+/** Where a skill a new session loads came from, in the order a harness resolves a name it finds twice. */
+export type EffectiveSkillOrigin = "bot" | "shared" | "project" | "user" | "plugin" | "harness";
+/** `enforced` is a copy Threebot owns; `suggested` is the harness's own, loaded for every Bot it serves. */
+export type EffectiveSkillEnforcement = "enforced" | "suggested";
+export type EffectiveSkill = {
+  slug: string; title: string; description: string; origin: EffectiveSkillOrigin; source: string;
+  harnesses: ("claude" | "codex" | "pi" | "antigravity")[]; enforcement: EffectiveSkillEnforcement; disabled: boolean;
+};
+export type EffectiveSkills = { skills: EffectiveSkill[]; shadowed: EffectiveSkill[]; incomplete: boolean };
 /** What one Bot's workspace holds. `available: false` says why nothing was read; never that there are none. */
-export type BotSkills = { available: boolean; reason?: "remote" | "unsupported"; skills: BotSkill[]; incomplete: boolean; canonical: CanonicalSkill[]; manifestError: boolean; shared: SharedBotSkill[]; sharedIncomplete: boolean };
+export type BotSkills = { available: boolean; reason?: "remote" | "unsupported"; skills: BotSkill[]; incomplete: boolean; canonical: CanonicalSkill[]; manifestError: boolean; shared: SharedBotSkill[]; sharedIncomplete: boolean; effective?: EffectiveSkills };
 export type BotSkillsResult = BotSkills & { summary?: SkillSyncSummary; adopted?: SharedSkill };
 
 export type SkillHarness = { id: "claude" | "codex" | "pi" | "antigravity" | "unknown"; name: string };
@@ -128,6 +137,40 @@ const describeCanonical = (value: unknown): CanonicalSkill | null => {
     title: typeof value.title === "string" && value.title ? value.title : value.slug,
     description: typeof value.description === "string" ? value.description : "",
     targets: Array.isArray(value.targets) ? value.targets.flatMap((target) => describeTarget(target) ?? []) : [],
+    ...(value.disabled === true ? { disabled: true } : {}),
+  };
+};
+
+const ORIGINS: readonly EffectiveSkillOrigin[] = ["bot", "shared", "project", "user", "plugin", "harness"];
+const EFFECTIVE_HARNESSES = ["claude", "codex", "pi", "antigravity"] as const;
+
+const describeEffectiveSkill = (value: unknown): EffectiveSkill | null => {
+  if (!isRecord(value) || typeof value.slug !== "string" || !value.slug) return null;
+  if (typeof value.origin !== "string" || !ORIGINS.includes(value.origin as EffectiveSkillOrigin)) return null;
+  if (typeof value.source !== "string" || !value.source) return null;
+  const enforcement = value.enforcement === "enforced" ? "enforced" : "suggested";
+  const harnesses = Array.isArray(value.harnesses)
+    ? value.harnesses.filter((entry): entry is EffectiveSkill["harnesses"][number] => typeof entry === "string" && (EFFECTIVE_HARNESSES as readonly string[]).includes(entry))
+    : [];
+  return {
+    slug: value.slug,
+    title: typeof value.title === "string" && value.title ? value.title : value.slug,
+    description: typeof value.description === "string" ? value.description : "",
+    origin: value.origin as EffectiveSkillOrigin,
+    source: value.source,
+    harnesses,
+    enforcement,
+    // Only an enforced copy can be turned off, whatever a gateway says.
+    disabled: enforcement === "enforced" && value.disabled === true,
+  };
+};
+
+const describeEffective = (value: unknown): EffectiveSkills | undefined => {
+  if (!isRecord(value)) return undefined;
+  return {
+    skills: Array.isArray(value.skills) ? value.skills.flatMap((entry) => describeEffectiveSkill(entry) ?? []) : [],
+    shadowed: Array.isArray(value.shadowed) ? value.shadowed.flatMap((entry) => describeEffectiveSkill(entry) ?? []) : [],
+    incomplete: value.incomplete === true,
   };
 };
 
@@ -169,6 +212,7 @@ function parseBotSkills(value: unknown): BotSkills {
     manifestError: value.manifestError === true,
     shared: Array.isArray(value.shared) ? value.shared.flatMap((entry) => describeSharedBotSkill(entry) ?? []) : [],
     sharedIncomplete: value.sharedIncomplete === true,
+    ...(describeEffective(value.effective) ? { effective: describeEffective(value.effective)! } : {}),
   };
 }
 
@@ -223,6 +267,11 @@ export async function replaceSkillSymlink(botSlug: string, target: { root: strin
 /** Turns one shared-library skill on or off for one Bot, and returns the Bot's updated skill state. */
 export async function toggleSharedSkill(botSlug: string, skillSlug: string, enabled: boolean, signal?: AbortSignal): Promise<BotSkillsResult> {
   return writeBotSkills(`/api/bots/${encodeURIComponent(botSlug)}/skills/shared`, { slug: skillSlug, enabled }, signal);
+}
+
+/** Keeps one of the Bot's own skills in its folder but stops this Bot loading it. */
+export async function setBotSkillDisabled(botSlug: string, skillSlug: string, disabled: boolean, signal?: AbortSignal): Promise<BotSkillsResult> {
+  return writeBotSkills(`/api/bots/${encodeURIComponent(botSlug)}/skills/policy`, { slug: skillSlug, disabled }, signal);
 }
 
 /** Adds one of this Bot's canonical skills to the shared library (it does not turn it on elsewhere). */
