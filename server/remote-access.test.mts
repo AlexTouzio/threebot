@@ -309,6 +309,55 @@ test("cloudflared dying after it started takes its link away", async () => {
   };
   await until(() => Boolean(onDisk().tunnel?.error));
   assert.match(onDisk().tunnel?.error ?? "", /stopped \(1\)/);
+
+  // Turning the tunnel off clears the recorded error in memory as well as on disk.
+  await access.tunnelOff();
+  const afterOff = await access.status();
+  assert.equal(afterOff.tunnel.enabled, false);
+  assert.equal(afterOff.tunnel.error, null);
+  assert.equal(onDisk().tunnel?.error, undefined);
+});
+
+test("failing to install cloudflared during boot still clears the stale link and records the error", async () => {
+  const first = setup();
+  await first.access.setPassword("long enough");
+  await first.access.tunnelOn();
+  const urlFile = path.join(first.dir, "tunnel-url");
+  assert.ok(existsSync(urlFile));
+
+  const access = createRemoteAccess({
+    store: createAccessStore(path.join(first.dir, "access.json")), home: first.dir, localPort: 3780, urlFile,
+    exposure: { tailnetPort: 0, tailnetUsers: new Set() },
+    openTailnet: async () => {}, closeTailnet: async () => {},
+    tailscale: { status: async () => ({ installed: true }), serveConfig: async () => ({}) } as TailscaleControl,
+    tunnelBin: () => null,
+    installTunnelBin: async () => { throw new Error("Couldn't download cloudflared (HTTP 503)"); },
+    startTunnel: async () => ({ url: "https://never.trycloudflare.com", stop() {} }),
+    log: {},
+  });
+  await access.boot();
+  assert.equal(existsSync(urlFile), false, "the expired link is removed even when cloudflared fails to install");
+  const status = await access.status();
+  assert.equal(status.tunnel.enabled, true);
+  assert.equal(status.tunnel.url, null);
+  assert.match(status.tunnel.error ?? "", /HTTP 503/);
+  const saved = await createAccessStore(path.join(first.dir, "access.json")).read();
+  assert.match(saved.tunnel?.error ?? "", /HTTP 503/);
+});
+
+test("a failed first turn-on leaves the tunnel disabled so the user can retry or remove the password", async () => {
+  const { dir, access } = setup({
+    startTunnel: async () => { throw new Error("cloudflared exited (1): offline"); },
+  });
+  await access.setPassword("long enough");
+  await assert.rejects(access.tunnelOn(), /cloudflared exited \(1\)/);
+  const status = await access.status();
+  assert.equal(status.tunnel.enabled, false);
+  assert.equal(status.tunnel.url, null);
+  assert.equal(status.tunnel.error, null);
+  const saved = await createAccessStore(path.join(dir, "access.json")).read();
+  assert.equal(Boolean(saved.tunnel?.enabled), false);
+  await access.setPassword(null);
 });
 
 test("the env password wins and can't be changed from the app", async () => {

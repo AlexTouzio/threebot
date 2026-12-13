@@ -522,11 +522,18 @@ async function tunnelCommand([action = "status"]: string[]) {
     const failure = saved.tunnel.error ?? (await onDisk())?.tunnel?.error;
     return say(failure ? `Cloudflare link: not running — ${failure}` : "Cloudflare link: starting…");
   }
-  if (action === "off") { await store.update({ tunnel: { enabled: false } }); say("Cloudflare link off."); return void (await restartIfManaged()); }
+  if (action === "off") {
+    await store.update({ tunnel: { enabled: false } });
+    await fs.rm(path.join(appDirOf(), "tunnel-url"), { force: true });
+    say("Cloudflare link off.");
+    return void (await restartIfManaged());
+  }
   if (action !== "on") fail(`Unknown tunnel action: ${action}`);
   if (!saved.password && !settings().BOT_PASSWORD) fail("A Cloudflare link is public. Set a password first with `threebot password`.");
   if (!findCloudflared(home)) { say("Downloading cloudflared"); await installCloudflared(home); }
   await store.update({ tunnel: { enabled: true } });
+  // Drop any leftover link before restarting, so the poll below cannot print a URL from the previous process.
+  await fs.rm(path.join(appDirOf(), "tunnel-url"), { force: true });
   if (!(await restartIfManaged())) return;
   for (let i = 0; i < 45; i++) {
     const url = await fs.readFile(path.join(appDirOf(), "tunnel-url"), "utf8").catch(() => "");

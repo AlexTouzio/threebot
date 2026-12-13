@@ -551,15 +551,19 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
 
   async function tunnelOn() {
     if (tunnel) return { url: tunnel.url };
-    if (!(await hasPassword())) throw Object.assign(new Error("A Cloudflare link is public. Set a password first."), { status: 409, code: "needs-password" });
-    let bin = tunnelBin();
-    if (!bin) bin = await installTunnelBin();
+    const saved = await store.read();
+    const wasEnabled = Boolean(saved.tunnel?.enabled);
     // The previous link dies with the old cloudflared, so it is never handed out while a new one starts.
     if (urlFile) await fs.rm(urlFile, { force: true });
     tunnelError = null;
-    await store.update({ tunnel: { enabled: true } });
+    if (wasEnabled && saved.tunnel?.error) {
+      await store.update({ tunnel: { enabled: true } });
+    }
     let started: { url: string; stop: () => unknown };
     try {
+      if (!(await hasPassword())) throw Object.assign(new Error("A Cloudflare link is public. Set a password first."), { status: 409, code: "needs-password" });
+      let bin = tunnelBin();
+      if (!bin) bin = await installTunnelBin();
       started = await startTunnel({
         bin,
         localUrl: `http://127.0.0.1:${localPort}`,
@@ -567,28 +571,38 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
           // Turning it off stops cloudflared too; only an exit nobody asked for is an error.
           if (tunnel !== started) return;
           tunnel = null;
-          if (urlFile) fs.rm(urlFile, { force: true }).catch(() => {});
-          tunnelError = `cloudflared stopped (${code}).`;
-          void store.update({ tunnel: { enabled: true, error: tunnelError } }).catch(() => {});
+          const message = `cloudflared stopped (${code}).`;
+          tunnelError = message;
           log.warn?.(`cloudflare tunnel stopped (${code})`);
+          void serial(async () => {
+            if (tunnel) return;
+            if (urlFile) await fs.rm(urlFile, { force: true }).catch(() => {});
+            if ((await store.read()).tunnel?.enabled) {
+              await store.update({ tunnel: { enabled: true, error: message } }).catch(() => {});
+            }
+          })();
         },
       });
     } catch (error) {
-      tunnelError = (error as Error).message;
-      // On disk before the caller hears about it, so a `threebot tunnel status` running now reports it.
-      await store.update({ tunnel: { enabled: true, error: tunnelError } }).catch(() => {});
+      if (wasEnabled) {
+        tunnelError = (error as Error).message;
+        // On disk before the caller hears about it, so a `threebot tunnel status` running now reports it.
+        await store.update({ tunnel: { enabled: true, error: tunnelError } }).catch(() => {});
+      }
       throw error;
     }
     tunnel = started;
+    await store.update({ tunnel: { enabled: true } });
     // `threebot tunnel status` reads the link from here.
-    if (urlFile) await fs.writeFile(urlFile, tunnel.url + "\n");
-    log.log?.(`cloudflare tunnel at ${tunnel.url}`);
-    return { url: tunnel.url };
+    if (urlFile && tunnel === started) await fs.writeFile(urlFile, started.url + "\n");
+    log.log?.(`cloudflare tunnel at ${started.url}`);
+    return { url: started.url };
   }
 
   async function tunnelOff() {
     const running = tunnel;
     tunnel = null;
+    tunnelError = null;
     running?.stop();
     if (urlFile) await fs.rm(urlFile, { force: true });
     await store.update({ tunnel: { enabled: false } });
