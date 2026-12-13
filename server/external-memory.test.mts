@@ -552,11 +552,12 @@ test('the routes refuse to enable retain before a preview, and keep two Bots apa
   const early = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true }) });
   assert.equal(early.status, 409, 'a Bot cannot be enabled before the call is shown');
 
-  const enabled = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, namespace: 'shared' }) });
+  const enabled = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, confirmation: shown.body.confirmation, namespace: 'shared' }) });
   assert.equal(enabled.status, 200);
   assert.equal(enabled.body.bot.namespace, 'shared');
 
-  const taken = await api('/api/bots/beta/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, namespace: 'shared' }) });
+  const betaPreview = await api('/api/memory/external/preview', { method: 'POST', body: JSON.stringify({ slug: 'beta' }) });
+  const taken = await api('/api/bots/beta/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, confirmation: betaPreview.body.confirmation, namespace: 'shared' }) });
   assert.equal(taken.status, 409);
   assert.match(taken.body.error, /already writes to shared/u);
 
@@ -582,12 +583,18 @@ test('the pinned fetch refuses link-local and plain http off this machine, and w
 
 test('the destination matrix: what keeps a Bot approved and what pauses it', async (t) => {
   const root = await dir(t);
-  let saved: ExternalMemorySettings = webhook({ credentialId: 'vault-1' });
   const settingsPath = join(root, 'settings.json');
-  await writeFile(settingsPath, JSON.stringify({ externalMemory: saved }));
+  let saved: ExternalMemorySettings = webhook({ credentialId: 'vault-1' });
+  const write = async (next: ExternalMemorySettings) => { saved = next; await writeFile(settingsPath, JSON.stringify({ externalMemory: next })); };
+  await write(saved);
   const bots: any[] = [bot('alpha')];
   const routes = createExternalMemoryRoutes({
-    settingsStore: { settingsPath, getSettings: async () => ({ externalMemory: saved }), settingsOrDefaults: async () => ({ externalMemory: saved }) },
+    // The route writes settings.json, so the store must read it back, like the real one does.
+    settingsStore: {
+      settingsPath,
+      getSettings: async () => JSON.parse(await readFile(settingsPath, 'utf8')),
+      settingsOrDefaults: async () => JSON.parse(await readFile(settingsPath, 'utf8')),
+    },
     listBots: async () => bots as any,
     getBot: async (slug: string) => bots.find((entry) => entry.slug === slug) ?? null,
     saveBot: async (slug: string, patch: Record<string, unknown>) => { const target = bots.find((entry) => entry.slug === slug)!; Object.assign(target, patch); return target; },
@@ -606,28 +613,82 @@ test('the destination matrix: what keeps a Bot approved and what pauses it', asy
     return { status: response.status, body: await response.json() };
   };
   const approved = async () => (await api('/api/memory/external?slug=alpha')).body.bot.approved;
-  const enable = (confirm: boolean, namespace = 'bot:alpha') => api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm, namespace }) });
+  const confirmation = async () => (await api('/api/memory/external/preview', { method: 'POST', body: JSON.stringify({ slug: 'alpha' }) })).body.confirmation as string;
+  const enable = async (namespace = 'bot:alpha') => api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, confirmation: await confirmation(), namespace }) });
 
-  assert.equal((await enable(true)).status, 200);
+  assert.equal((await enable()).status, 200);
   assert.equal(await approved(), true, 'the confirmed destination is approved');
 
   // A timeout is not where text goes: it must not ask for a new confirmation.
-  saved = { ...saved, timeoutMs: 9000 };
+  await api('/api/memory/external', { method: 'PUT', body: JSON.stringify({ settings: { ...saved, timeoutMs: 9000 } }) });
   assert.equal(await approved(), true, 'a timeout-only edit keeps the approval');
 
-  saved = { ...saved, endpoint: 'https://memory.example.com/other' };
+  await api('/api/memory/external', { method: 'PUT', body: JSON.stringify({ settings: { ...saved, endpoint: 'https://memory.example.com/other' } }) });
   assert.equal(await approved(), false, 'another endpoint pauses the Bot');
 
-  saved = webhook({ credentialId: 'vault-1' });
-  assert.equal(await approved(), true, 'returning to the confirmed destination resumes it');
+  await api('/api/memory/external', { method: 'PUT', body: JSON.stringify({ settings: { ...saved, endpoint: webhook().endpoint } }) });
+  assert.equal(await approved(), false, 'even back at the old endpoint, the approval stays retired');
 
-  saved = mcp({ credentialId: 'vault-1' });
+  await api('/api/memory/external', { method: 'PUT', body: JSON.stringify({ settings: mcp({ credentialId: 'vault-1' }) }) });
   assert.equal(await approved(), false, 'switching webhook to MCP is a different destination');
 
-  // Off carries no approval over to a later, different destination.
+  // Off carries no approval over to a later destination.
   const off = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: false, namespace: 'bot:alpha' }) });
   assert.equal(off.body.bot.approved, false);
-  assert.equal((await enable(false)).status, 409, 'turning it back on needs a fresh preview');
-  assert.equal((await enable(true)).status, 200);
+  const noConfirm = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, namespace: 'bot:alpha' }) });
+  assert.equal(noConfirm.status, 409, 'turning it back on needs a fresh preview');
+  assert.equal((await enable()).status, 200);
+  assert.equal(await approved(), true);
+});
+
+test('saving a namespace never confirms, and machine-wide off -> on retires approvals', async (t) => {
+  const root = await dir(t);
+  const settingsPath = join(root, 'settings.json');
+  await writeFile(settingsPath, JSON.stringify({ externalMemory: webhook({ credentialId: null }) }));
+  const bots: any[] = [bot('alpha')];
+  const routes = createExternalMemoryRoutes({
+    settingsStore: {
+      settingsPath,
+      getSettings: async () => JSON.parse(await readFile(settingsPath, 'utf8')),
+      settingsOrDefaults: async () => JSON.parse(await readFile(settingsPath, 'utf8')),
+    },
+    listBots: async () => bots as any,
+    getBot: async (slug: string) => bots.find((entry) => entry.slug === slug) ?? null,
+    saveBot: async (slug: string, patch: Record<string, unknown>) => { const target = bots.find((entry) => entry.slug === slug)!; Object.assign(target, patch); return target; },
+    vault: { get: async () => ({ password: 'token' }), list: async () => [] },
+    worker: { refresh: async () => true, recordEnabled: async () => {} },
+    send: (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); },
+    readBody: async (req: any) => JSON.parse(await new Promise<string>((resolve, reject) => { let data = ''; req.on('data', (chunk: Buffer) => { data += chunk; }); req.on('end', () => resolve(data || '{}')); req.on('error', reject); })),
+    requireJson: () => {},
+  });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const api = async (path: string, init: RequestInit = {}) => {
+    const response = await fetch(`${base}${path}`, { ...init, headers: init.body ? { 'content-type': 'application/json' } : undefined });
+    return { status: response.status, body: await response.json() };
+  };
+  const approved = async () => (await api('/api/memory/external?slug=alpha')).body.bot.approved;
+  const confirmation = async () => (await api('/api/memory/external/preview', { method: 'POST', body: JSON.stringify({ slug: 'alpha' }) })).body.confirmation as string;
+
+  await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, confirmation: await confirmation(), namespace: 'bot:alpha' }) });
+  assert.equal(await approved(), true);
+
+  // A namespace edit is a save, not a confirmation: the new one is stored but the Bot waits.
+  const edited = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: false, namespace: 'work' }) });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.bot.namespace, 'work');
+  assert.equal(edited.body.bot.approved, false, 'saving a namespace leaves the Bot paused');
+
+  await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, confirmation: await confirmation(), namespace: 'work' }) });
+  assert.equal(await approved(), true);
+
+  // Machine-wide: off, then back to the same destination — the old approval must not come back.
+  await api('/api/memory/external', { method: 'PUT', body: JSON.stringify({ settings: { provider: 'none', timeoutMs: 5000 } }) });
+  await api('/api/memory/external', { method: 'PUT', body: JSON.stringify({ settings: webhook({ credentialId: null }) }) });
+  assert.equal(await approved(), false, 'restoring the same destination after Off needs a new confirmation');
+
+  await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, confirmation: await confirmation(), namespace: 'work' }) });
   assert.equal(await approved(), true);
 });

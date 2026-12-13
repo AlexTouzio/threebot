@@ -19,11 +19,21 @@ export type ExternalMemorySettings = {
   /** A Vault login whose password is sent as a bearer token. Never written to settings.json or logs. */
   credentialId: string | null;
   timeoutMs: number;
+  /**
+   * Bumped by the gateway whenever the destination changes, so an approval given before it can
+   * never match again — not even if the settings are later edited back to the same values.
+   */
+  approvalEpoch?: number;
 };
 
 export const EXTERNAL_MEMORY_DEFAULTS: Readonly<ExternalMemorySettings> = Object.freeze({
-  provider: "none", endpoint: "", tool: "", textArgument: "content", namespaceArgument: null, credentialId: null, timeoutMs: 5_000,
+  provider: "none", endpoint: "", tool: "", textArgument: "content", namespaceArgument: null, credentialId: null, timeoutMs: 5_000, approvalEpoch: 0,
 });
+
+/** The parts of the settings that decide where a turn goes (a timeout or token does not). */
+export function retainDestinationKey(settings: ExternalMemorySettings): string {
+  return JSON.stringify([settings.provider, settings.endpoint, settings.tool, settings.textArgument, settings.namespaceArgument]);
+}
 
 /** The per-Bot switch, kept in `.bot/bot.json` under `externalMemory`. */
 export type ExternalMemoryBotConfig = {
@@ -111,7 +121,7 @@ export function buildRetainPayload({ bot, namespace, threadId, runId, occurredAt
  * things that decide where a turn goes. A timeout or a Vault token is not part of it.
  */
 export function retainDestinationFingerprint(settings: ExternalMemorySettings, namespace: string): string {
-  return JSON.stringify([settings.provider, settings.endpoint, settings.tool, settings.textArgument, settings.namespaceArgument, namespace]);
+  return JSON.stringify([settings.provider, settings.endpoint, settings.tool, settings.textArgument, settings.namespaceArgument, namespace, settings.approvalEpoch ?? 0]);
 }
 
 /** A bot.json's `externalMemory`, with anything unusable dropped. */
@@ -198,6 +208,7 @@ export function externalMemorySettingsPatch(patch: unknown): { settings: Externa
     const namespaceRaw = raw.namespaceArgument === undefined || raw.namespaceArgument === null ? "" : text(raw.namespaceArgument, "namespaceArgument");
     const credentialId = raw.credentialId === undefined || raw.credentialId === null ? null : text(raw.credentialId, "credentialId") || null;
     const timeoutRaw = raw.timeoutMs === undefined || raw.timeoutMs === null ? EXTERNAL_MEMORY_DEFAULTS.timeoutMs : raw.timeoutMs;
+    const epochRaw = typeof raw.approvalEpoch === "number" && Number.isInteger(raw.approvalEpoch) && raw.approvalEpoch >= 0 ? raw.approvalEpoch : EXTERNAL_MEMORY_DEFAULTS.approvalEpoch;
     if (typeof timeoutRaw !== "number" || !Number.isInteger(timeoutRaw) || timeoutRaw < RETAIN_TIMEOUT_MS.min || timeoutRaw > RETAIN_TIMEOUT_MS.max) {
       return { message: `timeoutMs must be a whole number between ${RETAIN_TIMEOUT_MS.min} and ${RETAIN_TIMEOUT_MS.max}` };
     }
@@ -211,11 +222,11 @@ export function externalMemorySettingsPatch(patch: unknown): { settings: Externa
       if (namespaceRaw && !/^[\w.:/-]{1,128}$/.test(namespaceRaw)) return { message: "The namespace argument must be an argument name" };
       return { settings: {
         provider, endpoint, tool: provider === "mcp" ? tool : "", textArgument, namespaceArgument: provider === "mcp" && namespaceRaw ? namespaceRaw : null,
-        credentialId, timeoutMs: timeoutRaw,
+        credentialId, timeoutMs: timeoutRaw, approvalEpoch: epochRaw,
       } };
     }
     // Off keeps no endpoint: nothing can be sent by a provider the user has not chosen.
-    return { settings: { ...EXTERNAL_MEMORY_DEFAULTS, timeoutMs: timeoutRaw, credentialId } };
+    return { settings: { ...EXTERNAL_MEMORY_DEFAULTS, timeoutMs: timeoutRaw, credentialId, approvalEpoch: epochRaw } };
   } catch (error) {
     return { message: error instanceof Error ? error.message : "Invalid external memory settings" };
   }

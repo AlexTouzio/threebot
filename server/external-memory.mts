@@ -9,13 +9,13 @@
 // A turn is sanitized with the same rules the memory files and Bot archives use, and a dead provider
 // never blocks or breaks a turn: every send is bounded and every failure is dropped.
 import { promises as fs } from "node:fs";
-import path from "node:path";
 import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 import { isProjectEnrichmentSnapshot, type SharedT3Streams } from "./t3-observations.mts";
 import {
   RETAIN_SAMPLE_MESSAGES, botNamespace, buildRetainPayload, externalMemoryBotConfig, externalMemorySettings, namespaceConflict,
   retainDestinationFingerprint, retainEnabled, retainEndpoint, type ExternalMemoryBotConfig, type ExternalMemorySettings, type RetainMessage, type RetainPayload,
 } from "../shared/external-memory.mts";
+import { writeTextAtomic } from "./memory.mts";
 import { callRetainTool } from "./mcp-retain.mts";
 import { pinnedFetch } from "./external-fetch.mts";
 
@@ -257,9 +257,8 @@ export function createExternalMemoryWorker({
   async function persist(): Promise<void> {
     if (!state) return;
     state.retained = [...retained].slice(-MAX_RETAINED_IDS);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(`${file}.tmp`, `${JSON.stringify(state)}\n`, { mode: 0o600 });
-    await fs.rename(`${file}.tmp`, file);
+    // The memory writer retries a Windows rename over a momentarily locked file; a bare rename does not.
+    await writeTextAtomic(file, JSON.stringify(state) + String.fromCharCode(10), 0o600);
   }
   const bounded = <T,>(promise: Promise<T>): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;

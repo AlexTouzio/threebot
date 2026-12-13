@@ -22,6 +22,8 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
   const [draft, setDraft] = useState<ExternalMemorySettings | null>(null);
   const [namespace, setNamespace] = useState("");
   const [preview, setPreview] = useState<ExternalMemoryPreview | null>(null);
+  /** The identifier of the exact call that preview showed; a confirmation must quote it. */
+  const [confirmation, setConfirmation] = useState<string | null>(null);
   const [tools, setTools] = useState<RetainTool[] | null>(null);
   const [busy, setBusy] = useState<"load" | "save" | "preview" | "tools" | "bot" | null>("load");
   const [error, setError] = useState("");
@@ -39,6 +41,7 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
       apply(next);
       setError("");
       setPreview(null);
+      setConfirmation(null);
       setTools(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryLoadFailed"));
@@ -55,19 +58,23 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
 
   const saved = state.settings;
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  // An unsaved namespace means the call on screen is not the one that would be confirmed.
+  const namespaceDirty = Boolean(state.bot) && namespace !== state.bot!.namespace;
   const provider = draft.provider;
   const configured = saved.provider !== "none";
   // The toggle opens only after the exact call for the saved settings has been shown.
-  const previewReady = Boolean(preview) && !dirty;
+  const previewReady = Boolean(preview) && !dirty && !namespaceDirty;
 
-  const update = (patch: Partial<ExternalMemorySettings>) => { setDraft({ ...draft, ...patch }); setPreview(null); };
+  const update = (patch: Partial<ExternalMemorySettings>) => { setDraft({ ...draft, ...patch }); setPreview(null); setConfirmation(null); };
 
   const save = async () => {
     setBusy("save");
     try {
       const settings = await externalMemoryApi.save(draft);
-      apply({ ...state, settings });
       setPreview(null);
+      setConfirmation(null);
+      // Read the Bot back: the gateway pauses it when the destination changed, and the card must say so.
+      apply({ ...(await externalMemoryApi.get(bot.slug)), settings });
       toast(settings.provider === "none" ? t("bots.details.externalMemoryOffSaved") : t("bots.details.externalMemorySettingsSaved"));
       setError("");
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemorySaveFailed")); }
@@ -77,7 +84,9 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
   const showPreview = async () => {
     setBusy("preview");
     try {
-      setPreview(await externalMemoryApi.preview(bot.slug));
+      const shown = await externalMemoryApi.preview(bot.slug);
+      setPreview(shown.preview);
+      setConfirmation(shown.confirmation);
       setError("");
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryPreviewFailed")); }
     finally { setBusy(null); }
@@ -98,7 +107,7 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
   const toggleRetain = async (enabled: boolean) => {
     setBusy("bot");
     try {
-      const next = await externalMemoryApi.setBot(bot.slug, { enabled, namespace, confirm: enabled });
+      const next = await externalMemoryApi.setBot(bot.slug, { enabled, namespace, confirm: enabled, ...(enabled && confirmation ? { confirmation } : {}) });
       apply({ ...state, bot: next });
       toast(enabled ? t("bots.details.externalMemoryEnabled", { bot: bot.name }) : t("bots.details.externalMemoryDisabled", { bot: bot.name }));
       setError("");
@@ -109,7 +118,7 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
   const confirmDestination = async () => {
     setBusy("bot");
     try {
-      const next = await externalMemoryApi.setBot(bot.slug, { enabled: true, namespace, confirm: true });
+      const next = await externalMemoryApi.setBot(bot.slug, { enabled: true, namespace, confirm: true, ...(confirmation ? { confirmation } : {}) });
       apply({ ...state, bot: next });
       toast(t("bots.details.externalMemoryDestinationConfirmed"));
       setError("");
@@ -120,10 +129,12 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
   const saveNamespace = async () => {
     setBusy("bot");
     try {
-      const next = await externalMemoryApi.setBot(bot.slug, { enabled: state.bot?.enabled === true, namespace, confirm: state.bot?.enabled === true });
+      // A save is never a confirmation: the Bot waits until the new call has been previewed.
+      const next = await externalMemoryApi.setBot(bot.slug, { enabled: state.bot?.enabled === true, namespace, confirm: false });
       apply({ ...state, bot: next });
       // The preview names a namespace; a new one makes it describe a different destination.
       setPreview(null);
+      setConfirmation(null);
       toast(t("bots.details.externalMemoryNamespaceSaved"));
       setError("");
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryNamespaceFailed")); }
@@ -198,7 +209,7 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
 
       <div className="flex flex-wrap items-center gap-2">
         <Pill variant="primary" onClick={() => void save()} disabled={Boolean(busy) || !dirty}>{busy === "save" ? t("common.saving") : dirty ? t("bots.details.externalMemorySaveProvider") : t("common.saved")}</Pill>
-        <Pill variant="soft" onClick={() => void showPreview()} disabled={Boolean(busy) || dirty || !configured}>{busy === "preview" ? t("bots.details.externalMemoryPreviewing") : t("bots.details.externalMemoryPreview")}</Pill>
+        <Pill variant="soft" onClick={() => void showPreview()} disabled={Boolean(busy) || dirty || namespaceDirty || !configured}>{busy === "preview" ? t("bots.details.externalMemoryPreviewing") : t("bots.details.externalMemoryPreview")}</Pill>
         {configured && <span className="inline-flex items-center gap-1 text-[11.5px] text-muted"><ArrowRight size={12} aria-hidden="true" /> {saved.provider === "mcp" ? `${saved.tool} · ${saved.textArgument}` : t("bots.details.externalMemoryPostBody")}</span>}
       </div>
     </div>}
@@ -217,7 +228,7 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
 
     {state.bot?.enabled && !state.bot.approved && <div role="alert" className="mt-3 rounded-lg border border-line p-2.5 text-[12px]">
       <div>{t("bots.details.externalMemoryDestinationChanged", { bot: bot.name })}</div>
-      <Pill variant="primary" className="mt-2" disabled={Boolean(busy) || !previewReady} onClick={() => void confirmDestination()}>{t("bots.details.externalMemoryConfirmDestination")}</Pill>
+      <Pill variant="primary" className="mt-2" disabled={Boolean(busy) || !previewReady || namespaceDirty} onClick={() => void confirmDestination()}>{t("bots.details.externalMemoryConfirmDestination")}</Pill>
     </div>}
 
     {provider === "none" && state.bot?.enabled && <p className="mt-2 text-[11.5px] text-muted">{t("bots.details.externalMemoryPaused", { bot: bot.name, namespace: state.bot.namespace })}</p>}
@@ -228,11 +239,11 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
           <div className="text-[13px]">{t("bots.details.externalMemoryRetainTitle")}</div>
           <div className="text-[12px] text-muted">{state.bot?.enabled ? t("bots.details.externalMemoryRetainOn", { namespace }) : previewReady ? t("bots.details.externalMemoryRetainAfterPreview") : t("bots.details.externalMemoryRetainPreviewFirst")}</div>
         </div>
-        <Switch label={t("bots.details.externalMemoryRetainTitle")} checked={state.bot?.enabled === true} disabled={Boolean(busy) || (!state.bot?.enabled && !previewReady)} busy={busy === "bot"} onChange={(next) => void toggleRetain(next)} />
+        <Switch label={t("bots.details.externalMemoryRetainTitle")} checked={state.bot?.enabled === true} disabled={Boolean(busy) || namespaceDirty || (!state.bot?.enabled && !previewReady)} busy={busy === "bot"} onChange={(next) => void toggleRetain(next)} />
       </div>
       <label className="block text-[12px] text-muted">{t("bots.details.externalMemoryNamespace")}
         <div className="mt-1 flex gap-2">
-          <input aria-label={t("bots.details.externalMemoryNamespace")} value={namespace} onChange={(event) => { setNamespace(event.target.value); setPreview(null); }} placeholder={`bot:${bot.slug}`} autoCapitalize="off" spellCheck={false} className="settings-input min-w-0 flex-1 font-mono text-[13px]" />
+          <input aria-label={t("bots.details.externalMemoryNamespace")} value={namespace} onChange={(event) => { setNamespace(event.target.value); setPreview(null); setConfirmation(null); }} placeholder={`bot:${bot.slug}`} autoCapitalize="off" spellCheck={false} className="settings-input min-w-0 flex-1 font-mono text-[13px]" />
           <Pill variant="soft" disabled={Boolean(busy) || namespace === (state.bot?.namespace ?? "")} onClick={() => void saveNamespace()}>{t("common.save")}</Pill>
         </div>
         <span className="mt-1 block text-[11.5px] text-muted">{t("bots.details.externalMemoryNamespaceHint")} {otherNamespaces.length ? t("bots.details.externalMemoryNamespaceInUse", { namespaces: otherNamespaces.join(", ") }) : t("bots.details.externalMemoryNamespaceFree")}</span>

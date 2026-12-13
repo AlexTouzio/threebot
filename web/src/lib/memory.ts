@@ -77,9 +77,10 @@ export const externalMemoryApi = {
   get: (slug: string) => externalMemoryRequest<ExternalMemoryState>(`/api/memory/external?slug=${encodeURIComponent(slug)}`),
   save: (settings: ExternalMemorySettings) =>
     externalMemoryRequest<{ settings: ExternalMemorySettings }>("/api/memory/external", { method: "PUT", body: JSON.stringify({ settings }) }).then((body) => body.settings),
-  preview: (slug: string) => externalMemoryRequest<{ preview: ExternalMemoryPreview }>("/api/memory/external/preview", { method: "POST", body: JSON.stringify({ slug }) }).then((body) => body.preview),
+  /** The call itself, plus the identifier a confirmation must quote back. */
+  preview: (slug: string) => externalMemoryRequest<{ preview: ExternalMemoryPreview; confirmation: string }>("/api/memory/external/preview", { method: "POST", body: JSON.stringify({ slug }) }),
   /** Discovery reads the endpoint named in the saved settings: a token never goes to a URL from the page. */
   tools: () => externalMemoryRequest<{ tools: RetainTool[]; suggestion: { tool: string; textArgument: string } | null }>("/api/memory/external/tools"),
-  setBot: (slug: string, input: { enabled: boolean; namespace?: string; autoRetain?: boolean; confirm?: boolean }) =>
+  setBot: (slug: string, input: { enabled: boolean; namespace?: string; autoRetain?: boolean; confirm?: boolean; confirmation?: string }) =>
     externalMemoryRequest<{ bot: ExternalMemoryBotState }>(`/api/bots/${encodeURIComponent(slug)}/external-memory`, { method: "PUT", body: JSON.stringify(input) }).then((body) => body.bot),
 };

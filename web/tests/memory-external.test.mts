@@ -67,10 +67,13 @@ beforeEach(() => {
         suggestion: { tool: "retain", textArgument: "content" },
       }), { status: 200 });
     }
-    if (String(url).startsWith("/api/memory/external/preview")) return new Response(JSON.stringify({ preview }), { status: 200 });
+    if (String(url).startsWith("/api/memory/external/preview")) return new Response(JSON.stringify({ preview, confirmation: "confirm-1" }), { status: 200 });
     if (String(url) === "/api/memory/external" && method === "PUT") {
       const body = JSON.parse(String(init.body));
+      const destinationChanged = body.settings.endpoint !== state.settings.endpoint || body.settings.provider !== state.settings.provider;
       state.settings = body.settings;
+      // The gateway pauses an enabled Bot when the destination changes; the card must show it without a reload.
+      if (destinationChanged && state.bot.enabled) state.bot = { ...state.bot, approved: false };
       return new Response(JSON.stringify({ settings: body.settings }), { status: 200 });
     }
     if (String(url).startsWith("/api/bots/")) {
@@ -140,6 +143,8 @@ test("changing the namespace withdraws a preview that named the old one", async 
   assert.equal(toggle()?.hasAttribute("disabled"), true, "and the switch waits for a preview of the new namespace");
   await click(exact("Save"));
   assert.equal(state.bot.namespace, "threebot-tester", "the typed namespace is saved even while retain is off");
+  const saved = calls.filter((call) => call.startsWith("PUT /api/bots/")).at(-1);
+  assert.ok(saved, "the namespace is saved with a request of its own");
 });
 
 test("an MCP server's own tools fill the mapping", async () => {
@@ -172,4 +177,28 @@ test("a Bot paused by a destination change waits for the preview before it resum
   assert.equal(confirm?.hasAttribute("disabled"), false, "the preview unlocks the confirmation");
   await click(confirm);
   assert.equal(state.bot.approved, true);
+});
+
+test("a destination saved in another tab shows as paused as soon as the provider is saved", async () => {
+  state.settings = settings({ provider: "http-webhook", endpoint: "http://127.0.0.1:8765/remember" });
+  state.bot = { slug: "alpha", name: "Alpha", enabled: true, autoRetain: true, namespace: "bot:alpha", approved: true };
+  await act(async () => root.render(h(ExternalMemoryCard, { bot })));
+  await settle();
+  assert.equal(host.querySelector('[role="alert"]'), null, "an approved Bot shows no pause notice");
+  await typeInto(host.querySelector('input[aria-label="Webhook URL"]') as HTMLInputElement, "http://127.0.0.1:8765/other");
+  await click(button("Save provider"));
+  const alert = host.querySelector('[role="alert"]');
+  assert.match(alert?.textContent ?? "", /destination changed/u, "the card reads the Bot back instead of assuming it is still approved");
+});
+
+test("an unsaved namespace keeps preview and confirmation closed", async () => {
+  state.settings = settings({ provider: "http-webhook", endpoint: "http://127.0.0.1:8765/remember" });
+  await act(async () => root.render(h(ExternalMemoryCard, { bot })));
+  await settle();
+  const field = host.querySelector("input[aria-label=\"This Bot's namespace\"]") as HTMLInputElement;
+  await typeInto(field, "work");
+  assert.ok(button("Preview the outgoing call")?.hasAttribute("disabled"), "the preview waits for the namespace to be saved");
+  assert.ok(toggle()?.hasAttribute("disabled"), "so does the switch");
+  await click(exact("Save"));
+  assert.equal(button("Preview the outgoing call")?.hasAttribute("disabled"), false);
 });

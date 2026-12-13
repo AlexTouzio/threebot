@@ -7,7 +7,7 @@ import { writeJson } from "../gateway-http.mts";
 import type { Bot } from "../main-bot.mts";
 import {
   RETAIN_NAMESPACE, botNamespace, endpointCarriesNamespace, externalMemoryBotConfig, externalMemorySettings, externalMemorySettingsPatch,
-  namespaceConflict, retainDestinationFingerprint, retainEnabled, retainEndpoint, type ExternalMemoryBotConfig,
+  namespaceConflict, retainDestinationFingerprint, retainDestinationKey, retainEnabled, retainEndpoint, type ExternalMemoryBotConfig,
 } from "../../shared/external-memory.mts";
 import { previewRetainCall, type RetainVault } from "../external-memory.mts";
 import { pinnedFetch } from "../external-fetch.mts";
@@ -94,12 +94,18 @@ export function createExternalMemoryRoutes({
       const item = await vault.get(parsed.settings.credentialId, { reveal: true });
       if (!item) throw bad("That Vault login no longer exists. Pick another one.");
     }
+    const previous = await currentSettings();
+    // Any change to where text goes — including switching the provider off and back on — retires every
+    // approval given before it, so nobody keeps sending to a destination they did not just see.
+    const destinationChanged = retainDestinationKey(previous) !== retainDestinationKey(parsed.settings)
+      || (previous.provider === "none") !== (parsed.settings.provider === "none");
+    const settings = { ...parsed.settings, approvalEpoch: (previous.approvalEpoch ?? 0) + (destinationChanged ? 1 : 0) };
     await withFileLock(settingsStore.settingsPath, async () => {
       const current = await settingsStore.getSettings();
-      await writeJson(settingsStore.settingsPath, { ...current, externalMemory: parsed.settings });
+      await writeJson(settingsStore.settingsPath, { ...current, externalMemory: settings });
     });
     await worker.refresh();
-    return { settings: parsed.settings };
+    return { settings };
   }));
 
   router.post("/api/memory/external/preview", safe(async ({ req }) => {
@@ -112,7 +118,8 @@ export function createExternalMemoryRoutes({
     const namespace = botNamespace(bot.slug, config);
     const preview = previewRetainCall({ settings, bot: { slug: bot.slug, name: bot.name }, namespace, hasCredential: Boolean(await tokenFor(settings.credentialId)) });
     if (!preview) throw bad("Choose a provider first.", 409);
-    return { preview };
+    // The identifier names exactly this call: a confirmation quoting it later must still match.
+    return { preview, confirmation: retainDestinationFingerprint(settings, namespace) };
   }));
 
   // Discovery reads the server named in the saved settings and nothing else: a Vault token is never
@@ -164,13 +171,17 @@ export function createExternalMemoryRoutes({
     const conflict = namespaceConflict(bots.map((entry) => ({ slug: entry.slug, externalMemory: botConfig(entry) })), slug, namespace);
     if (conflict) throw bad(`Another Bot already writes to ${namespace}. Give this Bot its own namespace.`, 409);
     const fingerprint = retainDestinationFingerprint(settings, namespace);
+    if (body.confirm === true && body.confirmation !== fingerprint) {
+      throw bad("The destination changed since that preview. Preview the call again before confirming.", 409);
+    }
     // Confirm covers the destination the preview showed. Without it, a namespace edit keeps the Bot
     // on, but drops an approval that no longer matches, so it waits instead of writing somewhere new.
     const approval = body.confirm === true ? fingerprint : existing.approval === fingerprint ? existing.approval : undefined;
     const next: ExternalMemoryBotConfig = { enabled: true, autoRetain: body.autoRetain !== false, namespace, ...(approval ? { approval } : {}) };
+    // The cutoff is persisted before the approval is published: if the write fails, the Bot must not be
+    // able to pick up a turn from before it opted in.
+    if (approval && (!retainEnabled(existing) || existing.approval !== approval)) await worker.recordEnabled(slug);
     await saveBot(slug, { externalMemory: next });
-    // The lower bound is the moment this Bot opted in; a re-confirmation of a Bot that is already on is not one.
-    if (existing.enabled !== true) await worker.recordEnabled(slug);
     await worker.refresh();
     return { bot: { slug, enabled: true, autoRetain: next.autoRetain, namespace, approved: approval === fingerprint } };
   }));
