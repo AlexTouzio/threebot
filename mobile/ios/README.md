@@ -16,7 +16,7 @@ gateway, Bots and frontend as the browser. Native parts are kept to what the web
 - **App links**: `threebot://open?bot=<slug>` opens that Bot on the saved gateway, and `threebot://open`
   opens the start page. Use them from Shortcuts or other apps.
 
-Version 0.1.54, bundle ID `dev.threebot.mobile`, iPhone, iOS 17 or later.
+Version 0.1.55, bundle ID `dev.threebot.mobile`, iPhone, iOS 17 or later.
 
 ## Layout
 

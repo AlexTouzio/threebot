@@ -66,15 +66,24 @@ This compiles the portable bundle and produces `dist\windows\Threebot-Setup-<ver
 powershell -ExecutionPolicy Bypass -File windows\build-bundle.ps1
 ```
 
-It produces `dist\windows\Threebot-<version>-win64\` and a `.zip` beside it. The
-launcher is Go, so nothing here needs Visual Studio:
+The build needs Node 22.18 or later, npm, Go, and either a warm npm cache or registry access.
+It produces `dist\windows\Threebot-<version>-win64\` and a portable ZIP. The installer uses the same folder.
+
+Both Windows downloads and the release tarball use `scripts/release-files.mts` to stage the gateway,
+shared code, web app and offline guides. Only regular, top-level `docs/*.md` files go into `app\docs`.
+
+The Windows build runs `npm ci --omit=dev --include=optional` in the staged server.
+This keeps native dependencies like sharp and leaves your checkout untouched. Before the installer
+builds, the packaged Node runtime checks the guides, dependencies and version.
+
+The launcher is Go, so nothing here needs Visual Studio:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File windows\launcher\build.ps1
 ```
 
 `launcher/build.ps1` regenerates `threebot.ico` from `web\public\icon-512.png`
-and compiles the icon and the version from `package.json` into a single Windows
+and compiles the icon and the requested version (defaulting to `package.json`) into a single Windows
 resource with `goversioninfo`, so the exe, the Start Menu entry, the taskbar and
 Explorer's Details tab all show Threebot's own branding. One resource file is
 required: two `.syso` files with `.rsrc` sections cannot be linked into one exe.

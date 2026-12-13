@@ -4,9 +4,10 @@
 //   node scripts/pack-release.mts [--out release] [--version 1.2.3]
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stageAppSources } from "./release-files.mts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -26,26 +27,9 @@ mkdirSync(stage, { recursive: true });
 
 for (const file of ["LICENSE", "NOTICE", "README.md", ".env.example", "install.sh", "install.ps1"]) cpSync(path.join(root, file), path.join(stage, file));
 writeFileSync(path.join(stage, "package.json"), JSON.stringify({ ...pkg, version }, null, 2) + "\n");
-// The server without its tests or anything installed or generated locally.
-const skip = (src: string) => /node_modules|\.test\.mts$|\.t3-token$|\.env$/.test(src);
-cpSync(path.join(root, "server"), path.join(stage, "server"), { recursive: true, filter: (src) => !skip(path.relative(root, src)) });
-cpSync(path.join(root, "shared"), path.join(stage, "shared"), { recursive: true, filter: (src) => !skip(path.relative(root, src)) });
+stageAppSources(root, stage);
 const serverPkg = JSON.parse(readFileSync(path.join(stage, "server", "package.json"), "utf8"));
 writeFileSync(path.join(stage, "server", "package.json"), JSON.stringify({ ...serverPkg, version }, null, 2) + "\n");
-cpSync(path.join(root, "web", "dist"), path.join(stage, "web", "dist"), { recursive: true });
-// Bundle top-level offline guides (`docs/*.md`, excluding subdirectories such as `docs/designs/`) so
-// installed runtimes serve `/api/docs` and the `threebot_docs` MCP tool without network access.
-const docsSrc = path.join(root, "docs");
-if (existsSync(docsSrc)) {
-  const docsStage = path.join(stage, "docs");
-  mkdirSync(docsStage, { recursive: true });
-  for (const name of readdirSync(docsSrc)) {
-    if (!name.endsWith(".md")) continue;
-    const srcFile = path.join(docsSrc, name);
-    if (!lstatSync(srcFile).isFile()) continue;
-    cpSync(srcFile, path.join(docsStage, name));
-  }
-}
 
 cpSync(path.join(root, "install.ps1"), path.join(out, "install.ps1"));
 

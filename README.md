@@ -126,7 +126,9 @@ Full side-by-sides: [vs Grok Bot](https://threebot.dev/vs/grok-bot/) · [vs Open
 
 Everything stays a normal T3 thread, so you can open any of it in T3 Code at any time.
 
-**[What’s new in v0.1.54](release-notes/v0.1.54.md)**
+**What’s new in [v0.1.54](release-notes/v0.1.54.md) and [v0.1.55](release-notes/v0.1.55.md)**
+
+The Windows installer and portable ZIP now include the offline guides. Both downloads are smaller.
 
 Tap a Bot’s activity to see its recent steps. Use **Send to…** to review a message before passing it to another Bot, email or SMS. [Gateway delivery](docs/self-hosting.md#optional-gateway-delivery-for-reviewed-drafts) is optional. Model pickers now show which account you’re using and its remaining quota when available.
 
