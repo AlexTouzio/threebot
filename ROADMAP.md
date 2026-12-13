@@ -1,44 +1,38 @@
 # Threebot roadmap
 
-Threebot turns T3 Code threads into personal Bots that live on your own machines and run on your own subscriptions. This page says where it's heading, so you can pick work that fits. It's a direction, not a promise of dates.
+Threebot turns T3 Code threads into personal Bots that run on your machines and subscriptions. This page tracks direction. See the [release notes](https://github.com/swk-tools/threebot/releases) for what has shipped.
 
 ## Principles
 
-- **Bots are threads, not roles.** New features build on T3 Code's primitives (threads, routines, projects, environments) instead of duplicating them.
-- **Self-hosted first.** Your Bots, files, memory and Vault stay on your machines. Anything that reaches a third-party service is opt-in and listed in [PRIVACY.md](PRIVACY.md).
-- **Small changes, with a test.** See [CONTRIBUTING.md](CONTRIBUTING.md).
+- Build on T3 Code's threads, routines, projects and environments. Features that duplicate T3 Code belong [upstream](https://github.com/pingdotgg/t3code).
+- Keep Bots, files, memory and Vault on the owner's machines. Third-party services are opt-in and covered in [PRIVACY.md](PRIVACY.md). A hosted cloud version is outside our plans.
+- Ship small changes with tests. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to scope work and coordinate with maintainers and other contributors.
 
-## Recently shipped in `v0.1.41`
+## Where to help
 
-- **Standalone headless T3 Code setup & 5-step First-Run Wizard:** auto-installs T3 Code if missing, signs into AI providers directly in-browser via T3's `provider.install.*` / `provider.auth.*` RPCs (`+ Add provider` in Model Picker), and falls back cleanly on headless VPS/containers.
-- **Unified Curated Catalog & Bot Templates v2:** public [`swk-tools/threebot-catalog`](https://github.com/swk-tools/threebot-catalog) with offline fallback, Official Verified HTTP OAuth & reviewed Community stdio MCP store, T3 Labs MCP Gateway toggle, 14 shareable `threebot-template-v2` starter Bots, and OpenClaw / agent-session importers.
-- **T3-parity Visualizations & Usage Dashboard:** live interactive inline `html_render` with active-theme bridge and WCAG 3:1 contrast, 50–200% reflow zoom, standalone `.html`/PNG export, Mermaid & Markdown table PNG exports, sandboxed code previews, pre-send Image Annotator, and a Grok-Bot–style weekly Usage Dashboard (`By source` / `By Bot` / `By lab`).
-- **Deep Themes & Customizability:** Open VSX theme browser, VS Code JSONC + Shiki import, 100 KB sanitized Custom CSS, wallpapers, typography/density, per-Bot accent tinting, and Match T3 Code theme.
-- **Flicker-free streaming, Trust Primitives & Routine power-ups:** streaming Markdown stabilizer, interactive grouped tool rows, collapsed 1-line Request Receipts with verified `"Threebot request"` seal, Context Meter + `/compact`, Native Read Aloud TTS + custom STT, Routine Fallback Model Chains, Zero-Token Gate Scripts, and full feature-detected T3 RPC pack (Guest Shares, Workflows, Speech Tuning, Thread Tags, Snooze, History Prefetch, Host Resources).
-- **Security hardening & Memory Taint Guard:** prefix-only strict CSP sandboxes, streaming secret masking with 10s reveal, gateway-owned signed Bot policies, `<!-- yours -->` owner memory locks + external-taint review queue, login backoff, and phone OAuth PKCE proxy.
-- **8 built-in languages, always-current local docs (`threebot_docs` MCP) & Nightly channel:** English, Spanish, Brazilian Portuguese, French, German, Japanese, Simplified Chinese, and Korean; offline `/api/docs` + synced docs site; opt-in Stable/Nightly dual-channel updates with automatic rollback.
+Check the [help wanted](https://github.com/swk-tools/threebot/labels/help%20wanted) and [good first issue](https://github.com/swk-tools/threebot/labels/good%20first%20issue) lists, and read the latest issue comments and open PRs before starting so claimed work is not duplicated. Active and claimed items are listed under **Next and in progress** below.
 
-## Next / in progress
+Real-device verification on v0.1.52 or newer is especially helpful right now:
 
-- **Canonical `.bot/skills/` cross-harness sync** ([#265](https://github.com/swk-tools/threebot/pull/265)): project Bot skills cleanly across Claude, Codex, Gemini, and other harnesses from a single canonical folder.
-- **Multi-machine, phase 2:** a Bot can live on any of your machines, not only the one running Threebot, and one Threebot spans all of them instead of a separate install per machine.
-- **Make a Bot from a project on another machine:** the remote half of "make a Bot from an existing project".
-- **Custom animated avatar uploads:** upload custom GIF/WebP Bot avatars directly in Bot details alongside weather balls, Open Bot Avatar, Bot-drawn vectors, and Petdex.
+- [Home Screen layout on iPhone](https://github.com/swk-tools/threebot/issues/338): layout and status-bar fixes shipped in v0.1.52. Launch from the Home Screen, check the first screen, open and dismiss the keyboard, and return to the app to confirm whether any screen still clips.
+- [Attachment picker dismissal on Android](https://github.com/swk-tools/threebot/issues/346): the retry fix shipped in v0.1.52. In installed Android Chrome, try **Choose File** → Back → **Choose File** and the same sequence with **Photo or Video** to check whether the picker reopens without restarting.
 
-## Later / exploring
+Include your Threebot and OS versions and whether the same steps work in a regular browser tab. Leave private conversation content out.
 
-- **A sandboxed desktop per Bot** ([#37](https://github.com/swk-tools/threebot/issues/37)): watch a Bot work, or take control, on this machine or a linked one.
-- **1Password as an optional Vault source:** read logins from a dedicated 1Password vault through a service account.
+## Next and in progress
 
-## Not planned
+- [Projects owner filter](https://github.com/swk-tools/threebot/issues/335): claimed by @Popcornnnnnnnn to filter tasks by who owns the next action (including Unassigned), since a task may belong to a different Bot from the one that created it. A compact read-only Bot Details summary stays for a follow-up.
+- [Hermes imports](https://github.com/swk-tools/threebot/issues/330): complete skill folders merged in [#350](https://github.com/swk-tools/threebot/pull/350) (@cristianbdev). Per-skill and per-memory selection in preview is @cristianbdev's next step.
+- [Per-Bot skills](https://github.com/swk-tools/threebot/issues/321) build on @warhammered’s [Managed switches](https://github.com/swk-tools/threebot/pull/342). [#356](https://github.com/swk-tools/threebot/pull/356) adds [per-project choices](docs/harnesses.md#where-a-skill-comes-from) for supported inherited skills in new Claude and Codex sessions. We’ll extend these controls as other runtimes support them.
+- [External memory](https://github.com/swk-tools/threebot/issues/242): [#343](https://github.com/swk-tools/threebot/pull/343) is the open lead PR by @warhammered, with review, live Hindsight testing and a dedupe fix from @cristianbdev, for opt-in saving of completed turns with a preview and separate opt-in per Bot.
+- [Reviewed message drafts](https://github.com/swk-tools/threebot/issues/348) can go to a Bot’s main conversation, email or SMS. If you need a specific side conversation, share an example so we can design the recipient picker around it. Thanks to @juavazmor for the editable draft and revision checks in the prototype.
+- Custom animated avatar uploads would let people use their own GIF or WebP in Bot details.
 
-- **A hosted cloud version.** Threebot runs where your T3 Code runs.
-- **Features that duplicate T3 Code itself.** Those belong upstream in [pingdotgg/t3code](https://github.com/pingdotgg/t3code).
+## Exploring
 
-## Help wanted
-
-Issues labelled [`help wanted`](https://github.com/swk-tools/threebot/labels/help%20wanted) and [`good first issue`](https://github.com/swk-tools/threebot/labels/good%20first%20issue) are open for anyone. For something bigger, open an issue with a short proposal first, like #174 did, and you'll get a yes or no before you build it.
+- [A sandboxed desktop per Bot](https://github.com/swk-tools/threebot/issues/37) would let you watch a Bot work or take control on this machine or a linked one.
+- An optional 1Password integration would read logins from a dedicated vault through a service account.
 
 ## How changes ship
 
-PRs that are ready for review are reviewed, tested and merged continuously. Stable releases bundle tested changes with notes that credit everyone who contributed, and opt-in Nightly builds are available from **Settings → Updates**. Security fixes ship right away.
+Stable releases bundle tested changes and credit contributors. Opt-in Nightly builds are available from **Settings → Updates**. Security fixes ship right away.

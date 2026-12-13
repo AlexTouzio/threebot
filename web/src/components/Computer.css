@@ -1,0 +1,55 @@
+/* The Bot's computer docked beside chat. The screen stays a dark media surface in every theme;
+   its edge and the collapsed rail use theme tokens so built-in, Grok Bot and custom themes match. */
+.computer-dock {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  background: #000;
+  color: #fff;
+}
+.computer-dock-rail {
+  display: flex;
+  width: 44px;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-top: 10px;
+  border-left: 1px solid var(--border);
+  background: var(--bg-chat);
+  color: var(--fg-muted);
+}
+.computer-dock-divider { position: relative; z-index: 20; width: 0; flex-shrink: 0; outline: none; }
+.computer-dock-divider:focus-visible > span { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+
+/* Who has control is visible at a glance: an accent edge around the screen while it's you. */
+.computer-view[data-controlling] .computer-screen { box-shadow: inset 0 0 0 2px var(--accent); }
+
+.computer-loading-bar {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  z-index: 1;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.computer-loading-bar::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: 30%;
+  background: var(--accent);
+  animation: computer-loading 1.2s ease-in-out infinite;
+}
+@keyframes computer-loading {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .computer-loading-bar::after { width: 100%; animation: none; opacity: 0.6; }
+}

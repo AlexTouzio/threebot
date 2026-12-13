@@ -2,6 +2,7 @@
 // `{ stored }`; the app sends a new one as `{ secret }` and `{ stored: true }` to keep it.
 import type { Bot, TurnItem } from "./types";
 import { safeMcpIcon } from "../../../shared/mcp-icon.mts";
+import { readSignInComplete, readSignInStart } from "../../../shared/mcp-sign-in.mts";
 
 export { safeMcpIcon };
 
@@ -45,7 +46,7 @@ export type McpVerify = {
 async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers: init.body ? { "content-type": "application/json" } : undefined });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(typeof body?.error === "string" ? body.error : `HTTP ${res.status}`), { status: res.status });
   if (init.method === "PUT" || init.method === "DELETE") changed();
   return body as T;
 }
@@ -76,13 +77,13 @@ export const mcpApi = {
   gateway: (environmentId?: string) => req<McpGateway>(`/api/mcp/gateway${envQuery(environmentId)}`),
   /** Each server's icon by name: T3's, else one Threebot's gateway found from the server's address. */
   icons: (environmentId?: string) => req<{ icons: Record<string, string> }>(`/api/mcp/icons${envQuery(environmentId)}`),
-  gatewaySignInStart: (server: string, environmentId?: string) => req<{ authorizationUrl: string | null; signedInAt: string | null }>(`/api/mcp/gateway/start${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server }) }),
-  gatewaySignInComplete: (server: string, callbackUrl: string, environmentId?: string) => req<{ signedInAt: string | null }>(`/api/mcp/gateway/complete${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server, callbackUrl }) }),
+  gatewaySignInStart: (server: string, environmentId?: string) => req(`/api/mcp/gateway/start${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server }) }).then(readSignInStart),
+  gatewaySignInComplete: (server: string, callbackUrl: string, environmentId?: string) => req(`/api/mcp/gateway/complete${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server, callbackUrl }) }).then(readSignInComplete),
   gatewaySignOut: (server: string, environmentId?: string) => req<{ signedOut: boolean }>(`/api/mcp/gateway/sign-out${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server }) }),
-  signInStart: (notice: McpSignInNotice, environmentId?: string) => req<{ authorizationUrl: string | null; signedInAt: string | null }>(`/api/mcp/sign-in/start${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify(signInTarget(notice)) }),
+  signInStart: (notice: McpSignInNotice) => req(`/api/mcp/sign-in/start${envQuery(notice.environmentId)}`, { method: "POST", body: JSON.stringify(signInTarget(notice)) }).then(readSignInStart),
   /** Whether the agent already finished the sign-in on its own page (a browser on the agent's machine). */
-  signInCheck: (notice: McpSignInNotice, environmentId?: string) => req<{ signedIn: boolean }>(`/api/mcp/sign-in/check${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify(signInTarget(notice)) }),
-  signInComplete: (notice: McpSignInNotice, callbackUrl: string, environmentId?: string) => req<{ signedInAt: string | null }>(`/api/mcp/sign-in/complete${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ ...signInTarget(notice), callbackUrl }) }),
+  signInCheck: (notice: McpSignInNotice) => req<{ signedIn: boolean }>(`/api/mcp/sign-in/check${envQuery(notice.environmentId)}`, { method: "POST", body: JSON.stringify(signInTarget(notice)) }),
+  signInComplete: (notice: McpSignInNotice, callbackUrl: string) => req(`/api/mcp/sign-in/complete${envQuery(notice.environmentId)}`, { method: "POST", body: JSON.stringify({ ...signInTarget(notice), callbackUrl }) }).then(readSignInComplete),
 };
 
 /**
@@ -178,18 +179,24 @@ export function withoutSecrets(server: McpServer): McpServer {
 }
 
 /** T3's notice that an agent session needs a server signed in (Claude, Codex): `system_notice` with `mcpSignIn`. */
-export type McpSignInNotice = { threadId: string; providerThreadId: string; server: string; at: string; itemId: string };
+export type McpSignInNotice = { threadId: string; environmentId?: string; providerThreadId: string; server: string; at: string; itemId: string };
 const signInTarget = ({ threadId, providerThreadId, server }: McpSignInNotice) => ({ threadId, providerThreadId, server });
 
+export function signInNotice(item: TurnItem, environmentId?: string): McpSignInNotice | null {
+  const server = item.type === "system_notice" ? item.mcpSignIn?.server : undefined;
+  if (typeof server !== "string" || !server || typeof item.providerThreadId !== "string" || !item.providerThreadId) return null;
+  return { threadId: item.threadId, providerThreadId: item.providerThreadId, server, at: item.startedAt ?? item.updatedAt, itemId: item.id, ...(environmentId ? { environmentId } : {}) };
+}
+
 /** The latest sign-in notice per server in a thread, skipping ones signed in since. */
-export function signInNotices(items: TurnItem[]): McpSignInNotice[] {
+export function signInNotices(items: TurnItem[], target?: { threadId: string; environmentId?: string }): McpSignInNotice[] {
   const latest = new Map<string, McpSignInNotice>();
   for (const item of items) {
-    const server = item.type === "system_notice" ? item.mcpSignIn?.server : undefined;
-    if (typeof server !== "string" || !server || typeof item.providerThreadId !== "string") continue;
-    const at = item.startedAt ?? item.updatedAt;
-    const previous = latest.get(server);
-    if (!previous || previous.at < at) latest.set(server, { threadId: item.threadId, providerThreadId: item.providerThreadId, server, at, itemId: item.id });
+    if (target && item.threadId !== target.threadId) continue;
+    const notice = signInNotice(item, target?.environmentId);
+    if (!notice) continue;
+    const previous = latest.get(notice.server);
+    if (!previous || previous.at < notice.at) latest.set(notice.server, notice);
   }
   return [...latest.values()].filter((notice) => !signedInSince(notice));
 }
@@ -200,12 +207,15 @@ const SIGNED_IN = "threebot.mcpSignedIn";
 function signedInMap(): Record<string, string> {
   try { return JSON.parse(localStorage.getItem(SIGNED_IN) ?? "{}") ?? {}; } catch { return {}; }
 }
-const signInKey = (notice: McpSignInNotice) => `${notice.threadId}\n${notice.server}`;
+const signInKey = (notice: McpSignInNotice) => JSON.stringify([notice.environmentId ?? "local", notice.threadId, notice.providerThreadId, notice.server]);
 export function signedInSince(notice: McpSignInNotice) {
-  const at = signedInMap()[signInKey(notice)];
+  const map = signedInMap();
+  // Only legacy local notices had a marker without an environment and provider thread.
+  const at = map[signInKey(notice)] ?? (!notice.environmentId && map[`${notice.threadId}\n${notice.server}`]);
   return typeof at === "string" && at >= notice.at;
 }
 export function markSignedIn(notice: McpSignInNotice) {
+  if (signedInSince(notice)) return;
   try { localStorage.setItem(SIGNED_IN, JSON.stringify({ ...signedInMap(), [signInKey(notice)]: notice.at })); } catch { /* private mode: it asks again */ }
   changed();
 }

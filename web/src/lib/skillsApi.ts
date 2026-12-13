@@ -31,7 +31,7 @@ export type BotSkill = { name: string; title: string; description: string; folde
 export type SkillSyncStatus = "synced" | "pending" | "unmanaged" | "modified" | "git-tracked" | "symlink";
 export type SkillTargetState = { root: SkillFolder; destination: string; status: SkillSyncStatus; replaceableSymlink?: boolean };
 /** A skill in the Bot's own `.bot/skills/`, which the gateway copies into the harness folders. */
-export type CanonicalSkill = { slug: string; title: string; description: string; targets: SkillTargetState[] };
+export type CanonicalSkill = { slug: string; title: string; description: string; targets: SkillTargetState[]; disabled?: boolean };
 export type SkillSyncSummary = { written: number; unchanged: number; deleted: number; conflicts: number };
 /** What came back from sharing one harness skill: the canonical skill and where its copies stand. */
 export type SharedSkill = { slug: string; sourceFolder: SkillFolder; targets: SkillTargetState[] };
@@ -40,8 +40,42 @@ export type SharedLibrarySkill = { slug: string; title: string; description: str
 export type SharedLibraryBot = { slug: string; name: string; sharedSkills: string[] };
 export type SharedLibrary = { skills: SharedLibrarySkill[]; bots: SharedLibraryBot[]; incomplete: boolean };
 export type SharedSkillDeleteResult = { removed: boolean; cleanup: { slug: string; summary?: SkillSyncSummary }[]; library: SharedLibrary };
+/** Where a skill a new session loads came from, in the order a harness resolves a name it finds twice. */
+export type EffectiveSkillOrigin = "bot" | "shared" | "project" | "user" | "plugin" | "harness";
+/** `enforced` is a copy Threebot owns; `suggested` is the harness's own, loaded for every Bot it serves. */
+export type EffectiveSkillEnforcement = "enforced" | "suggested";
+/** Inherit / Enable / Disable for one inherited skill, kept in the Bot's own T3 project settings. */
+export type InheritedSkillState = "inherit" | "enable" | "disable";
+export const INHERITED_SKILL_STATES: readonly InheritedSkillState[] = ["inherit", "enable", "disable"];
+/** Why a row's project switch is read only. */
+export type InheritedSkillReadOnly = "managed" | "managed-copy" | "plugin" | "other-harness" | "name-mismatch" | "name-unsupported";
+/** Why none of this Bot's inherited skills can take a project switch. */
+export type InheritedSkillsBlock = "t3-unsupported" | "t3-unreachable" | "no-project" | "adopted" | "shared-project" | "portable" | "remote";
+export type InheritedSkillControl = {
+  /** The name T3 matches, ignoring case; one switch covers every copy with it. */
+  name: string; state: InheritedSkillState; environmentOff: boolean;
+  /** Off for the next Claude and Codex sessions T3 starts for this Bot. */
+  off: boolean; editable: boolean; readOnly?: InheritedSkillReadOnly; copies: number;
+  /** Offered, but `untouched` harnesses (Pi, Antigravity) load the name too and take no switch from T3. */
+  partial?: { reaches: EffectiveSkill["harnesses"]; untouched: EffectiveSkill["harnesses"] };
+  /** Read only, yet the Bot's project still holds a switch for the name: only Inherit, which clears it. */
+  clearable?: true;
+};
+export type EffectiveSkill = {
+  slug: string; title: string; description: string; origin: EffectiveSkillOrigin; source: string;
+  harnesses: ("claude" | "codex" | "pi" | "antigravity")[]; enforcement: EffectiveSkillEnforcement; disabled: boolean;
+  /** For a copy another source replaced everywhere it was loaded. */
+  shadowedBy?: string;
+  /** This name's switch in the Bot's T3 project, when the gateway could read it. */
+  t3?: InheritedSkillControl;
+};
+export type EffectiveSkills = {
+  skills: EffectiveSkill[]; shadowed: EffectiveSkill[]; incomplete: boolean;
+  /** Whether inherited skills can take a project switch for this Bot; absent on gateways from before it. */
+  inherited?: { available: true } | { available: false; reason: InheritedSkillsBlock };
+};
 /** What one Bot's workspace holds. `available: false` says why nothing was read; never that there are none. */
-export type BotSkills = { available: boolean; reason?: "remote" | "unsupported"; skills: BotSkill[]; incomplete: boolean; canonical: CanonicalSkill[]; manifestError: boolean; shared: SharedBotSkill[]; sharedIncomplete: boolean };
+export type BotSkills = { available: boolean; reason?: "remote" | "unsupported"; skills: BotSkill[]; incomplete: boolean; canonical: CanonicalSkill[]; manifestError: boolean; shared: SharedBotSkill[]; sharedIncomplete: boolean; effective?: EffectiveSkills };
 export type BotSkillsResult = BotSkills & { summary?: SkillSyncSummary; adopted?: SharedSkill };
 
 export type SkillHarness = { id: "claude" | "codex" | "pi" | "antigravity" | "unknown"; name: string };
@@ -128,6 +162,77 @@ const describeCanonical = (value: unknown): CanonicalSkill | null => {
     title: typeof value.title === "string" && value.title ? value.title : value.slug,
     description: typeof value.description === "string" ? value.description : "",
     targets: Array.isArray(value.targets) ? value.targets.flatMap((target) => describeTarget(target) ?? []) : [],
+    ...(value.disabled === true ? { disabled: true } : {}),
+  };
+};
+
+const ORIGINS: readonly EffectiveSkillOrigin[] = ["bot", "shared", "project", "user", "plugin", "harness"];
+const EFFECTIVE_HARNESSES = ["claude", "codex", "pi", "antigravity"] as const;
+
+const describeEffectiveSkill = (value: unknown): EffectiveSkill | null => {
+  if (!isRecord(value) || typeof value.slug !== "string" || !value.slug) return null;
+  if (typeof value.origin !== "string" || !ORIGINS.includes(value.origin as EffectiveSkillOrigin)) return null;
+  if (typeof value.source !== "string" || !value.source) return null;
+  const enforcement = value.enforcement === "enforced" ? "enforced" : "suggested";
+  const harnesses = Array.isArray(value.harnesses)
+    ? value.harnesses.filter((entry): entry is EffectiveSkill["harnesses"][number] => typeof entry === "string" && (EFFECTIVE_HARNESSES as readonly string[]).includes(entry))
+    : [];
+  const t3 = describeControl(value.t3);
+  return {
+    slug: value.slug,
+    title: typeof value.title === "string" && value.title ? value.title : value.slug,
+    description: typeof value.description === "string" ? value.description : "",
+    origin: value.origin as EffectiveSkillOrigin,
+    source: value.source,
+    harnesses,
+    enforcement,
+    // Only an enforced copy can be turned off, whatever a gateway says.
+    disabled: enforcement === "enforced" && value.disabled === true,
+    ...(typeof value.shadowedBy === "string" && value.shadowedBy ? { shadowedBy: value.shadowedBy } : {}),
+    ...(t3 ? { t3 } : {}),
+  };
+};
+
+const READ_ONLY: readonly InheritedSkillReadOnly[] = ["managed", "managed-copy", "plugin", "other-harness", "name-mismatch", "name-unsupported"];
+const BLOCKS: readonly InheritedSkillsBlock[] = ["t3-unsupported", "t3-unreachable", "no-project", "adopted", "shared-project", "portable", "remote"];
+
+const describeControl = (value: unknown): InheritedSkillControl | undefined => {
+  if (!isRecord(value) || typeof value.name !== "string" || !value.name) return undefined;
+  if (!INHERITED_SKILL_STATES.includes(value.state as InheritedSkillState)) return undefined;
+  const readOnly = READ_ONLY.includes(value.readOnly as InheritedSkillReadOnly) ? value.readOnly as InheritedSkillReadOnly : undefined;
+  // A row is only a switch when the gateway says so and names nothing that makes it read only.
+  const editable = value.editable === true && !readOnly;
+  const state = value.state as InheritedSkillState;
+  const harnesses = (list: unknown) => Array.isArray(list) ? EFFECTIVE_HARNESSES.filter((harness) => list.includes(harness)) : [];
+  const partial = editable && isRecord(value.partial) ? { reaches: harnesses(value.partial.reaches), untouched: harnesses(value.partial.untouched) } : null;
+  return {
+    name: value.name,
+    state,
+    environmentOff: value.environmentOff === true,
+    off: value.off === true,
+    editable,
+    ...(readOnly ? { readOnly } : {}),
+    copies: typeof value.copies === "number" && value.copies > 0 ? value.copies : 1,
+    ...(partial && partial.reaches.length > 0 && partial.untouched.length > 0 ? { partial } : {}),
+    // Clearing is offered only for a switch the project still holds on a row that is otherwise read only.
+    ...(value.clearable === true && !editable && state !== "inherit" ? { clearable: true as const } : {}),
+  };
+};
+
+const describeInherited = (value: unknown): EffectiveSkills["inherited"] => {
+  if (!isRecord(value)) return undefined;
+  if (value.available === true) return { available: true };
+  return { available: false, reason: BLOCKS.includes(value.reason as InheritedSkillsBlock) ? value.reason as InheritedSkillsBlock : "t3-unsupported" };
+};
+
+const describeEffective = (value: unknown): EffectiveSkills | undefined => {
+  if (!isRecord(value)) return undefined;
+  const inherited = describeInherited(value.inherited);
+  return {
+    skills: Array.isArray(value.skills) ? value.skills.flatMap((entry) => describeEffectiveSkill(entry) ?? []) : [],
+    shadowed: Array.isArray(value.shadowed) ? value.shadowed.flatMap((entry) => describeEffectiveSkill(entry) ?? []) : [],
+    incomplete: value.incomplete === true,
+    ...(inherited ? { inherited } : {}),
   };
 };
 
@@ -161,6 +266,7 @@ const describeSharedLibrary = (value: unknown): SharedLibrary => {
 function parseBotSkills(value: unknown): BotSkills {
   if (!isRecord(value) || typeof value.available !== "boolean") throw new Error("Couldn't check this Bot's workspace.");
   if (!value.available) return { available: false, reason: value.reason === "remote" ? "remote" : "unsupported", skills: [], incomplete: false, canonical: [], manifestError: false, shared: [], sharedIncomplete: false };
+  const effective = describeEffective(value.effective);
   return {
     available: true,
     skills: Array.isArray(value.skills) ? value.skills.flatMap((entry) => describeSkill(entry) ?? []) : [],
@@ -169,6 +275,7 @@ function parseBotSkills(value: unknown): BotSkills {
     manifestError: value.manifestError === true,
     shared: Array.isArray(value.shared) ? value.shared.flatMap((entry) => describeSharedBotSkill(entry) ?? []) : [],
     sharedIncomplete: value.sharedIncomplete === true,
+    ...(effective ? { effective } : {}),
   };
 }
 
@@ -223,6 +330,19 @@ export async function replaceSkillSymlink(botSlug: string, target: { root: strin
 /** Turns one shared-library skill on or off for one Bot, and returns the Bot's updated skill state. */
 export async function toggleSharedSkill(botSlug: string, skillSlug: string, enabled: boolean, signal?: AbortSignal): Promise<BotSkillsResult> {
   return writeBotSkills(`/api/bots/${encodeURIComponent(botSlug)}/skills/shared`, { slug: skillSlug, enabled }, signal);
+}
+
+/** Keeps one of the Bot's own skills in its folder but stops this Bot loading it. */
+export async function setBotSkillDisabled(botSlug: string, skillSlug: string, disabled: boolean, signal?: AbortSignal): Promise<BotSkillsResult> {
+  return writeBotSkills(`/api/bots/${encodeURIComponent(botSlug)}/skills/policy`, { slug: skillSlug, disabled }, signal);
+}
+
+/**
+ * Inherit, Enable or Disable one inherited skill for this Bot's new Claude and Codex sessions, in its own T3
+ * project. The name covers every copy with it; the gateway checks again that the switch is this Bot's alone.
+ */
+export async function setInheritedSkill(botSlug: string, name: string, state: InheritedSkillState, signal?: AbortSignal): Promise<BotSkillsResult> {
+  return writeBotSkills(`/api/bots/${encodeURIComponent(botSlug)}/skills/inherited`, { name, state }, signal);
 }
 
 /** Adds one of this Bot's canonical skills to the shared library (it does not turn it on elsewhere). */

@@ -57,6 +57,8 @@ jobs:
           cp -R web/public/welcome/hermes _site/hermes
           cp web/public/welcome/robots.txt _site/robots.txt
           cp web/public/welcome/sitemap.xml _site/sitemap.xml
+          # IndexNow ownership proof (a deliberately public value, not a secret), at threebot.dev/indexnow.txt.
+          cp web/public/welcome/indexnow.txt _site/indexnow.txt
           cp web/public/welcome/img/favicon-32.png _site/favicon.ico
           # The one-line installers: curl -fsSL https://threebot.dev/install.sh | sh, irm https://threebot.dev/install.ps1 | iex
           cp install.sh _site/install.sh
@@ -65,6 +67,19 @@ jobs:
           cp web/src/landing/sw-reset.js _site/sw.js
           printf 'threebot.dev\n' > _site/CNAME
           touch _site/.nojekyll
+      # Host the full film on Pages without including a 24 MB video in every app update.
+      # Keep the original URL in both HTML files if the verified copy isn't available.
+      - name: Publish At Home
+        run: |
+          source_url="https://nist.al/films/media/threebot-at-home.mp4"
+          film="$RUNNER_TEMP/at-home.mp4"
+          sha="14026862339bd4eb13bc030e13971c7323a3bc654037683d2137febd6649b3a1"
+          if curl -fsS --max-time 60 --retry 2 "$source_url" -o "$film" && echo "$sha  $film" | sha256sum --check; then
+            cp "$film" _site/welcome/img/film.mp4
+            sed -i "s|$source_url|/welcome/img/film.mp4?v=5|g" _site/index.html _site/welcome/index.html
+          else
+            echo "Keeping the original At Home URL."
+          fi
       # The catalog page reads ./index.json; this swaps the bundled snapshot for the live catalog when it is valid,
       # and pulls each connector's brand icon. Any failure keeps the bundled copy, so the deploy never breaks on it.
       - name: Write in the live catalog

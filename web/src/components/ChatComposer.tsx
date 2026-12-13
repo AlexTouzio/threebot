@@ -30,6 +30,14 @@ import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
+function composerBlocked(el: HTMLTextAreaElement | null): boolean {
+  if (!el || useApp.getState().dialog || el.closest("[inert]")) return true;
+  for (const modal of el.ownerDocument.querySelectorAll('[data-bot-modal], [aria-modal="true"], dialog[open]')) {
+    if (!modal.contains(el)) return true;
+  }
+  return false;
+}
+
 export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[] }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
@@ -110,8 +118,13 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
       if (el) { el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); }
     });
   };
+  const running = useThreadRunning(threadId, working);
+  const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   // The screen's own lines in the composer's menu; the files belong to the shared component.
   const composerActions: ComposerAction[] = [
+    ...(threadId && !embedded && !inVoiceChat && !listening && !transcribing && !running && !text.trim() && !atts.length
+      ? [{ key: "voice-chat", label: t("chat.voice.startCall"), icon: AudioLines, onSelect: onVoiceChat }] : []),
     ...(!embedded ? [{ key: "teach-task", label: t("chat.composer.teach"), icon: GraduationCap, onSelect: teachTask }] : []),
     ...(sideChatsOn ? [{ key: "side-chat", label: t("chat.composer.sideChat"), icon: MessageCircle, onSelect: () => void startSideChat(bot, threadId!) }] : []),
     ...(freshOn && !fresh ? [{ key: "start-fresh", label: t("chat.composer.startFresh"), icon: Eraser, onSelect: startFresh }] : []),
@@ -129,7 +142,6 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     if (offline) return;
     return !atts.length && isClearCommand(text) ? clearCommand() : side ? void submitSide(side.prompt) : /^\/goal(?:\s|$)/.test(text.trim()) && !atts.length ? void submitGoal() : draft.submit();
   };
-  const [listening, setListening] = useState(false);
   useReportLocalActivity(threadId, listening ? "listening" : atts.some(item => item.state === "uploading") ? "uploading" : sending ? "sending" : null);
   const settings = useVoiceSettings();
   const activeRec = useRef<any>(null);
@@ -190,8 +202,10 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     }
     setMention(null);
   }, [setText]);
+  const focusRef = useRef(focus);
+  focusRef.current = focus;
   useEffect(() => {
-    focus.onEntry(ta.current);
+    focus.onEntry(ta.current, { blocked: composerBlocked(ta.current) });
   }, [draft, focus]);
   const replying = !!replyTo;
   useEffect(() => {
@@ -214,17 +228,17 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
       if (!el || !restored || el.value.trim() || draft.getSnapshot().attachments.length) return false;
       setText(restored);
       // Phones keep the keyboard down until the user taps, as everywhere else in the composer.
-      if (!mobile) requestAnimationFrame(() => { el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); });
+      if (!mobile) requestAnimationFrame(() => { if (composerBlocked(el)) return; el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); });
       return true;
     };
     return () => { restoreTo.current = null; };
   }, [restoreTo, draft, mobile, setText]);
   useEffect(() => {
-    if (!replying || !ta.current) return;
+    if (!replying || !ta.current || composerBlocked(ta.current)) return;
     // Choosing Reply is the explicit request for the keyboard.
-    focus.onPointerDown(ta.current);
+    focusRef.current.onPointerDown(ta.current);
     ta.current.focus({ preventScroll: true });
-  }, [replying, focus]);
+  }, [replying]);
   useEffect(() => {
     const el = ta.current;
     if (el) {
@@ -234,7 +248,6 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   }, [text, draft]);
 
   const t3Voice = useApp((s) => s.runtimeFeatures.voiceTranscription);
-  const [transcribing, setTranscribing] = useState(false);
   const starting = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; activeRec.current?.abort?.(); activeRec.current = null; }; }, []);
@@ -564,7 +577,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
             {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>
               {transcribing ? <Spinner /> : <Mic size={16} />}
             </IconButton>}
-            {threadId && <ComposerRunAction threadId={threadId} working={working} hasDraft={!!text.trim() || atts.length > 0} inVoiceChat={inVoiceChat || embedded} onVoiceChat={onVoiceChat} />}
+            {threadId && running && <StopAllButton threadId={threadId} working={working} />}
             {(text.trim() || atts.length > 0) && <IconButton onClick={submit} disabled={offline || sending || specialSend.disabled || atts.some((item) => item.state !== "ready")} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title={offline ? t("chat.composer.sendOfflineTooltip") : t("common.send")}>
               <ArrowUp size={17} />
             </IconButton>}
@@ -573,13 +586,4 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
       </div>
     </div>
   );
-}
-
-/** A receipt clears the draft, but only work state decides whether Stop disappears. */
-function ComposerRunAction({ threadId, working, hasDraft, inVoiceChat, onVoiceChat }: { threadId: string; working: boolean; hasDraft: boolean; inVoiceChat: boolean; onVoiceChat: () => void }) {
-  const t = useT();
-  const running = useThreadRunning(threadId, working);
-  if (running) return <StopAllButton threadId={threadId} working={working} />;
-  if (hasDraft || inVoiceChat) return null;
-  return <IconButton onClick={onVoiceChat} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title={t("chat.voice.startCall")}><AudioLines size={17} /></IconButton>;
 }

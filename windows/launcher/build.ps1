@@ -1,18 +1,21 @@
 # Builds Threebot.exe: the launcher with Threebot's icon and version info baked into the binary.
-# Needs Go (pure Go, no Visual Studio) and the repo's PNG icon. The version comes from package.json,
-# so Explorer never shows a stale one.
+# Needs Go (pure Go, no Visual Studio) and the repo's PNG icon. Standalone builds use package.json.
 #
 #   powershell -ExecutionPolicy Bypass -File windows\launcher\build.ps1 -Out E:\tmp\Threebot.exe
 param(
   [string]$Out = "$PSScriptRoot\Threebot.exe",
-  [string]$IconPng = "$PSScriptRoot\..\..\web\public\icon-512.png"
+  [string]$IconPng = "$PSScriptRoot\..\..\web\public\icon-512.png",
+  [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 $goBin = Join-Path $env:USERPROFILE "go\bin"
-$version = (Get-Content (Join-Path $PSScriptRoot "..\..\package.json") -Raw | ConvertFrom-Json).version
+if (-not $Version) {
+  $Version = (Get-Content (Join-Path $PSScriptRoot "..\..\package.json") -Raw | ConvertFrom-Json).version
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "Invalid version: $Version" }
 # Windows version resources are four numbers: drop a prerelease suffix (0.2.0-rc.1 -> 0.2.0.0).
 $parts = @(($version -split '[-+]')[0].Split('.') + @('0', '0', '0'))[0..3] | ForEach-Object { [int]$_ }
 

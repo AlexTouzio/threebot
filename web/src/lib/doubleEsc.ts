@@ -100,8 +100,9 @@ export function useDoubleEsc({ threadId, running, blocked = false, onStop, windo
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.repeat) return;
       if (top() !== id) return;
-      // A dialog, menu, popover or the IME used this Esc; it never arms Stop.
-      if (!isStopEscape(event) || hasOpenOverlay(document)) {
+      // The dock is not modal. Esc belongs to the browser only when focus is inside it.
+      const inComputer = event.target instanceof Element && event.target.closest(".computer-dock");
+      if (!isStopEscape(event) || inComputer || hasOpenOverlay(document)) {
         disarm();
         return;
       }

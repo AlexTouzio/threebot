@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asInput, botsOnMachine, gatewaySignIn, markSignedIn, onMcpChange, safeMcpIcon, serverSummary, signInNotices, withoutSecrets } from "../src/lib/mcp.ts";
+import { asInput, botsOnMachine, gatewaySignIn, markSignedIn, onMcpChange, safeMcpIcon, serverSummary, signedInSince, signInNotices, withoutSecrets } from "../src/lib/mcp.ts";
 import { HARNESS_ELSEWHERE_NOTE, HARNESS_NO_MODEL_NOTE, botHarness, botRunsHere, botsOnPi, canSignInThroughT3, readsOwnMcpFile, type HarnessBot } from "../src/lib/mcpCompatibility.ts";
 import type { Provider, TurnItem } from "../src/lib/types.ts";
 
@@ -14,6 +14,16 @@ test("asInput keeps stored secrets by reference and never invents one", () => {
   assert.deepEqual(asInput({ enabled: true, command: "npx", args: ["-y", "x"], env: { TOKEN: { stored: true } } }),
     { enabled: true, command: "npx", args: ["-y", "x"], env: { TOKEN: { stored: true } } });
   assert.equal(serverSummary({ enabled: true, command: "npx", args: ["-y", "x"] }), "npx -y x");
+});
+
+test("completion belongs to a machine and provider session, and an older reply can't undo a newer one", () => {
+  const notice = { threadId: "a", providerThreadId: "p", server: "wiki", at: "2026-01-03T00:00:00Z", itemId: "one", environmentId: "nas" };
+  markSignedIn(notice);
+  markSignedIn({ ...notice, at: "2026-01-02T00:00:00Z" });
+  assert.equal(signedInSince(notice), true);
+  assert.equal(signedInSince({ ...notice, providerThreadId: "p2" }), false);
+  assert.equal(signedInSince({ ...notice, environmentId: undefined }), false);
+  assert.equal(signedInSince({ ...notice, environmentId: "office" }), false);
 });
 
 test("signInNotices keeps the latest notice per server until it is signed in", () => {

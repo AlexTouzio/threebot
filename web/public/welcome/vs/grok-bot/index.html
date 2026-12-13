@@ -196,7 +196,7 @@
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a>, and isn't affiliated with its team or with xAI.</span>
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a>, and isn't affiliated with its team or with xAI. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
 
@@ -205,11 +205,13 @@
 if (navigator.clipboard) for (const button of document.querySelectorAll("[data-copy]")) {
   button.hidden = false;
   button.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(button.parentElement.querySelector("code").textContent); button.textContent = "Copied"; button.classList.add("done"); }
+    const text = button.parentElement.querySelector("code").textContent;
+    try { await navigator.clipboard.writeText(text); button.textContent = "Copied"; button.classList.add("done"); if (/install\.(sh|ps1)/.test(text)) window.threebotCount?.("install_copy"); }
     catch { getSelection().selectAllChildren(button.parentElement.querySelector("code")); button.textContent = "Press Ctrl+C"; }
     setTimeout(() => { button.textContent = "Copy"; button.classList.remove("done"); }, 1800);
   });
 }
 </script>
+<script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

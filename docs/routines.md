@@ -100,3 +100,7 @@ Because routines commonly start in fresh sessions (`freshSession`), multi-part w
 - **Per-routine alerts:** Own-thread and new-thread routines start with **Finished**, **Failed**, and **Waiting** push alerts turned off by default so enabling routines never causes alert fatigue. Toggle each alert level per routine (`PUT /api/routine-alerts/<taskId>`).
 - **Run history:** Threebot keeps up to **200 recent observations** per routine in `threebot.db` (`GET /api/routine-history`), linking directly to the exact run's thread and assistant reply.
 - **Manual trigger:** Click **Run now** to test a routine immediately without altering its schedule.
+
+## Worked example
+
+[Schedule a daily GitHub repo digest](github-daily-digest.md) puts these pieces together: a copyable read-only prompt, a routine in its own conversation, `(pass)` on quiet days, a progress note, and an optional gate script.

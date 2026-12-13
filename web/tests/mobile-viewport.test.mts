@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -31,6 +31,18 @@ const lib = await import(pathToFileURL(file).href);
 after(() => rm(dir, { recursive: true }));
 
 const phone = { innerWidth: 390, innerHeight: 844, height: 844, offsetTop: 0, scale: 1, editing: false };
+
+test('a Home Screen launch reserves the iOS status bar and keeps the device safe areas available', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const window = new Window();
+  try {
+    const doc = new window.DOMParser().parseFromString(html, 'text/html');
+    const meta = (name: string) => doc.querySelector(`meta[name="${name}"]`)?.getAttribute('content');
+    assert.equal(meta('apple-mobile-web-app-capable'), 'yes');
+    assert.equal(meta('apple-mobile-web-app-status-bar-style'), 'default');
+    assert.match(meta('viewport') ?? '', /viewport-fit=cover/);
+  } finally { await window.happyDOM.close(); }
+});
 
 test('an iOS keyboard covers the page: the shell sits on what is left above it', () => {
   const tallest = new Map();
@@ -84,6 +96,19 @@ test('the tracker sizes the shell on a phone, marks the keyboard, and lets go on
   assert.equal(root.style.getPropertyValue('--app-height'), '500px');
   assert.equal(root.dataset.keyboard, 'open');
 
+  // Resuming an installed app may restore a different viewport without resize or scroll.
+  Object.assign(visual, { height: 510, offsetTop: 18 });
+  window.dispatchEvent(new window.Event('pageshow'));
+  await frame();
+  assert.equal(root.style.getPropertyValue('--app-top'), '18px');
+  assert.equal(root.style.getPropertyValue('--app-height'), '510px');
+  Object.assign(visual, { height: 844, offsetTop: 0 });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  await frame();
+  assert.equal(root.style.getPropertyValue('--app-top'), '0px');
+  assert.equal(root.style.getPropertyValue('--app-height'), '844px');
+  assert.equal(root.dataset.keyboard, undefined);
+
   narrow = false;
   query.dispatchEvent(new window.Event('change'));
   await frame(); await frame();
@@ -94,6 +119,9 @@ test('the tracker sizes the shell on a phone, marks the keyboard, and lets go on
   query.dispatchEvent(new window.Event('change'));
   await frame(); await frame();
   stop();
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  await frame();
   assert.equal(root.style.getPropertyValue('--app-height'), '', 'stopping clears the shell size');
   await window.happyDOM.close();
 });

@@ -1,20 +1,18 @@
 /* Desktop shell, details panel, settings, usage, skills, library, and instructions layout. */
 
-/* The Details panel is 280–480px wide, so its tabs adapt to the panel, not the viewport.
-   At narrow widths every destination stays visible: inactive tabs show their icon, the
-   selected tab keeps its label. No hidden carousel and no wrapped second row. */
+/* Keep the selected destination visible even in a 280px drawer. */
 .details-content { container-type: inline-size; }
+.details-tab { min-width: 0; justify-content: center; }
+.details-tab-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .details-tab-icon { display: none; }
-@container (max-width: 440px) {
-  .details-tabs { gap: 3px; }
-  .details-tab { min-width: 30px; min-height: 32px; gap: 0; padding: 6px 7px; justify-content: center; }
-  .details-tab-icon { display: inline-flex; width: 15px; height: 15px; }
-  .details-tab-label { display: none; }
-  .details-tab[aria-selected="true"] { gap: 5px; padding-inline: 8px; }
-  .details-tab[aria-selected="true"] .details-tab-label { display: inline; }
+@container (max-width: 355px) {
+  .details-tab { min-height: 34px; padding-inline: 8px; }
+  .details-tab[aria-selected="false"] { flex-shrink: 0; }
+  .details-tab[aria-selected="false"] .details-tab-icon { display: inline-flex; }
+  .details-tab[aria-selected="false"] .details-tab-label { display: none; }
 }
 
-.app-menu { max-width: calc(100vw - 16px); }
+.app-menu { max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }
 .app-menu-item > span:first-child { flex: none; }
 
 .resizing-columns, .resizing-columns * { cursor: col-resize !important; user-select: none !important; }
@@ -23,7 +21,7 @@
 
 @media (width > 760px) and (not (pointer: coarse)), (width > 1024px) {
   .sidebar-header { height: 60px; padding-inline: 16px; }
-  .sidebar-header > button { width: 36px; height: 36px; }
+  .sidebar-header > button:not(.new-bot-button) { width: 36px; height: 36px; }
   .pinned-bots { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 95px)); justify-content: center; gap: 12px 4px; padding-top: 10px; }
   .pinned-bot { width: 100%; padding: 6px 8px 4px; gap: 6px; }
   .pinned-bot > span:first-child { display: flex; }
@@ -32,7 +30,7 @@
   .pinned-bots > div:hover > [aria-label^="Options for"], .pinned-bots > div:focus-within > [aria-label^="Options for"] { opacity: 1; }
   .chat-header { height: 60px; }
   .chat-title { height: 40px; padding-left: 7.5px; padding-right: 12px; border-width: .5px; background: var(--bg-elevated); }
-  .chat-title > span:last-child { font-size: 14px; line-height: 20px; font-weight: 500; }
+  .chat-title-text { font-size: 14px; line-height: 20px; font-weight: 500; }
   /* The native 960px content width excludes its 16px minimum gutters. */
   .chat-messages { max-width: 992px; }
   .chat-messages .bubble { padding-inline: 12px; }
@@ -162,6 +160,16 @@ input.settings-input { height: 34px; }
 .usage-bar i { display: block; height: 100%; min-width: 3px; border-radius: 2px; background: var(--accent); }
 .usage-bar-warn i { background: var(--usage-warn); }
 .usage-reset { color: var(--fg-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Settings → Models quota rows: the account and window wrap instead of truncating, and the usage details take their own line above the meter when they don't fit beside them. */
+.usage-line-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; row-gap: 2px; font-size: 13px; line-height: 18px; }
+.usage-line-who { display: flex; flex: 1 1 auto; align-items: baseline; gap: 6px; min-width: 0; font-weight: 500; }
+.usage-line-icon { align-self: center; }
+.usage-line-label { min-width: 0; overflow-wrap: anywhere; }
+.usage-line-window { font-weight: 400; color: var(--fg-muted); }
+.usage-line-stats { display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 12px; min-width: 0; max-width: 100%; margin-inline-start: auto; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.usage-line-stats > span { overflow-wrap: anywhere; }
+[data-provider-limits] [data-reset-credit] { height: auto; min-height: 2rem; max-width: 100%; white-space: normal; overflow-wrap: anywhere; padding-block: 0.375rem; }
 .usage-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
 .usage-big { font-size: 26px; font-weight: 400; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .usage-sub { color: var(--fg-muted); margin-top: 4px; font-size: 13.5px; }

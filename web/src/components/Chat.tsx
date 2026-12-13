@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps } from "react-markdown";
-import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, PanelRight, Share2, Sparkles } from "lucide-react";
+import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
@@ -12,7 +12,9 @@ import { McpSignInCard } from "./McpSignInCard";
 import { RequestCard, TimelineLine, UnknownItemLine } from "./T3Cards";
 import { ToolCallGroup } from "./ToolCallGroup";
 import { DevServerPill, runningServers, useDevServers } from "./DevServers";
+import { ComputerReturnButton } from "./ComputerDock";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
+import { MessageReviews, ReviewCards } from "./MessageReviews";
 import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { fileGlyphKind, fileTypeLabel, messageFileLinks, soloFileLinkParagraph, soloMarkdownLink, aboutFilePrompt } from "../lib/fileCards";
 import { FileCard as DocumentCard } from "./FileCard";
@@ -41,7 +43,8 @@ import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
 import { parseThreadLink } from "../lib/botMessages";
 import { useLocalCalendar } from "../lib/messageTime";
-import { buildEntries, isActiveRun, modelSwitches, stableEntries, workingPhrases, type Entry } from "../lib/transcript";
+import { buildEntries, describeActivity, isActiveRun, modelSwitches, stableEntries, type Entry } from "../lib/transcript";
+import { ChatActivityLine } from "./ChatActivity";
 import { markdownBlocks } from "../lib/streamingMarkdown";
 import { ownConversationRoutines, readRoutineReports, reportKey, routineThreadKey, type RoutineReport } from "../lib/routineReports";
 import { threadMode } from "../lib/routines";
@@ -102,8 +105,8 @@ const ConversationWork = memo(function ConversationWork({ threadId, readOnly, of
   </>;
 });
 
-/** One Share menu: a guest link when this T3 Code supports it, plus the Bot link, a copy and a template. */
-function ChatShareTrigger({ bot, threadId, archived, offline }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean }) {
+/** Keep machine access and sharing reachable from a single conversation menu. */
+function ChatActions({ bot, threadId, archived, offline }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean }) {
   const t = useT();
   const guestShareSupported = useT3Feature("guestShare");
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -111,6 +114,8 @@ function ChatShareTrigger({ bot, threadId, archived, offline }: { bot: Bot; thre
   const [exportOpen, setExportOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const items: MenuItem[] = [
+    { label: t("chat.openComputer"), icon: <Monitor size={14} />, onSelect: () => openDialog({ kind: "computer", slug: bot.slug }) },
+    "divider",
     ...(guestShareSupported && threadId && !archived && !offline
       ? [{ label: t("chat.share.guest"), icon: <Share2 size={14} />, onSelect: () => setGuestOpen(true) }]
       : []),
@@ -130,9 +135,9 @@ function ChatShareTrigger({ bot, threadId, archived, offline }: { bot: Bot; thre
   return (
     <>
       <IconButton
-        className="chat-share"
-        title={t("bots.details.shareTitle")}
-        aria-label={t("bots.details.shareTitle")}
+        className="chat-actions"
+        title={t("chat.actionsMenu")}
+        aria-label={t("chat.actionsMenu")}
         aria-haspopup="menu"
         aria-expanded={menuPos !== null}
         onClick={(e) => {
@@ -140,7 +145,7 @@ function ChatShareTrigger({ bot, threadId, archived, offline }: { bot: Bot; thre
           setMenuPos({ x: r.right - 196, y: r.bottom + 6 });
         }}
       >
-        <Share2 size={15} />
+        <Ellipsis size={18} />
       </IconButton>
       {menuPos && <Menu x={menuPos.x} y={menuPos.y} items={items} onClose={() => setMenuPos(null)} />}
       {guestOpen && threadId && <GuestShareDialog threadId={threadId} onClose={() => setGuestOpen(false)} />}
@@ -233,7 +238,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   }, [threadId]);
   const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const settings = useApp((s) => s.settings);
-  const botsByThread = useBotsByThread();
+  const botsByThread = useBotsByThread(threadId);
   // The title only gives up room when the dev server pill actually takes it.
   const hasDevServers = runningServers(useDevServers(bot)).length > 0;
   const vault = useApp((s) => s.vault);
@@ -278,7 +283,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
   const entries = useMemo(() => {
-    const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, threadId: threadId ? threadTarget(threadId).threadId : undefined, includeToolCalls: showToolActivity });
+    const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, ...(threadId ? threadTarget(threadId) : {}), includeToolCalls: showToolActivity });
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
@@ -291,8 +296,10 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const activeRun = runs.filter(run => isActiveRun(run) && run.status !== "queued").sort((a, b) => b.ordinal - a.ordinal)[0];
   // A stale paint is history: it cannot say a run is going on right now.
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;
-  // A string, so the working line re-renders only when what it can say changes.
-  const phrases = !working ? "" : activeRun?.status === "preparing" ? t("chat.streaming.preparing") : workingPhrases(items, activeRun?.id ?? null).join("\n");
+  // What the activity line says: the live step, a request waiting on the user, or that this copy can't
+  // see now. Worked out on every update; the line itself re-renders only when what it says changes.
+  const activity = useMemo(() => describeActivity({ items, run: activeRun ?? null, pendingRequest: !!shell?.pendingRuntimeRequest, stale: data?.stale === true, offline, toolDetails: showToolActivity }),
+    [items, activeRun, shell?.pendingRuntimeRequest, data?.stale, offline, showToolActivity]);
   const status = isChild && threadId ? conversationStatus(threadId) : botStatus(bot);
   // A page that is not live says so where the Bot's status goes. "Offline" is only claimed when the
   // browser says so or a live socket went away; otherwise the rows are simply a saved copy.
@@ -480,9 +487,10 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
             <ChevronLeft size={24} />
           </IconButton>
         )}
-        <button onClick={() => setDetailsOpen(!detailsOpen)} onPointerEnter={preloadDetails} onFocus={preloadDetails} className={clsx("chat-title pointer-events-auto flex h-8 items-center gap-2 rounded-full border border-line bg-chat/80 pr-3.5 pl-1.5 backdrop-blur hover:bg-hover", hasDevServers ? "max-w-[35%] max-sm:max-w-[55%]" : "max-w-[55%]")} title={t("chat.viewDetails")}>
+        <button onClick={() => setDetailsOpen(!detailsOpen)} onPointerEnter={preloadDetails} onFocus={preloadDetails} className={clsx("chat-title pointer-events-auto flex h-8 items-center gap-2 rounded-full border border-line bg-chat/80 pr-3.5 pl-1.5 backdrop-blur hover:bg-hover", hasDevServers ? "max-w-[35%] max-sm:max-w-[55%]" : "max-w-[55%]")} title={detailsOpen ? t("common.hideDetails") : t("chat.viewDetails")} aria-expanded={detailsOpen} aria-description={detailsOpen ? t("common.hideDetails") : t("chat.showDetails")}>
           <ActivityAvatar threadId={threadId} status={status} shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} size={24} />
           <span className="chat-title-text min-w-0"><span className="chat-title-name flex min-w-0 items-center gap-1.5 text-[13.5px]"><span className="truncate">{identity.name}</span>{threadId && threadTarget(threadId).environmentId && <MachineBadge environmentId={threadTarget(threadId).environmentId!} />}</span>{statusText && <span className="chat-status block truncate text-[11px] text-muted">{statusText}</span>}</span>
+          <ChevronDown size={13} aria-hidden="true" className={clsx("shrink-0 text-muted transition-transform", detailsOpen && "rotate-180")} />
         </button>
         <div className="chat-header-actions pointer-events-auto absolute right-3 flex items-center gap-1">
           {contextUsage && threadId && !archived && (
@@ -494,16 +502,9 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
               onStartFresh={canStartFresh(threadId) ? () => chatDraft(bot, threadId).setFresh(true) : undefined}
             />
           )}
+          <ComputerReturnButton bot={bot} />
           <DevServerPill bot={bot} />
-          <ChatShareTrigger bot={bot} threadId={threadId} archived={archived} offline={offline} />
-          <IconButton className="chat-computer" title={t("chat.openComputer")} aria-label={t("chat.openComputer")} onClick={() => openDialog({ kind: "computer", slug: bot.slug })}>
-            <Monitor size={16} />
-          </IconButton>
-          {!detailsOpen && (
-            <IconButton data-details-toggle="" title={t("chat.showDetails")} onPointerEnter={preloadDetails} onFocus={preloadDetails} onClick={() => setDetailsOpen(true)}>
-              <PanelRight size={16} />
-            </IconButton>
-          )}
+          <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} archived={archived} offline={offline} />
         </div>
       </header>}
 
@@ -517,6 +518,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
         className="chat-scroller scroll-thin min-h-0 flex-1 overflow-y-auto"
       >
         <WorkspaceFileContext value={workspace}>
+        <MessageReviews key={threadId} threadId={threadId ?? null} readOnly={archived || data?.stale === true}>
         <div className={clsx("chat-messages mx-auto flex w-full max-w-[960px] flex-col px-4 pb-4", embedded ? "pt-3" : "pt-16")}>
           <ChatBanners bot={bot} threadId={threadId} data={data} isChild={isChild} offline={offline} />
           {threadId && !embedded && !archived && !offline && <ChatThreadMetaBar threadId={threadId} initialTags={shell?.tags} />}
@@ -529,6 +531,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="chat-entry" data-chat-entry={e.id} tabIndex={-1}>
               <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} showToolActivity={showToolActivity} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
+              {(e.kind === "bot" || e.kind === "user") && <ReviewCards itemId={e.id} />}
             </div>
           ))}
           {firstReply && !onPhone() && <HabitHint bot={bot} threadId={threadId} />}
@@ -557,11 +560,13 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {threadId && <ConversationWork threadId={threadId} readOnly={archived} offline={offline} transcriptPlanIds={transcriptPlanIds} />}
           {threadId && <WatchdogNotice bot={bot} threadId={threadId} currentThreadId={threadId} active={!offline && data?.stale !== true && (working || !!shell?.pendingRuntimeRequest)} />}
           {threadId && <ThreadFeedbackCards threadId={threadId} readOnly={archived} />}
+          {threadId && <ReviewCards visible={visibleEntries} />}
           {threadId && !archived && <ChildApprovals bot={bot} threadId={threadId} />}
           {threadId && <ForceStop threadId={threadId} items={items} readOnly={archived} />}
-          {working && <WorkingLine threadId={threadId} shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} phrases={phrases} />}
+          {!archived && <ChatActivityLine threadId={threadId} activity={activity} live={!offline && data?.stale !== true} shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} />}
           {threadId === bot.mainThreadId && !embedded && <BotThreadsCard bot={bot} />}
         </div>
+        </MessageReviews>
         </WorkspaceFileContext>
       </div>
 
@@ -657,22 +662,6 @@ function duration(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** "Thinking…" under the transcript. Its phrase rotates on a timer here, not in the whole chat. */
-const WorkingLine = memo(function WorkingLine({ threadId, shape, color, picture, petdex, phrases }: { threadId: string | null; shape: Bot["shape"]; color: Bot["color"]; picture: Bot["avatarImage"]; petdex: Bot["avatarPetdex"]; phrases: string }) {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const t = window.setInterval(() => setTick((x) => x + 1), 3500);
-    return () => window.clearInterval(t);
-  }, []);
-  const list = phrases ? phrases.split("\n") : [];
-  return (
-    <div className="fade-up flex items-center gap-2 py-2 pl-1 text-[13px]">
-      <ActivityAvatar threadId={threadId} status="working" shape={shape} color={color} picture={picture} petdex={petdex} size={20} />
-      <span className="shimmer-text">{list.length ? list[tick % list.length] : ""}</span>
-    </div>
-  );
-});
-
 const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, showToolActivity, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; showToolActivity: boolean; onRevert?: (entryId: string) => void }) {
   const tight = prevKind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
@@ -689,7 +678,7 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
     case "voice-call":
       return <p className="chat-voice-call"><AudioLines size={16} aria-hidden="true" />Voice chat <span>· {duration(entry.seconds)}</span></p>;
     case "bot-event":
-      return <BotEvent bots={entry.bots} count={entry.count} />;
+      return <BotEvent bots={entry.bots} count={entry.count} last={{ threadId, id: entry.messageId, direction: entry.direction }} />;
     case "user":
       return (
         <MessageImages>

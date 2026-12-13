@@ -26,6 +26,8 @@ export interface Bot {
   executorApproval?: 'ask' | 'automatic';
   /** Slugs of shared-library skills (`.botapp/skills/<slug>/`) this Bot uses; sanitized on load/save. */
   sharedSkills?: string[];
+  /** Slugs of its own skills (`.bot/skills/<slug>/`) this Bot keeps but does not load; sanitized on load/save. */
+  disabledSkills?: string[];
   // Whatever else the Bot or the app keeps in bot.json (model, brief, avatarImage, ...).
   [key: string]: unknown;
 }
@@ -39,6 +41,11 @@ const withoutDerived = (value: { [key: string]: unknown }) => Object.fromEntries
 const failure = (message: string, status = 409) => Object.assign(new Error(message), { status });
 
 const WINDOWS_RESERVED_SHARED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+/** Slugs a Bot keeps but does not load: the same rules as shared-library slugs, and one place to change them. */
+export function sanitizeDisabledSkills(value: unknown): string[] {
+  return sanitizeSharedSkills(value);
+}
+
 /** Shared-library slugs from bot.json or a patch: valid slugs only, deduplicated, order preserved. */
 export function sanitizeSharedSkills(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -176,6 +183,7 @@ export function createMainBotRegistry({
           hidden: false, primary: false, notifications: true, projectId: null, mainThreadId: null,
           ...meta, name: typeof meta.name === "string" && meta.name.trim() ? meta.name : slug,
           ...(meta.sharedSkills !== undefined ? (sanitizeSharedSkills(meta.sharedSkills).length ? { sharedSkills: sanitizeSharedSkills(meta.sharedSkills) } : { sharedSkills: [] }) : {}),
+          ...(meta.disabledSkills !== undefined ? { disabledSkills: sanitizeDisabledSkills(meta.disabledSkills) } : {}),
           ...(meta.material !== undefined ? { material: avatarMaterial(meta.material) } : {}),
           creator: meta.creator === true, createdAt,
           slug, workspaceRoot, adopted: Boolean(entry),
@@ -314,6 +322,10 @@ export function createMainBotRegistry({
       if ("sharedSkills" in clean) {
         if (!Array.isArray(clean.sharedSkills)) throw failure("sharedSkills must be a list", 400);
         clean.sharedSkills = sanitizeSharedSkills(clean.sharedSkills);
+      }
+      if ("disabledSkills" in clean) {
+        if (!Array.isArray(clean.disabledSkills)) throw failure("disabledSkills must be a list", 400);
+        clean.disabledSkills = sanitizeDisabledSkills(clean.disabledSkills);
       }
       if ("material" in clean) clean.material = avatarMaterial(clean.material);
       const next = { ...current, ...clean, slug, primary: current?.primary ?? false, updatedAt: new Date().toISOString() };

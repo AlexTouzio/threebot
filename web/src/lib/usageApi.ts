@@ -1,5 +1,5 @@
 import {
-  parseProviderUsageLimits, totalInputTokens,
+  parseProviderUsageLimits, totalInputTokens, usageDisplayPercent,
   type ParsedProviderLimit, type UsageDashboardResponse, type UsageLabFilter, type UsageRow,
 } from "../../../shared/usage.mts";
 import { apiRequest } from "./api";
@@ -15,7 +15,7 @@ export function parseProviderUsage(value: unknown): ParsedProviderLimit[] {
 
 export function peakUsage(providers: readonly ParsedProviderLimit[]): number | null {
   const percents = providers.flatMap(p => p.unavailable ? [] : p.windows.map(window => window.usedPercent));
-  return percents.length ? Math.round(Math.max(...percents)) : null;
+  return percents.length ? usageDisplayPercent(Math.max(...percents)) : null;
 }
 
 export type BotUsage = { since: string; until: string; timeZone: string; ledgerSince: string; days: string[]; rows: UsageRow[] };
@@ -104,13 +104,45 @@ export function fetchUsageDashboard({
   return task;
 }
 
+function findFreshCachedDashboard(now = Date.now()): UsageDashboardResponse | null {
+  let freshest: DashboardCacheEntry | null = null;
+  for (const entry of dashboardCacheByDays.values()) {
+    if (now - entry.at >= CLIENT_CACHE_TTL_MS) continue;
+    if (!freshest || entry.at > freshest.at) freshest = entry;
+  }
+  return freshest?.data ?? null;
+}
+
+/** Synchronously read normalized provider limits from the shared dashboard cache when fresh, performing zero network calls. */
+export function peekCachedProviderLimits(now = Date.now()): ParsedProviderLimit[] | null {
+  const cached = findFreshCachedDashboard(now);
+  return cached ? (cached.providers ?? []) : null;
+}
+
 /**
- * Load normalized provider limits for compact surfaces (such as Settings → Models) from the
- * single server dashboard endpoint without duplicate `/api/t3/usage-limits` fetches or client parsing.
+ * Load normalized provider limits for compact surfaces (such as Settings → Models and model pickers)
+ * from the single server dashboard endpoint without duplicate `/api/t3/usage-limits` fetches or client parsing.
  */
 export async function loadNormalizedProviderLimits({
   refresh = false,
 }: { refresh?: boolean } = {}): Promise<{ supported: boolean; providers: ParsedProviderLimit[] }> {
+  if (!refresh) {
+    const cached = findFreshCachedDashboard();
+    if (cached) {
+      return {
+        supported: true,
+        providers: cached.providers ?? [],
+      };
+    }
+    const inflight = dashboardInflightByKey.values().next().value;
+    if (inflight) {
+      const dashboard = await inflight;
+      return {
+        supported: true,
+        providers: dashboard.providers ?? [],
+      };
+    }
+  }
   const dashboard = await fetchUsageDashboard({ lab: "all", days: 7, refresh });
   return {
     supported: true,

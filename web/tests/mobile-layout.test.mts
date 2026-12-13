@@ -185,7 +185,8 @@ test("breakpoint transitions retain chat, draft, dialog nodes and desktop resizi
     assert.equal(textarea.value, "Unsent landscape draft"); assert.equal(document.querySelector('[role="dialog"]'), dialog);
     assert.equal(host.querySelectorAll('[role="separator"]').length, mobile ? 0 : 1);
     assert.equal(Boolean(chat.querySelector('[aria-label="Back"]')), mobile);
-    if (mobile) assert.notEqual(document.activeElement, textarea, "mobile transitions do not focus composer");
+    assert.notEqual(document.activeElement, textarea, "resizing while a modal stays open never steals focus into composer");
+    assert.equal(dialog.contains(document.activeElement), true, "focus remains inside the open dialog across mobile-to-wide resizes");
   }
   await act(async () => useApp.setState({ dialog: null }));
   await act(async () => viewport(844, 390, "coarse"));
@@ -194,8 +195,14 @@ test("breakpoint transitions retain chat, draft, dialog nodes and desktop resizi
   assert.notEqual(document.activeElement, textarea, "programmatic focus cannot enable mobile editing");
   await act(async () => useApp.setState({ detailsOpen: true }));
   const details = host.querySelector(".bot-details"); assert.ok(details);
-  assert.ok(details.parentElement.classList.contains("fixed"));
+  const style = stylesForViewport();
+  const shell = details.closest(".app-shell");
+  assert.ok(shell);
+  assert.equal(getComputedStyle(shell).position, "relative", "the phone shell anchors overlays inside the safe area");
+  assert.ok(details.parentElement.classList.contains("absolute"), "Details stays inside the shell when the keyboard opens");
+  style.remove();
   await act(async () => viewport(1440, 900, "fine"));
+  assert.ok(details.parentElement.classList.contains("contents"), "desktop Details returns to its column");
   assert.equal(host.querySelector(".bot-details"), details); assert.equal(host.querySelectorAll('[role="separator"]').length, 2);
   const divider = host.querySelector('[aria-label="Resize details"]');
   await act(async () => divider.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
@@ -211,14 +218,26 @@ for (const tab of ["details", "library", "computer"]) test(`Details ${tab} profi
   }
 });
 
-test("mobile Details lists Memory beside Instructions", async () => {
+test("mobile Details offers Memory and Instructions in one menu", async () => {
   useApp.setState({ detailsTab: "details", detailsOpen: true });
   await act(async () => root.render(h(Details, { bot, threadId: "main" })));
-  const labels = [...host.querySelectorAll(".profile-actions button")].map((button) => button.textContent ?? "");
-  assert.ok(labels.some((label) => label.includes("Instructions")));
-  assert.ok(labels.some((label) => label.includes("Memory")));
-  const memory = [...host.querySelectorAll(".profile-actions button")].find((button) => button.textContent?.includes("Memory"));
-  await act(async () => memory!.click());
+  const trigger = host.querySelector('.details-tabs [aria-haspopup="menu"]')!;
+  trigger.focus();
+  await act(async () => trigger.click());
+  const sections = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+  assert.ok(sections[0].textContent.includes("Instructions"));
+  assert.equal(document.activeElement, sections[0]);
+  const memory = sections.find(item => item.textContent.includes("Memory"));
+  assert.ok(memory);
+  const press = async (key: string) => act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+  await press("ArrowUp");
+  assert.equal(document.activeElement, memory);
+  await press("Escape");
+  assert.equal(document.activeElement, trigger);
+  assert.equal(document.querySelector('[role="menu"]'), null);
+  await act(async () => trigger.click());
+  const reopened = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent.includes("Memory"));
+  await act(async () => reopened!.click());
   assert.equal(useApp.getState().detailsTab, "memory");
 });
 

@@ -19,6 +19,7 @@ import {
 import type { Entry, TimelineIcon } from "../lib/transcript";
 import type { Bot, TurnItem } from "../lib/types";
 import { useT, type MessageKey } from "../i18n";
+import { maskText } from "../../../shared/secret-mask.mts";
 
 type CardProps = { entry: Extract<Entry, { kind: "card" }>; threadId: string };
 
@@ -357,18 +358,29 @@ const TIMELINE_ICON: Record<TimelineIcon, React.ReactNode> = {
   notice: <Bell size={12} />,
 };
 
+/** Codex repeats its entire transport stack in a startup warning. Keep it out of the chat line. */
+function mcpStartupFailure(text: string) {
+  const match = /^MCP client for (?:`([^`\r\n]{1,256})`|([\w.-]{1,256})) failed to start(?:\s*:|$)/i.exec(text);
+  if (!match) return null;
+  const status = /\bHTTP(?:\/\d(?:\.\d)?)?\s+([45]\d{2})\b/i.exec(text)?.[1];
+  return { server: match[1] ?? match[2], status };
+}
+
 /** T3's dividers between messages: a thread an agent created, a fork, a context handoff, a compaction, a notice. */
 export function TimelineLine({ entry, bot, threadId }: { entry: Extract<Entry, { kind: "timeline" }>; bot: Bot; threadId: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const detailId = useId();
-  const long = !!entry.detail && (entry.detail.length > 90 || entry.detail.includes("\n"));
+  const startup = entry.icon === "notice" && !entry.detail ? mcpStartupFailure(entry.text) : null;
+  const long = !!startup || (!!entry.detail && (entry.detail.length > 90 || entry.detail.includes("\n")));
   const target = entry.open ? threadKey({ threadId: entry.open.threadId, environmentId: threadTarget(threadId).environmentId }) : null;
   return (
     <div data-timeline={entry.icon} className={clsx("fade-up flex min-w-0 flex-col items-center px-2 py-2 text-[13px] text-muted", entry.tone === "danger" && "text-danger")}>
       <div className="flex max-w-full min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center">
         <span className="shrink-0 opacity-80" aria-hidden="true">{TIMELINE_ICON[entry.icon]}</span>
-        <span className="min-w-0 [overflow-wrap:anywhere]">{entry.text}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{startup
+          ? <>{t("mcp.unavailable", { server: startup.server })}{startup.status && ` (HTTP ${startup.status})`}</>
+          : entry.text}</span>
         {entry.strong && <span className="min-w-0 text-fg [overflow-wrap:anywhere]">· {entry.strong}</span>}
         {entry.detail && !long && <span className="min-w-0 [overflow-wrap:anywhere]">· {entry.detail}{entry.truncated && ` ${t("cards.timeline.shortenedInline")}`}</span>}
         {long && <button type="button" aria-expanded={open} aria-controls={detailId} onClick={() => setOpen((value) => !value)} className="underline hover:text-fg">{open ? t("common.hideDetails") : t("common.details")}</button>}
@@ -376,8 +388,9 @@ export function TimelineLine({ entry, bot, threadId }: { entry: Extract<Entry, {
           if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); selectThread(bot, target); }
         }}>{entry.open.label}</a>}
       </div>
-      {long && open && <div id={detailId} className="mt-1.5 w-full max-w-[560px] min-w-0 rounded-[14px] bg-card px-3.5 py-2.5 text-left text-[12.5px] whitespace-pre-wrap text-fg [overflow-wrap:anywhere]">
-        {entry.detail}{entry.truncated && <span className="mt-1 block text-muted">{t("cards.timeline.shortened")}</span>}
+      {long && open && <div id={detailId} className={clsx("mt-1.5 w-full max-w-[560px] min-w-0 rounded-[14px] bg-card px-3.5 py-2.5 text-left text-[12.5px] whitespace-pre-wrap text-fg [overflow-wrap:anywhere]", startup && "max-h-44 overflow-y-auto overscroll-contain font-mono")}>
+        {startup ? maskText(entry.text.replace(/(https?:\/\/[^\s?]+)\?\S+/gi, "$1?[REDACTED]")) : entry.detail}
+        {entry.truncated && <span className="mt-1 block text-muted">{t("cards.timeline.shortened")}</span>}
       </div>}
     </div>
   );

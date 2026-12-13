@@ -109,6 +109,7 @@ test('usage hides disabled providers, reads resets the native way and finds the 
   const rows = parseProviderUsage({ providers: [{ instanceId: 'a', displayName: 'A', enabled: true, usageLimits: limits(58) }, { instanceId: 'b', displayName: 'B', enabled: true, usageLimits: limits(96) }, { instanceId: 'c', displayName: 'C', enabled: false, usageLimits: limits(100) }] });
   assert.deepEqual(rows.map((row) => row.id), ['a', 'b']);
   assert.equal(peakUsage(rows), 96);
+  assert.equal(peakUsage(parseProviderUsage({ providers: [{ instanceId: 'b', displayName: 'B', enabled: true, usageLimits: limits(99.9) }] })), 99);
   assert.equal(peakUsage([]), null);
   const now = Date.parse('2026-10-31T00:00:00Z'), at = (minutes) => new Date(now + minutes * 60000).toISOString();
   assert.equal(resetsIn(at(5760), now), 'Resets in 4 days');

@@ -17,12 +17,13 @@ import { CopyFromMachine, GatewaySignInDialog, MachineSwitcher, ServerEditor, Se
 import { Menu, Modal, Pill, Spinner, Switch, type MenuItem } from "./ui";
 import { saveSettings, toast, useApp, useExecutorOn } from "../store";
 import { useT } from "../i18n";
+import { threadKey } from "../lib/t3";
 import { asInput, botsOnMachine, gatewaySignIn, mcpApi, notifyMcpChange, serverSummary, type McpServer, type McpSignInNotice } from "../lib/mcp";
 import { connectorToMcpInput, fetchCatalog, offlineCatalogResponse, type CatalogConnector, type CatalogStdioConnector } from "../lib/catalog";
 import { executorApi, type CatalogEntry, type ExecutorApp, type ExecutorStatus } from "../lib/executor";
 import { connectedApps, mergeCatalog, sameApp, type AppSource, type MergedApp } from "../lib/apps";
 import { freeName } from "../../../shared/suggested-mcp-servers.mts";
-import { PI_PANE_HINT, PI_PANE_NOTE, botHarness, botsOnPi } from "../lib/mcpCompatibility";
+import { PI_PANE_HINT, PI_PANE_NOTE, botHarness, botRunsHere, botsOnPi } from "../lib/mcpCompatibility";
 
 const errorText = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
@@ -85,9 +86,10 @@ export function AppsPane() {
   const environmentId = remote?.environmentId;
   const { list, error, reload } = useMcpList(environmentId);
   const foundIcons = useMcpIcons(environmentId);
-  // Sign-in notices come from this machine's conversations.
-  const { notices: ownNotices } = useSignInNotices(Object.values(bots).map((bot) => bot.mainThreadId));
-  const notices = remote ? [] : ownNotices;
+  const localId = machines.find((machine) => machine.local)?.environmentId;
+  const onMachine = Object.values(bots).filter((bot) => environmentId
+    ? (bot.activeEnvironmentId ?? bot.environmentId) === environmentId : botRunsHere(bot, localId));
+  const { notices } = useSignInNotices(onMachine.map((bot) => bot.mainThreadId && threadKey({ threadId: bot.mainThreadId, environmentId })));
   // Hosted apps belong to the gateway, not a machine: a paired machine's list is its MCP servers alone.
   const hostedOn = executorConfigured && executorOn && !remote;
   const hosted = useHostedApps(hostedOn);
@@ -103,7 +105,6 @@ export function AppsPane() {
   const adding = useRef(false); // A second click before the first add settles is ignored.
   const [syncing, setSyncing] = useState(false);
   const [signingIn, setSigningIn] = useState<string | null>(null);
-  const localId = machines.find((machine) => machine.local)?.environmentId;
   const targets = useMemo(() => botsOnMachine(Object.values(bots), environmentId, localId), [bots, environmentId, localId]);
   const providers = useApp((s) => s.providers);
   const threads = useApp((s) => s.threads);
@@ -111,7 +112,7 @@ export function AppsPane() {
   // Only this machine's provider list is readable here, so a Bot on another machine can't be confirmed on Pi.
   const piBots = useMemo(() => (remote ? [] : botsOnPi(targets, providers, localId, { threads, projects })), [remote, targets, providers, localId, threads, projects]);
   const noticeHarness = (notice: McpSignInNotice) => {
-    const owner = Object.values(bots).find((bot) => bot.mainThreadId === notice.threadId);
+    const owner = onMachine.find((bot) => bot.mainThreadId === notice.threadId);
     if (!owner) return undefined;
     const resolved = botHarness(owner, { providers, localId, threads, projects });
     return resolved.known ? resolved.driver : undefined;
@@ -215,7 +216,7 @@ export function AppsPane() {
     {hostedOn && hosted.error && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-2xl bg-card px-3.5 py-3 text-[13px] text-danger"><span className="min-w-0 flex-1">{hosted.error}</span><Pill variant="soft" onClick={hosted.retry}>Retry</Pill></div>}
     {tab === "connected" ? <>
       {!remote && list.supported && connection === "open" && <McpGatewayBanner className="mb-3" onEnabled={() => void reload()} />}
-      <SignInBanners notices={notices} icons={icons} harness={noticeHarness} />
+      <SignInBanners key={environmentId ?? "local"} notices={notices} icons={icons} harness={noticeHarness} />
       {hostedOn && hosted.status && !hosted.ready && <p role="status" className="mb-3 rounded-2xl bg-card px-3.5 py-3 text-[13px] leading-5 text-muted">{t("apps.hostedNeedsToken")}</p>}
       <Group title={remote ? `Available to Bots on ${remote.label}` : "Available to Bots"}>
         {rows.length === 0 && <p className="px-4 py-3.5 text-[13px] text-muted">{remote ? `No apps on ${remote.label} yet.` : t("apps.empty")}</p>}

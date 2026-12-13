@@ -19,11 +19,12 @@ const xml = (value: string) => String(value).replace(/&/g, "&amp;").replace(/</g
 export function stableNode(execPath: string = process.execPath, pathEnv: string = process.env.PATH ?? ""): string {
   const real = (p: string) => { try { return realpathSync(p); } catch { return null; } };
   const target = real(execPath);
+  if (!target) return execPath;
   const names = process.platform === "win32" ? ["node.exe", "node"] : ["node", "node.exe"];
   for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
     for (const nodeName of names) {
       const candidate = path.join(dir, nodeName);
-      if (existsSync(candidate) && real(candidate) === target) return candidate;
+      if (real(candidate) === target) return candidate;
     }
   }
   return execPath;

@@ -165,6 +165,8 @@ test("the route answers this machine's Bots and never scans another machine's fo
   const answers: { status: number; body: any; headers: Record<string, unknown> }[] = [];
   const send = (_res: ServerResponse, status: number, body: unknown, headers = {}) => { answers.push({ status, body, headers }); };
   const routes = createBotSkillsRoutes({
+    // The user's own home is a disposable folder, so the answer never depends on the machine running the test.
+    home: path.join(root, "home"),
     getBot: async (slug) => bots.get(slug) ?? null,
     runsHere: async (bot) => (bot.environmentId ?? "local") === "local",
     adoptedEntry: async () => null,
@@ -176,7 +178,19 @@ test("the route answers this machine's Bots and never scans another machine's fo
 
   assert.equal(await call("/api/bots/local-bot/skills"), true);
   assert.equal(answers[0].status, 200);
-  assert.deepEqual(answers[0].body, { available: true, skills: [{ name: "memory", title: "memory", description: "Does memory things.", folder: ".pi/skills", path: ".pi/skills/memory/SKILL.md" }], incomplete: false, canonical: [], manifestError: false, shared: [], sharedIncomplete: false });
+  assert.deepEqual(answers[0].body, {
+    available: true,
+    skills: [{ name: "memory", title: "memory", description: "Does memory things.", folder: ".pi/skills", path: ".pi/skills/memory/SKILL.md" }],
+    incomplete: false, canonical: [], manifestError: false, shared: [], sharedIncomplete: false,
+    // A loose workspace skill is Pi's, and the switch that could turn it off is not Threebot's to offer.
+    effective: {
+      skills: [{ slug: "memory", title: "memory", description: "Does memory things.", origin: "bot", source: ".pi/skills", harnesses: ["pi"], enforcement: "suggested", disabled: false }],
+      shadowed: [],
+      incomplete: false,
+      // No T3 settings access in this gateway: inherited skills stay read only.
+      inherited: { available: false, reason: "t3-unsupported" },
+    },
+  });
   assert.equal(String(answers[0].headers["cache-control"]), "no-store");
 
   await call("/api/bots/adopted-bot/skills");
@@ -218,6 +232,8 @@ test("shared library routes: promote, toggle, replace-symlink and delete reconci
   let body: unknown = {};
   let syncs = 0;
   const routes = createBotSkillsRoutes({
+    // The user's own home is a disposable folder, so the answer never depends on the machine running the test.
+    home: path.join(root, "home"),
     getBot: async (slug) => bots.get(slug) ?? null,
     runsHere: async (bot) => (bot.environmentId ?? "local") === "local",
     adoptedEntry: async () => null,

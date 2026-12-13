@@ -8,6 +8,8 @@ import { memoryApi, type MemoryFile, type MemoryFiles, type TidyFrequency } from
 import { measureMemorySnapshot, type MemoryProximity, type MemoryScope, type MemorySnapshotStats, type MemoryTruncation } from "../../../shared/memory-snapshot.mts";
 import { findTidyTask, tidyScheduleText, tidyState } from "../lib/memoryTidy";
 import { setRoutineModel } from "../lib/routines";
+import { threadKey } from "../lib/t3";
+import { useScopedModelLabelData } from "../lib/useModelPickerData";
 import { ModelPicker, modelDisplayName } from "./ModelPicker";
 import { ExternalMemoryCard } from "./MemoryExternal";
 import type { Bot, ModelSelection } from "../lib/types";
@@ -70,14 +72,18 @@ export function MemoryTab({ bot }: { bot: Bot }) {
   const frequency = tidyState(routine);
   const [tidyBusy, setTidyBusy] = useState<TidyFrequency | null>(null);
   const [modelBusy, setModelBusy] = useState(false);
-  const tidyModel = routine ? (routine.threadId ? threads[routine.threadId]?.modelSelection ?? routine.modelSelection ?? null : routine.modelSelection ?? null) : null;
+  const owner = routine?.environmentId === "local" ? undefined : routine?.environmentId;
+  const tidyThread = routine?.threadId ? threadKey({ threadId: routine.threadId, environmentId: owner }) : null;
+  const tidyModel = (tidyThread && threads[tidyThread]?.modelSelection) || routine?.modelSelection || null;
+  // The routine's machine names its models: a linked machine's accounts aren't this one's.
+  const { providers: tidyProviders } = useScopedModelLabelData({ environmentId: owner, watch: true });
   const changeTidyModel = async (selection: ModelSelection) => {
     // Both save the whole task; one at a time, so neither restores what the other just changed.
     if (!routine || modelBusy || tidyBusy) return;
     setModelBusy(true);
     try {
       await setRoutineModel(routine, bot, selection);
-      toast(`Tidy runs on ${modelDisplayName(selection, useApp.getState().providers)}.`);
+      toast(`Tidy runs on ${modelDisplayName(selection, tidyProviders)}.`);
     } catch (cause) {
       toast(cause instanceof Error ? cause.message : "Couldn't change the tidy model");
     } finally { setModelBusy(false); }
@@ -168,7 +174,7 @@ export function MemoryTab({ bot }: { bot: Bot }) {
             <div className="text-[13px]">Tidy model</div>
             <p id="tidy-model-note" className="text-[12px] text-muted">Runs in its own conversation on this model.</p>
           </div>
-          <ModelPicker value={tidyModel} onChange={(selection) => void changeTidyModel(selection)} triggerClassName="min-h-11" describedBy="tidy-model-note" title="Tidy model" />
+          <ModelPicker environmentId={owner} value={tidyModel} onChange={(selection) => void changeTidyModel(selection)} triggerClassName="min-h-11" describedBy="tidy-model-note" title="Tidy model" />
         </div>}
         {routine?.threadId && <button type="button" aria-label={`View tidy runs for ${bot.name}`} className="mt-2 text-[12px] text-fg underline underline-offset-2" onClick={() => { selectThread(bot, routine.threadId!); setDetailsOpen(false); }}>View runs</button>}
       </div>

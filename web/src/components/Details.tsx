@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Brain, ChevronsRight, ChevronLeft, CircleUser, FileText, Library as LibraryIcon, Monitor } from "lucide-react";
+import { Brain, Ellipsis, ChevronsRight, ChevronLeft, CircleUser, FileText, Library as LibraryIcon, Monitor } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botRole } from "../lib/botRoles";
 import { SkillsView } from "./SkillsView";
 import { subagentStatus, threadIdentity } from "../lib/threadFamily";
-import { IconButton, Pill } from "./ui";
-import { botMainThreadKey, botThreadStatus, openDialog, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
-import { ComputerScreen, DesktopCard, useBotTabs, useDesktop } from "./Computer";
+import { IconButton, Menu, Pill } from "./ui";
+import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
+import { ComputerThumbnail } from "./Computer";
 import type { Bot } from "../lib/types";
 import { appendPrompt } from "../lib/chatDrafts";
 import { taskForBot } from "../lib/routineAlerts";
@@ -21,15 +22,12 @@ import { useT } from "../i18n";
 export { scheduleText } from "../lib/routines";
 export { AvatarDialog, RoutineDetail, RoutineRow };
 
-/**
- * The five sections of the Details panel. At narrow panel widths the inactive tabs show only
- * their icon and the selected one keeps its label, so every destination stays visible and
- * clickable without a hidden carousel (see `.details-tabs` in styles/layout.css).
- */
+// Details and Library stay in reach. Other sections become tabs while selected,
+// including when opened by a keyboard shortcut or a command palette action.
 const DETAILS_TABS = [
   { id: "details", labelKey: "bots.tabs.details", icon: CircleUser },
-  { id: "instructions", labelKey: "bots.tabs.instructions", icon: FileText },
   { id: "library", labelKey: "bots.tabs.library", icon: LibraryIcon },
+  { id: "instructions", labelKey: "bots.tabs.instructions", icon: FileText },
   { id: "computer", labelKey: "bots.tabs.computer", icon: Monitor },
   { id: "memory", labelKey: "bots.tabs.memory", icon: Brain },
 ] as const;
@@ -100,7 +98,9 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
     const timer = window.setTimeout(() => setRunRetry((count) => count + 1), 6_000);
     return () => window.clearTimeout(timer);
   }, [staleRunKey, runRetry, runKey]);
-  const tabs = DETAILS_TABS;
+  const [more, setMore] = useState<{ x: number; y: number } | null>(null);
+  const tabs = DETAILS_TABS.filter(entry => entry.id === "details" || entry.id === "library" || entry.id === tab);
+  const secondary = DETAILS_TABS.filter(entry => entry.id !== "details" && entry.id !== "library");
 
   const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     const ids = tabs.map((entry) => entry.id);
@@ -208,30 +208,49 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
             {!archived && threadId === mainKey && <Pill variant="soft" className="profile-edit mt-3 hidden" onClick={() => openDialog({ kind: "rename-bot", slug: bot.slug })}>{t("common.edit")}</Pill>}
           </div>
 
-          <div className="details-tabs mb-4 flex justify-center gap-1" role="tablist" aria-label={t("bots.tabs.aria")}>
-            {tabs.map((entry, index) => {
-              const Icon = entry.icon;
-              const label = t(entry.labelKey);
-              return (
-                <button
-                  key={entry.id}
-                  ref={(element) => { tabRefs.current[entry.id] = element; }}
-                  type="button"
-                  role="tab"
-                  id={`details-tab-${entry.id}`}
-                  aria-selected={tab === entry.id}
-                  aria-controls={`details-panel-${entry.id}`}
-                  tabIndex={tab === entry.id ? 0 : -1}
-                  title={label}
-                  onClick={() => useApp.setState({ detailsTab: entry.id })}
-                  onKeyDown={(event) => onTabKeyDown(event, index)}
-                  className={clsx("details-tab inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px]", tab === entry.id ? "bg-active text-fg" : "text-muted hover:text-fg")}
-                >
-                  <Icon size={14} className="details-tab-icon" />
-                  <span className="details-tab-label">{label}</span>
-                </button>
-              );
-            })}
+          <div className="details-tabs mb-4 flex items-center justify-center gap-1">
+            <div className="flex min-w-0 items-center gap-1" role="tablist" aria-label={t("bots.tabs.aria")}>
+              {tabs.map((entry, index) => {
+                const Icon = entry.icon;
+                const label = t(entry.labelKey);
+                return (
+                  <button
+                    key={entry.id}
+                    ref={(element) => { tabRefs.current[entry.id] = element; }}
+                    type="button"
+                    role="tab"
+                    id={`details-tab-${entry.id}`}
+                    aria-selected={tab === entry.id}
+                    aria-controls={`details-panel-${entry.id}`}
+                    tabIndex={tab === entry.id ? 0 : -1}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => useApp.setState({ detailsTab: entry.id })}
+                    onKeyDown={(event) => onTabKeyDown(event, index)}
+                    className={clsx("details-tab inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px]", tab === entry.id ? "bg-active text-fg" : "text-muted hover:text-fg")}
+                  >
+                    <Icon size={14} className="details-tab-icon" />
+                    <span className="details-tab-label">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <IconButton title={t("common.more")} aria-label={t("common.more")} aria-haspopup="menu" aria-expanded={!!more}
+              onClick={event => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setMore({ x: rect.right - 210, y: rect.bottom + 5 });
+              }}>
+              <Ellipsis size={17} />
+            </IconButton>
+            {more && createPortal(<Menu {...more} onClose={() => setMore(null)}
+              items={secondary.map(({ id, icon: Icon, labelKey }) => ({
+                label: t(labelKey), icon: <Icon size={15} />,
+                ...(id === "computer" && { detail: t(botStatus(bot) === "working" ? "common.working" : "common.idle") }),
+                onSelect: () => {
+                  useApp.setState({ detailsTab: id });
+                  requestAnimationFrame(() => tabRefs.current[id]?.focus());
+                },
+              }))} />, document.body)}
           </div>
 
           <div role="tabpanel" id={`details-panel-${tab}`} aria-labelledby={`details-tab-${tab}`}>
@@ -247,54 +266,17 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
                 onOpenSkills={openSkills}
                 onOpenRoutines={openRoutines}
                 onOpenRoutine={setRoutine}
-                onCreateRoutine={() => routineChat("Set up a routine")}
+                onCreateRoutine={() => routineChat(t("bots.routines.createPrompt"))}
               />
             )}
             {tab === "library" && <DetailsLibraryTab bot={bot} />}
             {tab === "instructions" && <DetailsInstructionsTab bot={bot} />}
-            {tab === "computer" && <ComputerTab bot={bot} />}
+            {tab === "computer" && <ComputerThumbnail key={bot.slug} bot={bot} />}
             {tab === "memory" && <DetailsMemoryTab bot={bot} />}
           </div>
         </div>
       )}
       {picker && <AvatarDialog key={bot.slug} bot={bot} onClose={() => setPicker(false)} />}
     </aside>
-  );
-}
-
-function ComputerTab({ bot }: { bot: Bot }) {
-  const desktop = useDesktop();
-  return desktop ? <DesktopCard bot={bot} /> : <BrowserTab bot={bot} />;
-}
-
-function BrowserTab({ bot }: { bot: Bot }) {
-  const t = useT();
-  const threadId = botMainThreadKey(bot);
-  const tabs = useBotTabs(threadId);
-  const tab = tabs?.[tabs.length - 1];
-  const open = () => openDialog({ kind: "computer", slug: bot.slug });
-  return (
-    <div>
-      <button onClick={open} className="block w-full overflow-hidden rounded-2xl border border-line bg-card text-left">
-        {tab && threadId ? (
-          <ComputerScreen threadId={threadId} tabId={tab.tabId} interactive={false} className="pointer-events-none aspect-[16/10] w-full" />
-        ) : (
-          <div className="grid aspect-[16/10] place-items-center text-center text-[13px] text-muted">
-            <div>
-              <Monitor size={22} className="mx-auto mb-2 opacity-60" />
-              {tabs === null ? "Waking up…" : "Computer is asleep"}
-            </div>
-          </div>
-        )}
-      </button>
-      <div className="mt-2 flex items-center px-1 text-[12px] text-muted">
-        <span className="min-w-0 flex-1 truncate">{tab ? tab.title || tab.url : `${bot.name}'s screen`}</span>
-        {tab && (
-          <button onClick={open} className="ml-2 shrink-0 text-fg hover:underline">
-            {t("common.open")}
-          </button>
-        )}
-      </div>
-    </div>
   );
 }

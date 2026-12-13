@@ -17,6 +17,8 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const GENERATED_MARKER = "<!-- generated-by: scripts/sync-docs.mts -->";
 const SITE_ORIGIN = "https://threebot.dev";
 const REPO_BLOB_BASE = "https://github.com/swk-tools/threebot/blob/main";
+/** Task guides ("how do I…?") that lead with an install button, since trying them starts with a running Threebot. */
+const TASK_GUIDES: ReadonlySet<string> = new Set(["github-daily-digest", "phone-access"]);
 
 export type SyncPaths = {
   docsDir?: string;
@@ -374,6 +376,11 @@ threebot up
 
 Threebot listens on \`http://127.0.0.1:3780\` by default.
 
+## Common tasks
+
+- [Use T3 Code from your phone with a self-hosted Bot](${SITE_ORIGIN}/docs/phone-access/): Scan the QR code from Get Threebot for mobile (Tailscale, a Cloudflare link or your own domain), add the app to your Home Screen, turn on push, then chat, approve tool calls and answer questions from your phone while the agents run on your computer.
+- [Schedule a daily GitHub repo digest with a self-hosted Bot](${SITE_ORIGIN}/docs/github-daily-digest/): A copyable read-only routine prompt that lists merged pull requests, new issues, failed CI runs and releases each weekday, with an example digest, quiet \`(pass)\` days, an optional zero-token gate script, and the permissions and limits that apply.
+
 ## Comparisons
 
 - [Threebot vs Grok Bot](${SITE_ORIGIN}/vs/grok-bot/): Self-hosted, open-source Grok Bot alternative. Your machine instead of xAI's cloud, your own subscriptions (including Grok via Grok Build) instead of one vendor's models, MIT instead of closed source.
@@ -543,6 +550,12 @@ Yes, especially if you use T3 Code: every Threebot Bot is a real T3 Code thread 
 
 **Can I use Threebot with Hermes Agent (standalone GUI or migration)?**
 Yes, two ways. To connect 1..N existing \`hermes gateway\` instances to Threebot as a standalone GUI with zero T3 Code required, follow ${SITE_ORIGIN}/hermes/ (currently on \`feat/hermes-client\`, tracked in #316). To migrate a Hermes Agent home (\`~/.hermes\` and every profile in \`~/.hermes/profiles\`) into T3 Code-backed Threebot Bots without reading \`.env\` or other secrets, use the built-in Hermes importer or point your agent at ${SITE_ORIGIN}/docs/migrate-from-hermes/.
+
+**Can I use T3 Code from my phone?**
+Yes. Threebot runs next to T3 Code on your computer and serves a phone app (iOS Home Screen PWA or Android WebAPK) for your Bots over Tailscale, a Cloudflare link or your own domain with Cloudflare Access. Open **Get Threebot for mobile** in the account menu, scan the QR code, add it to your Home Screen and turn on push notifications. See ${SITE_ORIGIN}/docs/phone-access/.
+
+**Can a Bot send me a daily GitHub repo digest?**
+Yes. Ask any Bot for a routine in its own conversation that reads your repository each weekday through the GitHub app or the \`gh\` CLI and lists merged pull requests, new issues, failed CI runs and releases. The prompt is read-only, it uses your own GitHub sign-in, and quiet days end with \`(pass)\` so no notification is sent. See ${SITE_ORIGIN}/docs/github-daily-digest/.
 
 **Do I need another AI subscription?**
 No. Bots run on the providers you already use with T3 Code, or on local models. Threebot has no account of its own.
@@ -942,7 +955,7 @@ npm start</code></pre>
         <li><strong>Cloudflare Tunnel (one click):</strong> after setting a password, creates a public <code>trycloudflare.com</code> link that works anywhere without a Cloudflare account.</li>
         <li><strong>Custom domain with Google sign-in:</strong> put Threebot behind Cloudflare Access using the <a href="/docs/cloudflare-access/">Cloudflare Access guide</a>.</li>
       </ul>
-      <p>Follow the dedicated mobile guides for <a href="/docs/mobile-ios/">iOS (Safari PWA &amp; iOS 16.4+ Web Push)</a> and <a href="/docs/mobile-android/">Android (Chrome WebAPK &amp; Share Target)</a>.</p>
+      <p>Start with <a href="/docs/phone-access/">Use T3 Code from your phone</a> (QR code, link types, what works from the phone), then follow the dedicated mobile guides for <a href="/docs/mobile-ios/">iOS (Safari PWA &amp; iOS 16.4+ Web Push)</a> and <a href="/docs/mobile-android/">Android (Chrome WebAPK &amp; Share Target)</a>.</p>
     </section>
 
     <section id="features">
@@ -951,7 +964,7 @@ npm start</code></pre>
         <li><strong>Messaging app (PWA):</strong> Built for phones and desktop with push notifications, Share Target, search, voice/file attachments, and <code>@</code> mentions between Bots.</li>
         <li><strong>Always-current local docs &amp; <code>threebot_docs</code> MCP:</strong> Bundled offline Markdown guides at <code>/api/docs</code> and a read-only MCP tool so Bots never guess Threebot setup or troubleshooting steps.</li>
         <li><strong>Persistent Markdown memory &amp; <code>memory_search</code>:</strong> Per-Bot <code>memory/MEMORY.md</code>, topic notes, and shared memory with snapshot budget warnings and ranked search.</li>
-        <li><strong>Routines:</strong> Natural-language schedules, quiet <code>(pass)</code> runs, Fallback Model Chains (up to 6 models / 3 provider families), Zero-Token Gate Scripts, progress notes, and inline editing. See <a href="/docs/routines/">Routines</a>.</li>
+        <li><strong>Routines:</strong> Natural-language schedules, quiet <code>(pass)</code> runs, Fallback Model Chains (up to 6 models / 3 provider families), Zero-Token Gate Scripts, progress notes, and inline editing. See <a href="/docs/routines/">Routines</a>, or start from a worked example: <a href="/docs/github-daily-digest/">a daily GitHub repo digest</a>.</li>
         <li><strong>Themes &amp; customizability:</strong> Open VSX theme browser, VS Code Theme JSON import, 100 KB sanitized custom CSS, typography/density, per-Bot accent tinting, and Match T3 Code theme. See <a href="/docs/themes/">Themes</a>.</li>
         <li><strong>MCP Store, T3 Labs MCP Gateway &amp; Templates:</strong> Curated catalog (<code>swk-tools/threebot-catalog</code>), <code>threebot-template-v2</code> sharing, and importers for MCP configs, sessions, OpenClaw, and Hermes Agent. See <a href="/docs/catalog-templates/">MCP Store &amp; Templates</a>.</li>
         <li><strong>Encrypted Vault &amp; Connected Apps:</strong> AES-256-GCM Vault filled through T3 secure requests, plus Gmail, Calendar, GitHub, Linear, Slack, Notion, and Stripe via <a href="https://executor.sh/" rel="noopener">Executor</a>.</li>
@@ -1009,9 +1022,10 @@ npm start</code></pre>
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>.</span>
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/count.js" defer></script>
 </body>
 </html>
 `;
@@ -1094,7 +1108,7 @@ ${allGuidesNav}
     <h1>${escapeHtml(doc.title)}</h1>
     ${ledeHtml ? `<p class="lede">${ledeHtml}</p>` : doc.summary ? `<p class="lede">${escapeHtml(doc.summary)}</p>` : ""}
     <div class="meta-links">
-      ${doc.slug === "catalog-templates" ? `<a class="btn" href="${SITE_ORIGIN}/catalog/">Browse the Catalog</a>\n      ` : ""}<a class="btn soft" href="/docs/">All docs</a>
+      ${doc.slug === "catalog-templates" ? `<a class="btn" href="${SITE_ORIGIN}/catalog/">Browse the Catalog</a>\n      ` : ""}${TASK_GUIDES.has(doc.slug) ? `<a class="btn" href="/#install">Install Threebot</a>\n      ` : ""}<a class="btn soft" href="/docs/">All docs</a>
       <a class="btn soft" href="${escapeHtml(sourceUrl)}" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
@@ -1106,9 +1120,10 @@ ${html}
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>.</span>
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/count.js" defer></script>
 </body>
 </html>
 `;

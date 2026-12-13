@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { Check, Copy, MessageSquareDot, MoreHorizontal, Reply, RotateCcw, SmilePlus, TextCursor, TextQuote, X } from "lucide-react";
+import { Check, Copy, Forward, MessageSquareDot, MoreHorizontal, Reply, RotateCcw, SmilePlus, TextCursor, TextQuote, X } from "lucide-react";
 import { copyText } from "../lib/t3";
 import { markThreadUnread, toggleReaction, toast, useApp } from "../store";
 import { MOBILE_CHAT_QUERY } from "../lib/chatBehavior";
@@ -8,6 +8,7 @@ import { sentenceAt } from "../lib/reply";
 import { EmojiPicker } from "./EmojiPicker";
 import "./ChatMessageActions.css";
 import { QuoteSelectionSheet } from "./QuoteSelectionSheet";
+import { useDraftLauncher } from "./MessageReviews";
 import { fullTime } from "../lib/messageTime";
 import { inBackSwipeZone } from "../lib/useEdgeSwipe";
 import { useT } from "../i18n";
@@ -77,6 +78,7 @@ function renderedMessageText(body: HTMLElement) {
 /** `onRevert` offers "Revert to here" on your own messages: a hover button on desktop, a menu item everywhere. */
 export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply, onCite, onRevert, side, children, className = "" }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onRevert?: () => void; side: "user" | "bot"; children: ReactNode; className?: string }) {
   const t = useT();
+  const draft = useDraftLauncher();
   const [position, setPosition] = useState<MenuAt | null>(null);
   const [selectionBar, setSelectionBar] = useState<{ style: CSSProperties; preview?: string } | null>(null);
   const [picking, setPicking] = useState(false);
@@ -414,6 +416,10 @@ export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply,
       {threadId && <div role="group" aria-label={t("chat.actions.conversationGroupAria")} className="chat-message-action-group">
         {onRevert && <button type="button" role="menuitem" aria-label={t("chat.revert.actionAria")} disabled={pending} onClick={revert}><RotateCcw size={20} aria-hidden="true" />{t("chat.revert.action")}</button>}
         {onReply && <><button type="button" role="menuitem" disabled={pending} onClick={reply}><Reply size={20} aria-hidden="true" />{t("chat.actions.reply")}</button><button type="button" role="menuitem" disabled={pending} onClick={openQuoteSheet}><TextQuote size={20} aria-hidden="true" />{t("chat.actions.quotePart")}</button></>}
+        {draft && itemId && text.trim() && onReply && <button type="button" role="menuitem" disabled={pending}
+          onClick={() => { const body = selectedText() || text; clearSelection(); close(); draft(itemId, body); }}>
+          <Forward size={20} aria-hidden="true" />{t("draft.forward")}
+        </button>}
         <button type="button" role="menuitem" aria-label={state === "unread-error" ? t("chat.actions.retryMarkUnreadAria") : t("chat.actions.markUnreadAria")} disabled={pending} onClick={markUnread}>
         <MessageSquareDot size={20} aria-hidden="true" />
         {state === "marking-unread" ? t("chat.actions.markingUnread") : state === "unread-error" ? t("chat.actions.retryMarkUnread") : t("chat.actions.markUnread")}

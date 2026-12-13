@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildOnce, entryChunk } from './support.mts';
+import { createTranslator } from '../../shared/i18n/format.mts';
+import es from '../../shared/i18n/locales/es.mts';
 const modules = ['botMessages','transcript','remarkBotLinks','navigation'].map(name=>fileURLToPath(new URL(`../src/lib/${name}.ts`,import.meta.url)));
 const bundle=await buildOnce({configFile:false,logLevel:'silent',plugins:[{name:'messages-test',resolveId:id=>id.endsWith('virtual:messages-test')?'\0messages-test':undefined,load:id=>id==='\0messages-test'?modules.map(path=>`export * from ${JSON.stringify(path)};`).join('\n'):undefined}],build:{ssr:'virtual:messages-test',write:false},ssr:{noExternal:true}});
 const entry=entryChunk(bundle);assert.ok(entry);
-const {shortToolName,botDelivery,botExchange,observedPeerStreak,parseThreadLink,buildEntries,workingPhrases,remarkBotLinks,navigationFor,navigationUrl,readNavigation,restoreNavigation}=await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
+const {shortToolName,botDelivery,botExchange,observedPeerStreak,parseThreadLink,buildEntries,describeActivity,withBackground,sameActivity,remarkBotLinks,navigationFor,navigationUrl,readNavigation,restoreNavigation}=await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
 const at='2026-10-30T01:00:00Z';
 const bot={slug:'alpha',name:'Alpha',mainThreadId:'a',color:'teal',shape:'blob',workspaceRoot:'/alpha'};
 const other={...bot,slug:'beta',name:'Beta',mainThreadId:'b'};
@@ -69,12 +71,81 @@ test('a question still waiting for an answer stays at the end, below what the Bo
  const requests={'open-request':{id:'open-request',kind:'user-input',status:'pending'},'done-request':{id:'done-request',kind:'user-input',status:'resolved'}};
  assert.deepEqual(buildEntries([asked,answeredQ,after],{...ctx,requests}).filter(e=>e.kind!=='date').map(e=>e.id),['answered','after','asked']);
 });
+test('activity after an app notice stays in the chat language and prefers live work in this run',()=>{
+ const t=createTranslator('es',es);
+ const notice=item({type:'system_notice',status:'completed',ordinal:8});
+ const app=item({toolName:'mcp__executor__execute',status:'running',ordinal:6});
+ const stale=item({type:'web_search',status:'running',ordinal:5});
+ const otherRun=item({runId:'other',type:'reasoning',status:'running',ordinal:9});
+ // One truthful label, never a rotating list of filler phrases.
+ assert.equal(t(describeActivity({items:[notice,otherRun],run:run()}).key),'Pensando');
+ assert.equal(t(describeActivity({items:[notice,stale,otherRun,app],run:run()}).key),'Usando una aplicación conectada');
+ assert.equal(t(describeActivity({items:[notice,stale],run:run()}).key),'Buscando en la web');
+});
 test('Executor activity keeps its connected-app identity across runtime namespaces',()=>{
  for(const toolName of ['mcp__executor__execute','mcp__executor__search','executor.call','executor.describe']){
-  assert.deepEqual(workingPhrases([item({toolName,status:'running'})],'run'),['Working in a connected app']);
+  assert.equal(describeActivity({items:[item({toolName,status:'running'})],run:run()}).key,'chat.activity.app');
  }
- assert.ok(workingPhrases([item({toolName:'web_search',status:'running'})],'run').includes('Searching the web'));
- assert.ok(workingPhrases([item({toolName:'preview_snapshot',status:'running'})],'run').includes('Working on your computer'));
+ assert.equal(describeActivity({items:[item({toolName:'web_search',status:'running'})],run:run()}).key,'chat.activity.web');
+ assert.equal(describeActivity({items:[item({toolName:'preview_snapshot',status:'running'})],run:run()}).key,'chat.activity.computer');
+ assert.equal(describeActivity({items:[item({toolName:'some_new_tool',status:'running'})],run:run()}).key,'chat.activity.tool');
+});
+const run=(fields={})=>({id:'run',ordinal:1,status:'running',requestedAt:at,startedAt:at,completedAt:null,modelSelection:{instanceId:'i',model:'m'},...fields});
+test('the activity line names the live step and folds repeated steps for details',()=>{
+ const items=[
+  item({id:'think',type:'reasoning',status:'completed',ordinal:1}),
+  item({id:'c1',type:'command_execution',title:'npm test --secret-flag',status:'completed',ordinal:2}),
+  item({id:'c2',type:'command_execution',title:'npm test --secret-flag',status:'completed',ordinal:3}),
+  item({id:'f1',type:'file_change',fileName:'/alpha/src/app.tsx',status:'completed',ordinal:4}),
+  item({id:'w1',type:'web_search',status:'running',ordinal:5}),
+  item({id:'other',runId:'older',type:'file_change',fileName:'/alpha/x.md',status:'running',ordinal:6}),
+ ];
+ const quiet=describeActivity({items,run:run()});
+ assert.equal(quiet.phase,'working');
+ assert.equal(quiet.key,'chat.activity.web');
+ assert.equal(quiet.startedAt,at);
+ // Finished thinking is not a step; two identical commands fold into one row; the older run is not here.
+ assert.deepEqual(quiet.steps.map(s=>[s.key,s.state,s.count,s.detail]),[
+  ['chat.activity.commands','done',2,null],
+  ['chat.activity.code','done',1,'app.tsx'],
+  ['chat.activity.web','running',1,null],
+ ]);
+ // Tool titles show in details only when tool activity is on; the collapsed label is a key either way.
+ const verbose=describeActivity({items,run:run(),toolDetails:true});
+ assert.equal(verbose.steps[0].detail,'npm test --secret-flag');
+ assert.equal(verbose.key,'chat.activity.web');
+ assert.equal(describeActivity({items:[],run:run()}).key,'chat.activity.thinking');
+ assert.equal(describeActivity({items:[item({type:'assistant_message',status:'inProgress'})],run:run()}).key,'chat.activity.writing');
+});
+test('run transitions, the user, the connection and helpers each say what is true',()=>{
+ const helper=item({id:'h',type:'subagent',subagentId:'agent-1',title:'Check the logs',progress:'Reading   build output',status:'running',runId:'older'});
+ assert.equal(describeActivity({items:[],run:null}),null,'an idle chat says nothing');
+ assert.equal(describeActivity({items:[],run:run({status:'preparing'})}).key,'chat.streaming.preparing');
+ assert.equal(describeActivity({items:[],run:run({status:'starting'})}).phase,'preparing');
+ assert.equal(describeActivity({items:[],run:run({status:'waiting'})}).key,'chat.activity.paused');
+ assert.equal(describeActivity({items:[helper],run:run({status:'waiting'})}).key,'chat.activity.helper');
+ const waiting=describeActivity({items:[],run:run(),pendingRequest:true});
+ assert.deepEqual([waiting.phase,waiting.key],['waiting-user','chat.status.waiting']);
+ // A saved copy or a lost connection never claims the run is moving, nor names its helpers.
+ const offline=describeActivity({items:[helper],run:run(),offline:true});
+ assert.deepEqual([offline.phase,offline.key,offline.helpers.length],['offline','chat.activity.offline',0]);
+ assert.equal(describeActivity({items:[],run:run(),stale:true}).phase,'catching-up');
+ assert.equal(describeActivity({items:[],run:null,stale:true}),null);
+ // Helpers outlive the run that started them.
+ const after=describeActivity({items:[helper,{...helper,id:'h-record'}],run:null});
+ assert.deepEqual([after.phase,after.key],['background','chat.activity.background']);
+ assert.deepEqual(after.helpers,[{id:'agent-1',title:'Check the logs',progress:'Reading build output'}]);
+});
+test('background work comes only from the runtime and only adds to a live line',()=>{
+ assert.equal(withBackground(null,false),null);
+ assert.equal(withBackground(null,true).phase,'background');
+ const working=describeActivity({items:[],run:run()});
+ assert.equal(withBackground(working,true).background,true);
+ assert.equal(withBackground(working,false),working);
+ const offline=describeActivity({items:[],run:run(),offline:true});
+ assert.equal(withBackground(offline,true).background,false);
+ assert.ok(sameActivity(describeActivity({items:[],run:run()}),describeActivity({items:[],run:run()})));
+ assert.ok(!sameActivity(working,withBackground(working,true)));
 });
 test('exchange includes actual messages in both directions and excludes summaries and duplicates',()=>{
  const outgoing=sent();

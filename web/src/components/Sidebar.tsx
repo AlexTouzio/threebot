@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
-import { Archive, ArrowLeftRight, Bot as BotIcon, BriefcaseBusiness, FolderKanban, CircleCheck, ArrowUp, ArrowDown, RotateCcw, Check, ChevronDown, ChevronRight, ChevronUp, CloudDownload, Copy, Ellipsis, EyeOff, Eye, Folder, FolderInput, FolderPlus, Gauge, LayoutGrid, ListChecks, LogOut, MailOpen, PanelLeftClose, PanelLeftOpen, Paperclip, Pencil, Pin, PinOff, Plus, Search, Send, Settings as SettingsIcon, Smartphone, Sparkles, Star, Trash2, Users, WandSparkles, Map as MapIcon } from "lucide-react";
+import { Archive, ArrowLeftRight, Bot as BotIcon, BriefcaseBusiness, Clock, CircleCheck, ArrowUp, ArrowDown, RotateCcw, Check, ChevronDown, ChevronRight, ChevronUp, CloudDownload, Copy, Ellipsis, EyeOff, Eye, Folder, FolderInput, FolderPlus, Gauge, LayoutGrid, ListChecks, LogOut, MailOpen, PanelLeftClose, PanelLeftOpen, Paperclip, Pencil, Pin, PinOff, Plus, Search, Send, Settings as SettingsIcon, Smartphone, Sparkles, Star, Trash2, Users, WandSparkles } from "lucide-react";
 import { useWorkRows } from "./useWorkOverview";
 import { needsYouCount } from "../lib/workOverview";
 import { ProfileSwitcher } from "./ProfileSwitcher";
@@ -12,8 +12,8 @@ import { useUsagePeak } from "./useUsagePeak";
 import { openUpdates, useUpdateNotice } from "./updates";
 import { optionalView } from "./optionalView";
 import { SidebarReminders } from "./SidebarReminders";
-import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openApps, openDialog, openProjects, prefetchBotThread, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";
-import { followBoard, isOpenTask, useBoard } from "../lib/projects";
+import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openApps, openDialog, prefetchBotThread, saveSettings, select, setDetailsOpen, setSidebarCompact, toast, updateBot, useApp, type BotStatus, openWork } from "../store";
+import { appendPrompt } from "../lib/chatDrafts";
 import { copyText } from "../lib/t3";
 import { api, signOutTarget } from "../lib/api";
 import { RoomsCompact, RoomsSection } from "./Rooms";
@@ -93,7 +93,6 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     const key = botMainThreadKey(bot), thread = mainThread(bot);
     return key ? threadDot(thread, { viewed: chatOnScreen(surface, bot, key, { visible: documentVisible, narrow: wide }), quiet: !!thread && quietRoutinePass(thread) }) : null;
   };
-  const projectsOn = useProjectsOn();
   const shortcutsActive = useGlobalShortcutsActive();
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick((v) => v + 1), 30_000); return () => clearInterval(timer); }, []);
@@ -166,14 +165,26 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     finally { setSectionBusy(false); }
   };
 
-  /** One button for both: the choice between a Bot and a Room happens here, not in two pluses. */
   const openCreate = (event: { currentTarget: HTMLButtonElement }) => {
     const rect = event.currentTarget.getBoundingClientRect();
-    setMenu({ x: rect.left, y: rect.bottom + 6, items: [
-      { label: t("nav.newBot"), icon: <BotIcon size={14} />, detail: t("nav.newBotDetail"), onSelect: () => openDialog("new-bot") },
-      { label: "Browse Templates", icon: <Sparkles size={14} />, detail: "Start from a ready-made Bot", onSelect: () => openDialog("templates") },
-      { label: t("nav.newRoom"), icon: <Users size={14} />, detail: t("nav.newRoomDetail"), onSelect: () => openDialog({ kind: "room" }) },
-    ] });
+    const routineBots = [...pinned, ...groups.flatMap(group => group.bots)].filter(bot => bot.mainThreadId);
+    const startRoutine = (bot: Bot) => {
+      appendPrompt(bot, t("bots.routines.createPrompt"));
+      select(bot.slug);
+      setDetailsOpen(false);
+    };
+    const items: MenuItem[] = [
+      { label: t("nav.newBot"), icon: <BotIcon size={15} />, onSelect: () => openDialog("new-bot") },
+      { label: t("nav.newRoom"), icon: <Users size={15} />, onSelect: () => openDialog({ kind: "room" }) },
+    ];
+    if (routineBots.length) items.push({
+      label: t("bots.routines.newAria"), icon: <Clock size={15} />,
+      ...(routineBots.length === 1
+        ? { detail: routineBots[0].name, onSelect: () => startRoutine(routineBots[0]) }
+        : { items: routineBots.map(bot => ({ label: bot.name, onSelect: () => startRoutine(bot) })) }),
+    });
+    items.push("divider", { label: t("nav.templates"), icon: <Sparkles size={15} />, onSelect: () => openDialog("templates") });
+    setMenu({ x: rect.left, y: rect.bottom + 6, items });
   };
 
   const openMenu = (e: MenuPoint, bot: Bot) => {
@@ -284,6 +295,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     </div>
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4">
       <div className="flex justify-center"><ProfileSwitcher /></div>
+      <div className="flex justify-center"><RoundButton title={t("common.create")} aria-label={t("common.create")} aria-haspopup="menu" onClick={openCreate}><Plus size={17} /></RoundButton></div>
       <WorkRow compact current={page === "work"} />
       {[pinned, ...groups.map((g) => g.bots)].filter((group) => group.length).map((group, index) => <div key={index} className="flex flex-col items-center gap-2 border-b border-line py-3 last:border-0">{group.map((bot) => {
         const status = botStatus(bot);
@@ -310,7 +322,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
         {wide
           ? <button className="mobile-account grid size-11 place-items-center rounded-full border border-line bg-elevated text-[18px] font-semibold" aria-label={t("nav.settings")} onClick={() => { useApp.setState({ settingsPane: "overview" }); openDialog("settings"); }}>{(settings?.userName || t("common.you"))[0].toUpperCase()}</button>
           : <>
-              <RoundButton className="new-bot-button" onClick={openCreate} title={t("common.create")} aria-label={t("common.create")} aria-haspopup="menu"><Plus size={16} /></RoundButton>
+              <button type="button" className="new-bot-button inline-flex h-8 min-w-0 items-center gap-1 rounded-full bg-pill px-3 text-[13px] font-medium text-pill-fg hover:opacity-90" onClick={openCreate} aria-haspopup="menu"><Plus className="shrink-0" size={15} /><span className="truncate">{t("common.create")}</span></button>
               <RoundButton ref={sidebarToggleRef} className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" onClick={() => setSidebarCompact(true)} title={shortcutsActive ? t("nav.collapseSidebarShortcut", { shortcut: "⌘B" }) : t("nav.collapseSidebar")} aria-label={t("nav.collapseSidebar")} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined}><PanelLeftClose size={16} /></RoundButton>
             </>}
       </div>
@@ -318,12 +330,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       {wide && attention && <button className="mobile-attention pop-in" aria-label={attention === "above" ? t("nav.jumpToAttentionAbove") : t("nav.jumpToAttentionBelow")} onClick={jumpToAttention}>{t("nav.needsAttention")}{attention === "above" ? <ChevronUp size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}</button>}
 
       <div ref={list} onScroll={wide ? measureAttention : undefined} className="bot-list scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        <NeedsYouRow large={wide} />
-        <div className={clsx("mb-1 grid gap-1", projectsOn && "grid-cols-2")}>
-          {projectsOn && <ProjectsRow large={wide} current={page === "projects"} short />}
-          <MapRow large={wide} current={page === "map"} />
-          <WorkRow large={wide} current={page === "work"} />
-        </div>
+        <WorkRow large={wide} current={page === "work"} />
         {pinned.length > 0 && (
           <div {...dropProps("pinned", { pinned: true })} className={clsx("pinned-bots flex flex-wrap gap-1 rounded-[10px] px-1 pt-1 pb-3", dropZone === "pinned" && "bg-hover")}>
             {pinned.map((b) => {
@@ -384,7 +391,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
               {t("nav.createFirstBot")}
             </button>
             <button onClick={() => openDialog("templates")} className="mt-2 block w-full rounded-xl border border-line py-2 text-fg hover:bg-hover">
-              Browse Templates
+              {t("nav.templates")}
             </button>
           </div>
         )}
@@ -404,7 +411,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       {wide ? <div className="mobile-home-toolbar flex shrink-0 items-center gap-3 px-4 py-3">
         <RoundButton className="size-11" onClick={openApps} aria-label={t("nav.apps")}><LayoutGrid size={21} /></RoundButton>
         <UpdateButton large className="me-auto" />
-        <button className="mobile-new-bot" onClick={openCreate} aria-label={t("common.create")}><Plus size={20} aria-hidden="true" /> {t("common.new")}</button>
+        <button className="mobile-new-bot" onClick={openCreate} aria-label={t("common.create")} aria-haspopup="menu"><Plus size={20} aria-hidden="true" /> {t("common.create")}</button>
       </div> : <AccountRow />}
       {dragged && <div ref={dragCard} aria-hidden="true" className="fixed top-0 -left-[200px] flex w-24 flex-col items-center gap-2 rounded-2xl border border-line bg-elevated px-2 py-3">
         <Avatar shape={dragged.shape} color={dragged.color} material={dragged.material} picture={dragged.avatarImage} petdex={dragged.avatarPetdex} size={56} still />
@@ -420,52 +427,17 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
 }
 
 /** The way to the Projects page, with the count of open to-dos once the board has loaded. */
-function ProjectsRow({ large, current, short = false }: { large: boolean; current: boolean; short?: boolean }) {
-  const t = useT();
-  // Following the board here keeps the count live while the app is open.
-  useEffect(() => followBoard(), []);
-  const open = useBoard((s) => (s.status === "ready" ? Object.values(s.items).filter(isOpenTask).length : null));
-  return (
-    <button onClick={() => openProjects()} aria-current={current ? "page" : undefined} className={clsx("projects-nav flex w-full min-w-0 items-center gap-3 rounded-[10px] px-2 text-left transition-colors", large ? "py-[9px]" : "py-[7px]", current ? "bg-active" : "hover:bg-hover")}>
-      <span className={clsx("grid shrink-0 place-items-center rounded-[12px] border border-line text-muted", large ? "size-11" : "size-9")}><FolderKanban size={large ? 20 : 17} /></span>
-      <span className="min-w-0 flex-1"><span className="block truncate text-[13.5px] leading-5">{t("nav.projects")}</span><span className="block truncate text-[12.5px] leading-[18px] text-muted">{open === null ? (short ? t("nav.projectsShortDesc") : t("nav.projectsDesc")) : open ? (short ? `${open}` : t("projects.openTodosCount", { count: open })) : t("nav.projectsOpenTodos", { count: 0 })}</span></span>
-    </button>
-  );
-}
-
-/** Shown only while something waits on the user; the compact sidebar puts the count on Work instead. */
-function NeedsYouRow({ large }: { large: boolean }) {
-  const t = useT();
-  const shortcutsActive = useGlobalShortcutsActive();
-  const count = needsYouCount(useWorkRows());
-  if (!count) return null;
-  return <button type="button" onClick={openWork} aria-label={t("nav.needsYouAria", { count })} aria-keyshortcuts={shortcutsActive ? "Meta+I Control+I" : undefined}
-    className={clsx("mb-1 flex min-w-0 items-center gap-2 rounded-[10px] bg-attention/15 px-3 text-left font-medium text-attention hover:bg-attention/20", large ? "mx-2 min-h-11 w-[calc(100%-16px)] text-[15px]" : "min-h-9 w-full text-[13.5px]")}>
-    <span className="size-2 shrink-0 rounded-full bg-attention" aria-hidden="true" />
-    <span className="min-w-0 flex-1 truncate">{t("nav.needsYou")} · <span className="tabular-nums">{count}</span></span>
-  </button>;
-}
-
 function WorkRow({ large, compact, current }: { large?: boolean; compact?: boolean; current: boolean }) {
   const t = useT();
   const count = needsYouCount(useWorkRows());
-  return <button type="button" onClick={openWork} aria-label={t("nav.work")} aria-description={count ? t("nav.workWaitingCount", { count }) : undefined} title={compact ? t("nav.work") : undefined} aria-current={current ? "page" : undefined}
-    className={clsx("relative flex min-w-0 items-center rounded-[10px] text-left transition-colors", compact ? "mt-2 size-[54px] justify-center" : "col-span-full w-full gap-3 px-2", !compact && (large ? "py-[9px]" : "py-[7px]"), current ? "bg-active" : "hover:bg-hover")}>
-    <span className={clsx("grid shrink-0 place-items-center rounded-[12px] text-muted", !compact && "border border-line", large ? "size-11" : "size-9")}><BriefcaseBusiness size={large ? 20 : 17} aria-hidden="true" /></span>
+  const shortcuts = useGlobalShortcutsActive();
+  return <button type="button" onClick={openWork} aria-keyshortcuts={shortcuts ? "Meta+I Control+I" : undefined} aria-label={t("nav.work")} aria-description={count ? t("nav.workWaitingCount", { count }) : undefined} title={compact ? t("nav.work") : undefined} aria-current={current ? "page" : undefined}
+    className={clsx("relative flex min-w-0 items-center rounded-[10px] text-left transition-colors", compact ? "mt-2 size-[54px] justify-center" : "mb-1 w-full gap-3 px-2", !compact && (large ? "py-[9px]" : "py-[7px]"), current ? "bg-active" : "hover:bg-hover")}>
+    <span className={clsx("grid shrink-0 place-items-center rounded-[12px] text-muted", large ? "size-11" : "size-9")}><BriefcaseBusiness size={large ? 20 : 17} aria-hidden="true" /></span>
     {!compact && <span className="min-w-0 flex-1 text-[13.5px]">{t("nav.work")}</span>}
+    {!compact && count > 0 && <span className="truncate rounded-full bg-attention/15 px-2.5 py-1 text-[12px] font-medium text-attention">{t("nav.needsYou")} · {count}</span>}
     {compact && count > 0 && <span className="absolute top-0 right-0 min-w-5 rounded-full bg-attention px-1 py-0.5 text-center text-[11px] font-semibold leading-4 text-app" aria-hidden="true">{count}</span>}
   </button>;
-}
-
-function MapRow({ large, current }: { large: boolean; current: boolean }) {
-  const t = useT();
-  const count = useApp((s) => Object.values(s.bots).filter((bot) => !bot.hidden).length);
-  return (
-    <button type="button" onClick={openBotMap} aria-current={current ? "page" : undefined} className={clsx("projects-nav flex w-full min-w-0 items-center gap-3 rounded-[10px] px-2 text-left transition-colors", large ? "py-[9px]" : "py-[7px]", current ? "bg-active" : "hover:bg-hover")}>
-      <span className={clsx("grid shrink-0 place-items-center rounded-[12px] border border-line text-muted", large ? "size-11" : "size-9")}><MapIcon size={large ? 20 : 17} aria-hidden="true" /></span>
-      <span className="min-w-0 flex-1"><span className="block truncate text-[13.5px] leading-5">{t("nav.botMap")}</span><span className="block truncate text-[12.5px] leading-[18px] text-muted">{t("nav.botMapCount", { count })}</span></span>
-    </button>
-  );
 }
 
 function SemanticDot({ dot, className }: { dot: NotificationDot; className?: string }) {
@@ -545,9 +517,6 @@ function AccountRow({ compact = false }: { compact?: boolean }) {
         </span>
         {!compact && <span className="truncate text-[13.5px]">{name}</span>}
       </button>
-      {!compact && <RoundButton className="sidebar-apps-btn" onClick={openApps} title={t("nav.apps")} aria-label={t("nav.apps")}>
-        <LayoutGrid size={15} />
-      </RoundButton>}
       {!compact && <UpdateButton />}
       {menu && <AccountMenu {...menu} onClose={() => setMenu(null)} />}
     </div>
@@ -658,19 +627,7 @@ function lifecycleItems(thread: ThreadShell | undefined, t: TranslateFn): MenuIt
 /** Mounted only while open, so usage is read when asked for rather than for the whole session. */
 function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => void }) {
   const t = useT();
-  const projectsOn = useProjectsOn();
   const usagePeak = useUsagePeak();
-  const workspaceSubmenu: MenuItem = {
-    label: t("common.more"),
-    icon: <Ellipsis size={14} />,
-    items: [
-      { label: t("nav.work"), icon: <BriefcaseBusiness size={14} />, onSelect: openWork },
-      { label: t("nav.botMap"), icon: <MapIcon size={14} />, onSelect: openBotMap },
-      ...(projectsOn ? [{ label: t("nav.projects"), icon: <FolderKanban size={14} />, onSelect: () => openProjects() }] : []),
-      { label: "Browse Templates", icon: <Sparkles size={14} />, onSelect: () => openDialog("templates") },
-      { label: t("nav.newRoom"), icon: <Users size={14} />, onSelect: () => openDialog({ kind: "room" }) },
-    ],
-  };
   return (
     <Menu
       x={x}
@@ -682,7 +639,6 @@ function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => v
         { label: t("nav.apps"), icon: <LayoutGrid size={14} />, onSelect: openApps },
         { label: t("nav.getMobileApp"), icon: <Smartphone size={14} />, onSelect: () => openDialog("mobile") },
         { label: t("settings.updates.whatsNew"), icon: <Sparkles size={14} />, onSelect: () => window.dispatchEvent(new Event("threebot:open-whats-new")) },
-        workspaceSubmenu,
         "divider",
         {
           label: t("common.signOut"),

@@ -135,3 +135,20 @@ The endpoint is yours, and the provider decides what it does with the text. Some
 ## Petdex avatars
 
 Threebot contacts Petdex only from your browser, and only while you use the Petdex tab of the avatar editor. Opening that tab downloads Petdex's pet list from `https://petdex.dev/api/manifest` (about 2 MB, once per page load) so you can search it; picking a pet downloads that one pet's sprite sheet from `assets.petdex.dev`. Both downloads carry no cookies and no referrer. The Threebot gateway never contacts Petdex: it stores a small copy of the picked pet with the Bot, so showing the avatar later never contacts Petdex again.
+
+## Optional gateway delivery for reviewed drafts
+
+The gateway saves reviewed messages, recipient details, the sender shown on the review screen and any delivery receipts in `threebot.db`. The [draft limits](docs/self-hosting.md#optional-gateway-delivery-for-reviewed-drafts) apply per conversation. Backups of this database include that content.
+
+By default, you open a prepared email or SMS in your device’s mail or messaging app and send it there. If you enable gateway delivery, choosing **Send** shares the sender, recipient details and message with Resend for email or Twilio for SMS. The gateway reads API credentials from its environment. Those credentials stay out of drafts, receipts and the browser.
+
+## The threebot.dev website
+
+This is about the public website only, not the app. The app never loads it: a Threebot gateway serves its own copy of the landing page, and that copy sends nothing.
+
+Pages on `https://threebot.dev` count visits in aggregate, with a small first-party script (`/welcome/img/count.js`). For each page load it sends one count, and at most one more for each of these actions: copying an install command, following a link from another page to the install steps on the home page, clicking an app download link, and clicking through to the GitHub repository.
+
+- **What is sent:** exactly `{"event", "page", "source"}`, each a value from a fixed list. `event` is `view`, `install_copy`, `install_link`, `download` or `github`. `page` is a group such as `home`, `docs`, `phone`, `mobile`, `routines`, `digest`, `hosting`, `compare`, `catalog`, `roadmap` or `other`. `source` is where the visit came from, worked out in your browser from the referring site or an allowlisted `utm_source`, such as `google`, `chatgpt`, `github`, `direct` or `other`.
+- **What is never sent:** cookies, IDs, the page address or query, the referring address, anything you type, or credentials. The request carries no referrer and nothing is stored in your browser, so two visits can't be linked.
+- **Where it goes:** a `POST` to `https://events.swk.tools/v1/count`, a counter run by the Threebot maintainer alongside `stats.swk.tools`, with its own separate database for these counts.
+- **Turned off** when your browser sends Do Not Track or Global Privacy Control, inside frames, and on any other address, including your own Threebot and local copies.

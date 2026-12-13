@@ -49,10 +49,13 @@ test("a -32601 is cached: the feature reads unsupported, T3 isn't asked again un
   await assert.rejects(cache.guard("workflows", async () => { throw new Error("database busy"); }), /database busy/);
   assert.equal(cache.get("workflows"), "unknown", "a failure inside T3 says nothing about support");
   // A feature that ships with another follows it until it's used itself.
+  cache.set("providerUsageLimits", "unsupported");
+  assert.equal(cache.get("consumeResetCredit"), "unsupported");
+  cache.fromDescriptor({ consumeResetCredit: true, guestShare: "yes", routineGateScript: true });
+  assert.equal(cache.get("consumeResetCredit"), "unsupported", "a cached refusal outranks a descriptor's claim");
+  // Sign-in doesn't follow the install list: T3 Code 0.1.15 has provider.auth.* without provider.install.list.
   cache.set("providerInstall", "unsupported");
-  assert.equal(cache.get("providerAuth"), "unsupported");
-  cache.fromDescriptor({ providerAuth: true, guestShare: "yes", routineGateScript: true });
-  assert.equal(cache.get("providerAuth"), "unsupported", "a cached refusal outranks a descriptor's claim");
+  assert.equal(cache.get("providerAuth"), "unknown");
   assert.equal(cache.get("guestShare"), "unknown", "only `true` declares a feature");
   assert.equal(cache.get("routineGateScript"), "unknown", "T3 advertises scheduledTaskGateScripts, not routineGateScript");
   cache.fromDescriptor({ scheduledTaskGateScripts: true });
@@ -69,7 +72,7 @@ test("features({ probe }) asks each probe once, in parallel, and an older T3 jus
   assert.equal(features.mcpGateway, "supported");
   assert.equal(features.hostResources, "supported");
   assert.equal(features.providerInstall, "unsupported");
-  assert.equal(features.providerAuth, "unsupported", "implied by providerInstall");
+  assert.equal(features.providerAuth, "unknown", "not implied by providerInstall: detected on first use");
   assert.equal(features.mcpApps, "supported", "declared by the descriptor");
   assert.equal(features.threadTags, "unknown", "no probe: detected on first use");
   const count = asked.length;
@@ -81,7 +84,7 @@ test("features({ probe }) asks each probe once, in parallel, and an older T3 jus
 });
 
 test("the provider auth state machine moves forward only and stops once finished", () => {
-  const start: ProviderAuthSession = { id: "s", provider: "codex", status: "starting", step: null, error: null, updatedAt: 0 };
+  const start: ProviderAuthSession = { id: "s", provider: "codex", instanceId: "codex", status: "starting", step: null, error: null, methods: [], updatedAt: 0 };
   const key: ProviderAuthStep = { kind: "api-key", label: "OpenAI API key", helpUrl: null };
   assert.equal(providerAuthTransition(start, { type: "respond" }), start, "nothing was asked yet");
   const waiting = providerAuthTransition(start, { type: "step", step: key }, 1);

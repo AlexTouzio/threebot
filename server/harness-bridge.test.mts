@@ -3,6 +3,7 @@ import { lstat, mkdtemp, readFile, readlink, rm, symlink, writeFile, mkdir } fro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { createBotWorkspace, type BotWorkspaceDeps } from "./bot-workspace.mts";
 import { antigravityBridgeStatus, antigravityConfigPath, installAntigravityBridge, syncT3AntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
 
 async function fixture() {
@@ -96,6 +97,48 @@ test("the gateway puts the bridge in each T3 Antigravity profile, keeping other 
   const moved = await syncT3AntigravityBridge({ ...options, bridgePath: "/new/threebot-mcp-bridge.mts" });
   assert.deepEqual(moved.changed, [profile("a"), profile("b")]);
   await rm(root, { recursive: true, force: true });
+});
+
+test("the gateway replaces a versioned Node command with the stable PATH entry", async (t) => {
+  const { root, t3StateDir, profile, read } = await t3Fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bin = path.join(root, "bin");
+  const kegBin = path.join(root, "Cellar", "node", "26.0.0", "bin");
+  const node = process.platform === "win32" ? "node.exe" : "node";
+  const kegNode = path.join(kegBin, node);
+  const configPath = profile("default");
+  await mkdir(kegBin, { recursive: true });
+  await writeFile(kegNode, "");
+  await symlink(kegBin, bin, "junction");
+  await mkdir(path.dirname(configPath), { recursive: true });
+  await writeFile(configPath, JSON.stringify({ mcpServers: { threebot: { command: kegNode } } }));
+
+  const { execPath, env } = process;
+  t.after(() => { process.execPath = execPath; process.env = env; });
+  process.execPath = kegNode;
+  process.env = { ...env, PATH: bin, T3_STATE_DIR: t3StateDir, THREEBOT_ALLOW_GLOBAL_CONFIG: "0" };
+  const botsRoot = path.join(root, "bots");
+  const workspace = createBotWorkspace({
+    here: root, dataRoot: root, appDir: root, botsRoot, vaultKeyFile: path.join(root, "vault.key"),
+    botMcpUrl: "http://127.0.0.1/mcp/bot", botMcpToken: "test-token",
+    db: { getMeta: (_key: string): string | null => null }, executorLabOn: async (): Promise<boolean> => false,
+  } as BotWorkspaceDeps);
+  const botDir = path.join(botsRoot, "example");
+  await mkdir(botDir, { recursive: true });
+  const expected = {
+    command: path.join(bin, node), args: [path.join(root, "threebot-mcp-bridge.mts")],
+  };
+  await workspace.writeMcpConfig(botDir, "example");
+  assert.deepEqual((await read(configPath)).mcpServers.threebot, expected);
+
+  const newKegBin = path.join(root, "Cellar", "node", "26.1.0", "bin");
+  await mkdir(newKegBin, { recursive: true });
+  await writeFile(path.join(newKegBin, node), "");
+  await rm(bin, { recursive: true });
+  await symlink(newKegBin, bin, "junction");
+  await rm(kegNode);
+  await workspace.writeMcpConfig(botDir, "example");
+  assert.deepEqual((await read(configPath)).mcpServers.threebot, expected);
 });
 
 test("a profile linked to ~/.gemini is written through the link, and an empty one is linked like T3 does", { skip: process.platform === "win32" }, async () => {

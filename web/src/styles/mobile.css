@@ -8,6 +8,8 @@
     inset: var(--app-top, 0px) 0 auto;
     height: var(--app-height, 100%);
   }
+  /* Full-screen Details and setup belong inside the padded root, including above a keyboard. */
+  .app-shell { position: relative; }
   /* The keyboard covers the home indicator: the composer sits right on the keyboard. */
   html[data-keyboard] #root { padding-bottom: 0; }
   /* 16px inputs stop iOS and Android from zooming in on focus. */
@@ -27,7 +29,6 @@
 }
 .mobile-home .sidebar-header > * { pointer-events: auto; }
 .mobile-home .mobile-account { width: 44px; height: 44px; font-size: 17px; color: var(--fg-muted); border-color: var(--border-strong); }
-.mobile-home .new-bot-button { width: 44px; height: 44px; background: var(--bg-elevated); border-color: var(--border-strong); color: var(--fg); }
 .mobile-home .bot-list { padding: 66px 0 12px; }
 .mobile-home .pinned-bots { justify-content: center; gap: 44px; padding: 22px 16px 26px; }
 .mobile-home .pinned-bot { width: 100px; padding: 0; gap: 10px; background: transparent; }
@@ -64,9 +65,9 @@
   /* The actions sit in the header's row instead of floating over it, so a long Bot name truncates before them. */
   .chat-title { height: 42px; min-width: 0; max-width: none; flex: 0 1 auto; padding-left: 9px; gap: 9px; background: var(--bg-elevated); }
   .chat-header .chat-header-actions { position: static; margin-left: auto; flex-shrink: 0; }
-  .chat-title > span:last-child { font-size: 17px; }
-  .chat-header .chat-computer { width: 42px; height: 42px; border: 1px solid var(--border-strong); background: var(--bg-elevated); }
-  .chat-header [data-details-toggle] { display: none; }
+  .chat-title-text { font-size: 17px; }
+  .chat-header .chat-actions { width: 44px; height: 44px; border: 1px solid var(--border-strong); background: var(--bg-elevated); }
+  .chat-header .computer-return { width: 44px; height: 44px; }
   .chat-messages { padding: 82px 16px 24px; }
   .chat-view .bubble { font-size: 17px; line-height: 25px; padding: 10px 14px; border-radius: 21px; max-width: 90%; }
   .chat-view .stack-left { gap: 7px; }
@@ -90,7 +91,8 @@
   .details-profile-mobile-hidden { display: none; }
   .details-profile > button:nth-child(2) { margin-top: 18px; font-size: 23px; font-weight: 600; }
   .details-profile .profile-edit { display: inline-flex; height: 38px; font-size: 16px; }
-  .details-tabs { display: none; }
+  .routine-page .details-tabs { display: none; }
+  .details-tabs button { min-height: 44px; min-width: 44px; }
   .profile-actions { display: block; }
   .profile-routines .routine-section { display: none; }
   .details-skills { display: none; }
@@ -142,7 +144,7 @@
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .bot-details { width: 100% !important; } }
 
-@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .usage-legend { grid-template-columns: minmax(0, 1fr); } .usage-prov { grid-template-columns: 26px minmax(0, 1fr) 44px; } .usage-prov .usage-bar { grid-column: 2 / 4; grid-row: 2; } }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .usage-legend { grid-template-columns: minmax(0, 1fr); } .usage-prov { grid-template-columns: 26px minmax(0, 1fr) 44px; } .usage-prov .usage-bar { grid-column: 2 / 4; grid-row: 2; } .usage-prov .usage-name { white-space: normal; flex-wrap: wrap; } .usage-prov .usage-name-text { overflow-wrap: anywhere; } .usage-prov .usage-reset { white-space: normal; } }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   /* The search and Refresh share one row: the field takes what is left, both stay 44px tall. */
@@ -378,7 +380,7 @@
   .app-shell > main,
   .app-shell .mobile-home,
   .app-shell :is(main, .mobile-home) .overflow-y-auto { touch-action: pan-y pinch-zoom; }
-  .app-shell[data-edge-swipe] { position: relative; overflow: hidden; }
+  .app-shell[data-edge-swipe] { overflow: hidden; }
   .app-shell[data-edge-swipe="back"] > main {
     position: relative; z-index: 2; transform: translateX(var(--edge-offset, 0px)); will-change: transform;
     box-shadow: -10px 0 28px rgb(0 0 0 / calc(.28 * (1 - var(--edge-progress, 0))));

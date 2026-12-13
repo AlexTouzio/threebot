@@ -1,9 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, FolderKanban, Info, LayoutGrid, Library, Link2, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
+import { Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, FolderKanban, Info, LayoutGrid, Library, Link2, Monitor, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { Modal } from "./ui";
 import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, saveSettings, selectThread, setBotModel, setDetailsOpen, setSidebarCompact, showRoom, startSideChat, toast, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
+import { appendPrompt } from "../lib/chatDrafts";
+import { botScopedKey } from "../lib/botThreads";
+import { workspaceClient } from "../lib/workspaceTransport";
 import { copyText, t3, threadKey } from "../lib/t3";
 import { executorApi, type ExecutorApp } from "../lib/executor";
 import { cycleFilter, parseQuery, scoreMatch, shortcutLabel, type Searchable } from "../lib/commandPalette";
@@ -43,7 +46,7 @@ type Result =
   | { kind: "bot"; key: string; bot: Bot; detail: string }
   | { kind: "room"; key: string; room: RoomSummary; detail: string }
   | { kind: "message"; key: string; bot: Bot; detail: string; threadId: string; messageId?: string }
-  | { kind: "file"; key: string; bot: Bot; title: string; detail: string; path: string }
+  | { kind: "file"; key: string; threadId: string; title: string; detail: string; path: string }
   | { kind: "app"; key: string; title: string; detail: string }
   | { kind: "routine"; key: string; bot: Bot; title: string; detail: string }
   | { kind: "work"; key: string; bot: Bot; title: string; detail: string; threadId: string }
@@ -124,7 +127,7 @@ export function SearchDialog() {
   const view: Filter = command ? "Actions" : filter;
   const needle = text.toLowerCase();
   const remoteNeedle = !models && (view === "All" || view === "Messages" || view === "Files" || view === "Apps") ? needle : "";
-  const workspaceKey = JSON.stringify(Object.values(bots).map((bot) => [bot.slug, bot.workspaceRoot]));
+  const workspaceKey = JSON.stringify(Object.values(bots).map((bot) => [bot.slug, bot.workspaceRoot, botMainThreadKey(bot)]));
   const bot = selected && chatShown ? bots[selected] : undefined;
   const threadId = bot ? selectedThreadId ?? botMainThreadKey(bot) : null;
 
@@ -144,9 +147,12 @@ export function SearchDialog() {
         await Promise.all(Array.from({ length: Math.min(3, workspaces.length) }, async () => {
           while (current && next < workspaces.length) {
             const bot = workspaces[next++];
+            const owner = botMainThreadKey(bot);
+            // A file needs its owning thread for both search and the viewer's asset grant.
+            if (!owner) continue;
             try {
-              const result = await t3.call<{ entries: { path: string; kind: string }[]; truncated: boolean }>("projects.searchEntries", { cwd: bot.workspaceRoot, query: remoteNeedle.slice(0, 200), limit: 20, kind: "file" });
-              for (const entry of result.entries) found.push({ kind: "file", key: `file:${bot.slug}:${entry.path}`, bot, title: entry.path.split("/").at(-1) ?? entry.path, detail: `${bot.name} · ${entry.path}`, path: entry.path });
+              const result = await workspaceClient(owner).call<{ entries: { path: string; kind: string }[]; truncated: boolean }>("projects.searchEntries", { cwd: bot.workspaceRoot, query: remoteNeedle.slice(0, 200), limit: 20, kind: "file" });
+              for (const entry of result.entries) found.push({ kind: "file", key: `file:${bot.slug}:${entry.path}`, threadId: owner, title: entry.path.split("/").at(-1) ?? entry.path, detail: `${bot.name} · ${entry.path}`, path: entry.path });
               if (result.truncated) failures.push(`${bot.name}: more file results are available; narrow your search.`);
             } catch (error) { failures.push(`${bot.name} files: ${error instanceof Error ? error.message : "Search unavailable"}`); }
           }
@@ -173,7 +179,7 @@ export function SearchDialog() {
     }).sort(compareWork).map(({ id, owner, thread, status }): Extract<Result, { kind: "work" }> => (
       { kind: "work", key: `work:${id}`, bot: owner, title: thread.title, detail: status === "Failed" ? `${owner.name} · Failed` : owner.name, threadId: id }));
   }, [threads, bots, tasks, routineAlerts, machines]);
-  const currentModel = bot ? chatModelFrom(bot, bot.mainThreadId ? threads[bot.mainThreadId] : undefined, bot.projectId ? projects[bot.projectId] : undefined) : null;
+  const currentModel = bot ? chatModelFrom(bot, bot.mainThreadId ? threads[botMainThreadKey(bot)!] : undefined, bot.projectId ? projects[botScopedKey(bot, bot.projectId)] : undefined) : null;
   const enterModels = () => { setModels(true); setQ(""); setI(0); input.current?.focus({ preventScroll: true }); };
   const leaveModels = () => { setModels(false); setQ(""); setI(0); input.current?.focus({ preventScroll: true }); };
 
@@ -192,6 +198,15 @@ export function SearchDialog() {
       add("details", { title: t("nav.commandPalette.actionOpenDetails"), detail: bot.name, icon: Info, keywords: "profile settings routines", run: openTab("details") }, "bot");
       add("memory", { title: t("nav.commandPalette.actionOpenMemory"), detail: bot.name, icon: Brain, keywords: "remember notes", run: openTab("memory") }, "bot");
       add("library", { title: t("nav.commandPalette.actionOpenLibrary"), detail: bot.name, icon: Library, keywords: "files documents", run: openTab("library") }, "bot");
+      add("computer", { title: t("chat.openComputer"), detail: bot.name, icon: Monitor, keywords: "desktop browser", run: () => openDialog({ kind: "computer", slug: bot.slug }) }, "bot");
+      if (bot.mainThreadId) add("new-routine", {
+        title: t("bots.routines.newAria"), detail: bot.name, icon: Clock, keywords: "create schedule recurring",
+        run: () => {
+          appendPrompt(bot, t("bots.routines.createPrompt"));
+          selectThread(bot, botMainThreadKey(bot)!, true);
+          setDetailsOpen(false);
+        },
+      }, "bot");
       add("instructions", { title: t("nav.commandPalette.actionOpenInstructions"), detail: bot.name, icon: FileText, keywords: "prompt system persona", run: openTab("instructions") }, "bot");
       if (threadId && sideChats && canStartSideChat(threads[threadId])) add("side-chat", { title: t("nav.commandPalette.actionStartSideChat"), detail: t("nav.commandPalette.actionStartSideChatDetail", { bot: bot.name }), icon: MessageCircle, keywords: "fork aside new", run: () => { close(); void startSideChat(bot, threadId); } }, "bot");
       if (selectedThreadId && bot.mainThreadId) add("main-thread", { title: t("nav.commandPalette.actionBackToMainChat"), detail: bot.name, icon: CornerUpLeft, keywords: "switch main thread conversation", run: () => selectThread(bot, bot.mainThreadId!, true) }, "bot");
@@ -200,6 +215,7 @@ export function SearchDialog() {
     const waiting = needs.length;
     add("work", { title: t("nav.commandPalette.actionOpenWork"), detail: waiting ? t("nav.workWaitingCount", { count: waiting }) : t("nav.workRunningAndFinished"), icon: BriefcaseBusiness, shortcut: "mod+i", keywords: "needs you waiting inbox tasks", count: waiting || undefined, quick: true, run: openWork });
     add("new-bot", { title: t("nav.newBot"), detail: t("nav.createBotDetail"), icon: Plus, shortcut: "mod+n", keywords: "create add", quick: true, run: () => openDialog("new-bot") });
+    add("templates", { title: t("nav.templates"), detail: t("nav.newBot"), icon: Sparkles, keywords: "create", run: () => openDialog("templates") });
     add("new-room", { title: t("nav.newRoom"), detail: t("nav.newRoomDetail"), icon: Users, keywords: "create add group", run: () => openDialog({ kind: "room" }) });
     add("settings", { title: t("nav.commandPalette.actionOpenSettings"), detail: t("settings.title"), icon: Settings, shortcut: "mod+,", keywords: "preferences options", quick: true, run: () => openDialog("settings") });
     add("vault", { title: t("nav.commandPalette.actionOpenVault"), detail: "Settings · Logins and contact info", icon: Vault, keywords: "passwords logins secrets", run: () => useApp.setState({ dialog: "settings", settingsPane: "vault" }) });
@@ -381,7 +397,7 @@ export function SearchDialog() {
           }),
         ])}
       </div>
-      {resource && <WorkspaceResourceViewer resource={resource.bot.mainThreadId ? { _tag: "workspace-file", threadId: resource.bot.mainThreadId, path: resource.path } : null} title={resource.title} onClose={() => setResource(null)} />}
+      {resource && <WorkspaceResourceViewer resource={{ _tag: "workspace-file", threadId: resource.threadId, path: resource.path }} title={resource.title} onClose={() => setResource(null)} />}
     </Modal>
   );
 }

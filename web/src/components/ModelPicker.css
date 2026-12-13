@@ -1,0 +1,225 @@
+/* Account-aware full & quick model pickers — phone clarity first, theme-token native. */
+
+.model-tab-strip {
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.model-tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.model-account-tag {
+  display: inline-flex;
+  max-width: 112px;
+  flex-shrink: 0;
+  align-items: center;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--pill-soft);
+  padding: 1px 7px;
+  color: var(--fg-muted);
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-availability-pill {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.model-availability-pill.is-ready {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+.model-availability-pill.is-sign-in {
+  background: color-mix(in srgb, var(--usage-warn) 16%, transparent);
+  color: var(--usage-warn);
+}
+.model-availability-pill.is-unavailable {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+.model-availability-pill.is-disabled {
+  background: var(--bg-active);
+  color: var(--fg-muted);
+}
+
+.model-status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+}
+.model-status-dot.is-sign-in,
+.model-status-dot.is-warn {
+  background: var(--usage-warn);
+}
+.model-status-dot.is-unavailable,
+.model-status-dot.is-exhausted {
+  background: var(--danger);
+}
+.model-status-dot.is-disabled {
+  background: var(--fg-faint);
+}
+
+.model-sidebar-btn {
+  position: relative;
+}
+.model-sidebar-mark {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  display: inline-flex;
+  min-width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  padding-inline: 3px;
+  color: var(--fg);
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+.model-sidebar-btn[aria-selected="true"] .model-sidebar-mark {
+  background: var(--pill-fg);
+  border-color: transparent;
+  color: var(--pill);
+}
+.model-sidebar-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+
+.model-tab-quota {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.model-tab-quota.is-warn {
+  color: var(--usage-warn);
+  font-weight: 500;
+  opacity: 1;
+}
+.model-tab-quota.is-exhausted {
+  color: var(--danger);
+  font-weight: 600;
+  opacity: 1;
+}
+.model-tab[aria-selected="true"] .model-tab-quota {
+  color: inherit;
+  opacity: 0.9;
+}
+
+.model-account-banner {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-card);
+  padding: 9px 11px;
+}
+.model-account-banner.is-compact {
+  border-radius: 12px;
+  padding: 7px 10px;
+}
+
+.model-quota-meter {
+  height: 3px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-active);
+}
+.model-quota-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+.model-quota-meter.is-warn > i {
+  background: var(--usage-warn);
+}
+.model-quota-meter.is-exhausted > i {
+  background: var(--danger);
+}
+
+.model-quota-text {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+}
+.model-quota-text.is-warn {
+  color: var(--usage-warn);
+  font-weight: 500;
+}
+.model-quota-text.is-exhausted {
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.model-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  margin-top: 1px;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--fg-muted);
+}
+
+.model-row:disabled,
+.quick-model-row-btn:disabled {
+  cursor: default;
+  opacity: 0.56;
+}
+.model-row:disabled:hover,
+.quick-model-row-btn:disabled:hover {
+  background: transparent;
+}
+
+@media (hover: none) {
+  .quick-model-star {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .model-sheet .dialog-body {
+    flex: 1 1 auto;
+    height: auto;
+    max-height: none;
+  }
+  .model-mobile-tab {
+    min-height: 38px;
+    padding-inline: 12px;
+    font-size: 13px;
+  }
+  .model-row {
+    min-height: 44px;
+    padding-block: 8px;
+  }
+  .quick-model-tab {
+    min-height: 36px;
+  }
+  .quick-model-row-btn {
+    min-height: 42px;
+    padding-block: 7px;
+  }
+  .model-account-action {
+    min-height: 38px;
+  }
+}

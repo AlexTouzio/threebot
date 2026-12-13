@@ -67,6 +67,23 @@ test('the landing page also works where the gateway serves it at /welcome/: it l
   }
 });
 
+test('At Home plays on demand with its own poster and English captions, without shipping the film in app updates', () => {
+  const html = read('index.html');
+  const film = html.match(/<video[^>]*data-video[^>]*>[\s\S]*?<\/video>/)?.[0] ?? '';
+  has(film, /controls playsinline preload="none"/, 'launch film');
+  has(film, /poster="\/welcome\/img\/film-poster\.webp\?v=3"/, 'launch poster');
+  const source = film.match(/<source src="([^"]+)"/)?.[1];
+  assert.equal(source, 'https://nist.al/films/media/threebot-at-home.mp4');
+  has(film, /<track kind="captions"[^>]+srclang="en"[^>]+src="\/welcome\/img\/at-home\.vtt"/, 'captions');
+  const track = read('img/at-home.vtt');
+  assert.ok(track.startsWith('WEBVTT') && track.includes('--> 00:00:36.000'));
+  assert.ok(!existsSync(site + 'img/film.mp4'));
+  const workflow = readFileSync(repo + '.github/workflows/landing.yml', 'utf8');
+  assert.ok(workflow.includes(`source_url="${source}"`) && workflow.includes('sha256sum --check'));
+  assert.ok(workflow.includes('/welcome/img/film.mp4?v=5|g" _site/index.html _site/welcome/index.html'));
+  lacks(html, /House Vibes|film\.mp4\?v=4/, 'retired cut');
+});
+
 test('the landing page describes the app and answers the common questions', () => {
   const html = read('index.html');
   const app = jsonLd(html).flatMap((doc) => doc['@graph'] ?? [doc]).find((node) => [node['@type']].flat().includes('SoftwareApplication'));
@@ -175,6 +192,15 @@ test('the landing page ships an interactive Model Picker with latest Claude, Cod
 
 test('the roadmap page shows upcoming Soon™ work and dated shipped releases with live stars', () => {
   const html = read('roadmap/index.html');
+  const statuses = Array.from(html.matchAll(/<article\b[^>]*data-status="([^"]+)"/g), (match) => match[1]);
+  for (const filter of ['all', 'upcoming', 'shipped']) {
+    const count = statuses.filter((status) => filter === 'all' || status === filter).length;
+    assert.ok(count > 0);
+    assert.ok(html.includes(`data-count-${filter}>${count}</span>`), `static ${filter} count matches the timeline`);
+  }
+  for (const path of ['labels/help%20wanted', 'blob/main/CONTRIBUTING.md', 'issues/new?template=proposal.yml']) {
+    assert.ok(html.includes(`href="https://github.com/swk-tools/threebot/${path}"`), path);
+  }
   has(html, /data-filter="upcoming"/, 'upcoming filter');
   has(html, /data-filter="shipped"/, 'shipped filter');
   has(html, /Soon&trade;/, 'Soon™ badge');
@@ -264,7 +290,7 @@ test('the catalog page browses connectors and templates and submits through GitH
   const html = read('catalog/index.html');
   // Data: relative ./index.json so it works at /catalog/ and /welcome/catalog/, and nothing from a CDN.
   has(html, /new URL\("index\.json", location\.href\)/, 'loads ./index.json');
-  lacks(html, /<script[^>]+src=|<link[^>]+stylesheet[^>]+https?:/, 'no external runtime dependencies');
+  lacks(html, /<script[^>]+src="(?!\/welcome\/img\/count\.js")|<link[^>]+stylesheet[^>]+https?:/, 'no external runtime dependencies');
   has(html, /`icons\/\$\{c\.id\}\.svg`/, 'renders bundled brand icons');
   has(html, /referrerpolicy: "no-referrer"/, 'icons load without a referrer');
   // Browse: tabs with counts, search, category and trust filters, shareable URLs.
@@ -401,4 +427,58 @@ test('the deploy workflow publishes the pages, the llms files and both installer
   assert.ok(workflow.includes('node scripts/catalog-svg.mts "$icon"'), 'fetched icons pass the catalog SVG allowlist');
   assert.ok(workflow.indexOf('Write in the live catalog') < workflow.indexOf('upload-pages-artifact'), 'the catalog is written before upload');
   for (const file of ['llms.txt', 'llms-full.txt']) assert.match(read(file), /threebot\.dev\/install\.sh/);
+});
+
+test('the task guides answer "daily GitHub digest" and "T3 Code from your phone" directly and are linked from every entry point', () => {
+  const guides = {
+    'github-daily-digest': { title: 'Schedule a daily GitHub repo digest with a self-hosted Bot', source: 'docs/github-daily-digest.md' },
+    'phone-access': { title: 'Use T3 Code from your phone with a self-hosted Bot', source: 'docs/phone-access.md' },
+  } as const;
+  const landing = read('index.html');
+  const hub = read('docs/index.html');
+  const llms = read('llms.txt');
+  const full = read('llms-full.txt');
+  const sitemap = read('sitemap.xml');
+  for (const [slug, { title, source }] of Object.entries(guides)) {
+    const url = `https://threebot.dev/docs/${slug}/`;
+    const page = read(`docs/${slug}/index.html`);
+    has(page, new RegExp(`<title>${title} — Threebot Docs</title>`), `${slug} title`);
+    has(page, new RegExp(`<link rel="canonical" href="${url.replace(/[.]/g, '\\.')}"`), `${slug} canonical`);
+    // A complete, front-loaded sentence: the summary is the guide's first paragraph, and a long one gets clipped with "…".
+    has(page, /<meta name="description" content="[^"…]{60,200}[.!?]"/, `${slug} description is one short complete sentence`);
+    has(page, /<meta property="og:description" content="[^"…]{60,200}[.!?]"/, `${slug} social description is complete`);
+    has(page, /<h2 id="short-answer">Short answer<\/h2>/, `${slug} leads with a short answer`);
+    has(page, /<a class="btn" href="\/#install">Install Threebot<\/a>/, `${slug} offers the install as the first step`);
+    has(sitemap, new RegExp(`<loc>${url.replace(/[.]/g, '\\.')}</loc>`), `sitemap lists ${slug}`);
+    assert.ok(landing.includes(`href="${url}"`), `the landing FAQ links ${slug}`);
+    assert.ok(hub.includes(`href="/docs/${slug}/"`), `the docs hub links ${slug}`);
+    assert.ok(llms.includes(`[${title}](${url})`), `llms.txt lists ${slug}`);
+    assert.ok(full.includes(url), `llms-full.txt links ${slug}`);
+    assert.ok(existsSync(repo + source), `${source} is the canonical source`);
+  }
+  // The landing FAQ answers both questions in the page and in its FAQPage data.
+  const faq = jsonLd(landing).flatMap((doc) => doc['@graph'] ?? [doc]).find((node: { '@type': string }) => node['@type'] === 'FAQPage');
+  const names = faq.mainEntity.map((q: { name: string }) => q.name);
+  for (const question of ['Can I use T3 Code from my phone?', 'Can a Bot send me a daily GitHub repo digest?']) {
+    assert.ok(names.includes(question), `FAQPage has "${question}"`);
+    assert.ok(landing.includes(`<h3>${question}</h3>`), `the visible FAQ has "${question}"`);
+  }
+  // The digest guide is a working recipe: read-only prompt, example output, quiet days, and honest limits.
+  const digest = readFileSync(repo + 'docs/github-daily-digest.md', 'utf8');
+  has(digest, /Read only\..*\r?\nNever comment, review, label, assign, merge, close, push, re-run jobs or edit anything\./, 'digest prompt is read-only');
+  has(digest, /ends with \(pass\)/, 'digest prompt passes quietly');
+  has(digest, /routine_progress_read[\s\S]*routine_progress_save/, 'digest prompt keeps its place');
+  has(digest, /## What a digest looks like/, 'digest shows an example');
+  has(digest, /made-up repository/, 'the example is labeled as an example');
+  has(digest, /"Read only" is an instruction, not a sandbox/, 'digest is honest about permissions');
+  // The phone guide routes to the existing platform and remote-access guides instead of repeating them.
+  const phone = readFileSync(repo + 'docs/phone-access.md', 'utf8');
+  for (const link of ['mobile-ios.md', 'mobile-android.md', 'cloudflare-access.md', 'self-hosting.md#reaching-it-from-your-phone']) {
+    assert.ok(phone.includes(`(${link}`), `phone guide links ${link}`);
+  }
+  has(phone, /Get Threebot for mobile/, 'phone guide names the QR dialog');
+  for (const guide of ['mobile-ios.md', 'mobile-android.md', 'self-hosting.md']) {
+    assert.ok(readFileSync(repo + 'docs/' + guide, 'utf8').includes('(phone-access.md)'), `${guide} points to the phone guide`);
+  }
+  assert.ok(readFileSync(repo + 'docs/routines.md', 'utf8').includes('(github-daily-digest.md)'), 'routines.md points to the digest');
 });

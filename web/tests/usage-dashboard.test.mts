@@ -61,7 +61,8 @@ const bundle = await buildOnce({
             export { UsagePanel } from ${JSON.stringify(`${src}components/UsagePanel.tsx`)};
             export { ProviderUsageLimits, formatCountdown } from ${JSON.stringify(`${src}components/ProviderUsageLimits.tsx`)};
             export { resetT3Features } from ${JSON.stringify(`${src}lib/t3Extensions.ts`)};
-            export { clearUsageDashboardCache } from ${JSON.stringify(`${src}lib/usageApi.ts`)};`
+            export { clearUsageDashboardCache } from ${JSON.stringify(`${src}lib/usageApi.ts`)};
+            export { I18nProvider } from ${JSON.stringify(`${src}i18n/index.tsx`)};`
           : undefined,
     },
   ],
@@ -89,7 +90,9 @@ const {
   buildStackedAreaPaths,
   formatPercent,
   formatCurrency,
+  I18nProvider,
 } = await import(pathToFileURL(file).href);
+const { catalog: esCatalog } = await import("../../shared/i18n/locales/es.mts");
 
 after(async () => {
   for (const c of channels) {
@@ -234,16 +237,27 @@ test("renders Grok-Bot style UsageDashboardCard with hero %, lab pills, reset ba
   assert.equal(xLabels[xLabels.length - 1], "Dec 15");
 });
 
+const groupSelector = () => host.querySelector<HTMLSelectElement>('select[aria-label="Group usage by"]')!;
+async function chooseGroup(value: string) {
+  const selector = groupSelector();
+  assert.ok([...selector.options].some(option => option.value === value));
+  await act(async () => {
+    selector.value = value;
+    selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  assert.equal(selector.value, value);
+}
+
 test("switches cleanly between By source, By Bot (with real Bot accent colors), By lab, and Lab filter tabs", async () => {
   await renderCard({ data: multiLabDashboard, defaultLab: "all" });
 
   // Initially on All + By source -> combined 30%
   assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "30%");
-  assert.equal(host.querySelector('[data-group-mode="source"]')?.getAttribute("aria-pressed"), "true");
+  assert.equal(groupSelector().value, "source");
 
   // Switch to By Bot
-  await click(host.querySelector('[data-group-mode="bot"]'));
-  assert.equal(host.querySelector('[data-group-mode="bot"]')?.getAttribute("aria-pressed"), "true");
+  await chooseGroup("bot");
+  assert.equal(groupSelector().value, "bot");
   const botLegendIds = [...host.querySelectorAll<HTMLElement>("[data-usage-legend-item]")].map((el) => el.dataset.usageLegendItem);
   assert.deepEqual(botLegendIds.sort(), ["chief", "codex-bot", "scout", "scribe"]);
   // Verify actual Threebot accent color on Scout (#1CC3B0 teal) and Scribe (#ff309b)
@@ -254,8 +268,8 @@ test("switches cleanly between By source, By Bot (with real Bot accent colors), 
   assert.equal(host.querySelectorAll("[data-usage-area]").length, 4);
 
   // Switch to By lab
-  await click(host.querySelector('[data-group-mode="lab"]'));
-  assert.equal(host.querySelector('[data-group-mode="lab"]')?.getAttribute("aria-pressed"), "true");
+  await chooseGroup("lab");
+  assert.equal(groupSelector().value, "lab");
   const labLegendIds = [...host.querySelectorAll<HTMLElement>("[data-usage-legend-item]")].map((el) => el.dataset.usageLegendItem);
   assert.deepEqual(labLegendIds, ["anthropic", "openai"]);
   assert.equal(host.querySelectorAll("[data-usage-area]").length, 2);
@@ -267,7 +281,7 @@ test("switches cleanly between By source, By Bot (with real Bot accent colors), 
   assert.equal(host.querySelector('[data-usage-reset-pill="true"]')?.textContent?.trim(), "Resets Dec 16");
 
   // Switch back to By source on Codex tab
-  await click(host.querySelector('[data-group-mode="source"]'));
+  await chooseGroup("source");
   assert.deepEqual(
     [...host.querySelectorAll<HTMLElement>("[data-usage-legend-item]")].map((el) => el.dataset.usageLegendItem),
     ["you", "routine"],
@@ -424,8 +438,8 @@ test("supports By model grouping, cache % & in/out token detail, ledgerSince not
   assert.match(host.querySelector('[data-usage-ledger-since="true"]')?.textContent ?? "", /Counting since Dec 9/);
 
   // Switch to By model and verify model slices + in/out legend detail
-  await click(host.querySelector('[data-group-mode="model"]'));
-  assert.equal(host.querySelector('[data-group-mode="model"]')?.getAttribute("aria-pressed"), "true");
+  await chooseGroup("model");
+  assert.equal(groupSelector().value, "model");
   const modelIds = [...host.querySelectorAll<HTMLElement>("[data-usage-legend-item]")].map((el) => el.dataset.usageLegendItem);
   assert.deepEqual(modelIds, ["claude-opus-5-5", "claude-sonnet-4-5"]);
   const legendText = host.querySelector('[data-usage-legend="true"]')?.textContent ?? "";
@@ -540,6 +554,10 @@ test("unified UsagePanel renders one coherent dashboard, one range control, grou
   assert.equal(host.querySelectorAll('[data-reset-credit="claude-main"]').length, 1, "reset credit button shown once per provider");
 
   // Account comparison renders directly from dashboard payload without extra fetches
+  const accounts = host.querySelector<HTMLDetailsElement>("details:has([data-usage-accounts])")!;
+  assert.equal(accounts.open, false);
+  await click(accounts.querySelector("summary"));
+  assert.equal(accounts.open, true);
   const accountsText = host.querySelector('[data-usage-accounts="ready"]')?.textContent ?? "";
   assert.match(accountsText, /Claude/);
   assert.match(accountsText, /≈ \$4\.20/);
@@ -548,7 +566,7 @@ test("unified UsagePanel renders one coherent dashboard, one range control, grou
 
   // Switching lab tabs & By model grouping performs ZERO extra fetches
   await click(host.querySelector('[data-lab-tab="anthropic"]'));
-  await click(host.querySelector('[data-group-mode="model"]'));
+  await chooseGroup("model");
   assert.equal(requests.length, 1);
 
   // Clicking "Use a reset credit" triggers reset action and ONE refresh fetch
@@ -646,4 +664,223 @@ test("compact ProviderUsageLimits (Models settings view) uses consistent 80% war
     await Promise.resolve();
   });
   assert.equal(host.innerHTML, "", "compact view renders null when no active windows exist");
+});
+
+// Two similarly named accounts with long window labels, one rounding up to 100 without being used up, one exhausted.
+const quotaProviders = () => [
+  {
+    id: "claude-work",
+    name: "Claude Max · trabajo",
+    driver: "claudeAgent",
+    lab: "anthropic" as const,
+    windows: [
+      { id: "5h", label: "Claude and GPT models · 5-hour", kind: "session" as const, usedPercent: 99.6, resetsAt: new Date(NOW + 130 * 60_000).toISOString(), startsAt: null, windowDays: null },
+      { id: "weekly", label: "Gemini Models · Weekly", kind: "weekly" as const, usedPercent: 100, resetsAt: new Date(NOW + 2 * 86_400_000 + 4 * 3_600_000).toISOString(), startsAt: null, windowDays: 7 },
+    ],
+    checkedAt: null,
+    unavailable: false,
+    resetCredits: 1,
+    externalUrl: "https://claude.ai/settings/usage",
+  },
+  {
+    id: "claude-work-2",
+    name: "Claude Max · trabajo 2",
+    driver: "claudeAgent",
+    lab: "anthropic" as const,
+    windows: [
+      { id: "weekly", label: "Gemini Models · Weekly", kind: "weekly" as const, usedPercent: 40, resetsAt: new Date(NOW + 5 * 86_400_000).toISOString(), startsAt: null, windowDays: 7 },
+    ],
+    checkedAt: null,
+    unavailable: false,
+    resetCredits: null,
+    externalUrl: null,
+  },
+];
+
+async function renderSpanish(props: Record<string, unknown>) {
+  await act(async () => {
+    root.render(
+      h(
+        I18nProvider,
+        { initialLocale: "es", persist: false, syncDocument: false, loaders: { es: async () => esCatalog } },
+        h(ProviderUsageLimits, { now: () => NOW, ...props }),
+      ),
+    );
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  });
+}
+
+test("Models quota rows keep each account, long window, percentage and reset legible and translated in Spanish", async () => {
+  resetT3Features();
+  await renderSpanish({ providers: quotaProviders(), compact: true });
+
+  const section = host.querySelector('[data-provider-limits="compact"]');
+  assert.equal(section?.getAttribute("aria-label"), "Límites de uso");
+
+  const row = (key: string) => host.querySelector<HTMLElement>(`[data-limit-window="${key}"]`)!;
+  const near = row("claude-work:5h");
+  const exhausted = row("claude-work:weekly");
+  const other = row("claude-work-2:weekly");
+
+  // Account identity: the full name and window label stay in the row, untruncated, and the two accounts differ.
+  for (const [el, name, label] of [
+    [near, "Claude Max · trabajo", "Claude and GPT models · 5-hour"],
+    [exhausted, "Claude Max · trabajo", "Gemini Models · Weekly"],
+    [other, "Claude Max · trabajo 2", "Gemini Models · Weekly"],
+  ] as const) {
+    assert.equal(el.querySelector(".usage-line-name")?.textContent, name);
+    assert.equal(el.querySelector(".usage-line-window")?.textContent, `· ${label}`);
+    assert.equal(el.querySelector(".usage-line-who")?.getAttribute("title"), `${name} · ${label}`);
+    assert.equal(el.querySelector('[role="meter"]')?.getAttribute("aria-label"), `${name} ${label}`);
+    // Nothing in the account text is forced to keep its width or cut off (only the 14px icon keeps its size).
+    for (const part of el.querySelectorAll(".usage-line-who, .usage-line-label, .usage-line-label *")) {
+      assert.doesNotMatch(part.getAttribute("class") ?? "", /\b(truncate|shrink-0|whitespace-nowrap)\b/);
+    }
+    // The usage details are a sibling of the account, so they can wrap onto their own line above the meter.
+    const head = el.querySelector(".usage-line-head")!;
+    assert.deepEqual([...head.children].map((c) => c.className), ["usage-line-who", "usage-line-stats"]);
+  }
+  assert.notEqual(
+    near.querySelector(".usage-line-who")?.getAttribute("data-usage-account"),
+    other.querySelector(".usage-line-who")?.getAttribute("data-usage-account"),
+  );
+
+  // 99.6% is not used up: it reads 99% and "almost used", never "100%".
+  const nearStats = near.querySelector('[data-usage-summary="true"]')!;
+  assert.equal(nearStats.getAttribute("data-usage-level"), "warning");
+  assert.equal(nearStats.children[0].textContent, "99% usado");
+  assert.equal(near.querySelector('[data-usage-warning="true"]')?.textContent, "Casi agotado");
+  assert.match(near.querySelector('[data-usage-reset="true"]')?.textContent ?? "", /^Se reinicia en 2\s?h 10\s?min$/);
+  assert.equal(near.querySelector('[role="meter"]')?.getAttribute("aria-valuenow"), "99");
+  assert.equal(near.querySelector('[role="meter"]')?.getAttribute("data-usage-level"), "warning");
+
+  // 100% is used up: it says the limit is reached, not "almost used".
+  const exhaustedStats = exhausted.querySelector('[data-usage-summary="true"]')!;
+  assert.equal(exhaustedStats.getAttribute("data-usage-level"), "exhausted");
+  assert.equal(exhaustedStats.children[0].textContent, "100% usado");
+  assert.equal(exhausted.querySelector('[data-usage-warning="true"]')?.textContent, "Límite alcanzado");
+  assert.doesNotMatch(exhausted.textContent ?? "", /Casi agotado/);
+  assert.match(exhausted.querySelector('[data-usage-reset="true"]')?.textContent ?? "", /^Se reinicia en 2\s?d 4\s?h$/);
+  assert.equal(exhausted.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "true");
+
+  // A normal row has no warning.
+  assert.equal(other.querySelector('[data-usage-warning="true"]'), null);
+  assert.equal(other.querySelector('[data-usage-summary="true"]')?.children[0].textContent, "40% usado");
+
+  // App labels are translated; only provider-supplied names stay as given.
+  assert.match(host.textContent ?? "", /Usar un crédito de reinicio \(queda 1\)/);
+  assert.match(host.textContent ?? "", /Administrar uso ↗/);
+  assert.doesNotMatch(host.textContent ?? "", /\bused\b|Almost|Resets? in|resets in|Manage usage|reset credit|Limit reached/);
+});
+
+test("compact quota styles let the account wrap and the usage details drop to their own line instead of overlapping", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../src/styles/layout.css", import.meta.url), "utf8");
+  const rule = (selector: string) => {
+    const match = css.match(new RegExp(`^${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`, "m"));
+    assert.ok(match, `${selector} is styled`);
+    return match[1];
+  };
+  assert.match(rule(".usage-line-head"), /flex-wrap: wrap/);
+  assert.match(rule(".usage-line-who"), /min-width: 0/);
+  assert.doesNotMatch(rule(".usage-line-who"), /nowrap|flex-shrink: 0|overflow: hidden/);
+  assert.match(rule(".usage-line-label"), /overflow-wrap: anywhere/);
+  assert.match(rule(".usage-line-stats"), /flex-wrap: wrap/);
+  assert.match(rule(".usage-line-stats"), /max-width: 100%/);
+});
+
+test("Settings → Usage grouped limits translate titles and keep 99% (almost used) apart from 100% (limit reached)", async () => {
+  resetT3Features();
+  await renderSpanish({ providers: quotaProviders(), compact: false });
+
+  assert.equal(host.querySelector('[data-limit-card="Session limits"] h3')?.textContent, "Límites de sesión");
+  assert.equal(host.querySelector('[data-limit-card="Weekly limits"] h3')?.textContent, "Límites semanales");
+
+  const near = host.querySelector('[data-limit-row="claude-work:5h"]')!;
+  assert.equal(near.querySelector(".usage-pct")?.textContent, "99%");
+  assert.equal(near.querySelector('[data-usage-warning="true"]')?.textContent, "Casi agotado");
+  assert.equal(near.querySelector(".usage-reset")?.textContent, "Se reinicia en 2 horas");
+
+  const exhausted = host.querySelector('[data-limit-row="claude-work:weekly"]')!;
+  assert.equal(exhausted.querySelector(".usage-pct")?.textContent, "100%");
+  assert.equal(exhausted.querySelector('[data-usage-warning="true"]')?.textContent, "Límite alcanzado");
+  assert.equal(exhausted.querySelector('[data-usage-warning="true"]')?.getAttribute("data-usage-level"), "exhausted");
+
+  const other = host.querySelector('[data-limit-row="claude-work-2:weekly"]')!;
+  assert.match(other.querySelector(".usage-name")?.textContent ?? "", /^Claude Max · trabajo 2/);
+  assert.equal(other.querySelector('[data-usage-warning="true"]'), null);
+  assert.match(host.textContent ?? "", /Administrar uso ↗/);
+  assert.doesNotMatch(host.textContent ?? "", /Almost used|Resets in|Manage usage|reset credit/);
+});
+
+test("compact quota rows in English say 99% used · Almost used, and 100% used · Limit reached", async () => {
+  resetT3Features();
+  await act(async () => {
+    root.render(h(ProviderUsageLimits, { providers: quotaProviders(), compact: true, now: () => NOW }));
+  });
+  const stats = (key: string) => host.querySelector(`[data-limit-window="${key}"] [data-usage-summary="true"]`)!;
+  assert.deepEqual([...stats("claude-work:5h").children].map((c) => c.textContent), ["99% used", "Almost used", "Resets in 2h 10m"]);
+  assert.deepEqual([...stats("claude-work:weekly").children].map((c) => c.textContent), ["100% used", "Limit reached", "Resets in 2d 4h"]);
+  assert.deepEqual([...stats("claude-work-2:weekly").children].map((c) => c.textContent), ["40% used", "Resets in 5d 0h"]);
+});
+
+test("the Usage chart header matches quota rows: 99.9% reads 99% · Almost used, 100% reads Limit reached, in English and Spanish with local dates", async () => {
+  resetT3Features();
+  const payload = buildUsageDashboard({
+    rows: [
+      { day: "2026-12-09", bot: "scout", source: "you", model: "claude-opus-5-5", input: 100_000, cached: 0, cacheWrite: 0, output: 20_000, turns: 3 },
+      { day: "2026-12-10", bot: "chief", source: "routine", model: "gpt-6.1-sol", input: 80_000, cached: 0, cacheWrite: 0, output: 20_000, turns: 2 },
+    ],
+    providerUsageLimits: {
+      providers: [
+        { instanceId: "claude-main", driver: "claudeAgent", displayName: "Claude", enabled: true, usageLimits: { windows: [{ id: "weekly", label: "Weekly", usedPercent: 99.9, resetsAt: "2026-12-15T00:00:00Z" }] } },
+        { instanceId: "codex-main", driver: "codex", displayName: "Codex", enabled: true, usageLimits: { windows: [{ id: "weekly", label: "Weekly", usedPercent: 100, resetsAt: "2026-12-16T00:00:00Z" }] } },
+      ],
+    },
+    accounts: [{ account: "Claude Max · trabajo", input: 400_000, cached: 0, cacheWrite: 0, output: 20_000, costUsd: 1, unpricedRecords: 0 }],
+    accountsAvailable: true,
+    timeZone: "UTC",
+    now: NOW,
+  });
+  const fetchDashboard = async () => payload;
+  const text = (sel: string) => host.querySelector(sel)?.textContent?.trim() ?? "";
+  const render = async (locale: "en" | "es") => {
+    const panel = h(UsagePanel, { fetchDashboard, now: () => NOW });
+    await act(async () => {
+      root.render(locale === "en" ? panel : h(I18nProvider, { initialLocale: "es", persist: false, syncDocument: false, loaders: { es: async () => esCatalog } }, panel));
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+  };
+
+  const expectations = {
+    en: { near: "Almost used", full: "Limit reached", subtitle: /^of your weekly limit · Dec 8 – Dec 15$/, reset: "Resets Dec 15", range: "7 days", accounts: /\(Dec 5 – Dec 11\)/ },
+    es: { near: "Casi agotado", full: "Límite alcanzado", subtitle: /^de tu límite semanal · 8 dic – 15 dic$/, reset: "Se reinicia el 15 dic", range: "7 días", accounts: /\(5 dic – 11 dic\)/ },
+  } as const;
+  for (const locale of ["en", "es"] as const) {
+    const want = expectations[locale];
+    await render(locale);
+    assert.equal(text('[data-lab-tab="anthropic"] .tabular-nums'), "99%", `${locale}: 99.9% tab never reads 100%`);
+    assert.equal(text('[data-lab-tab="openai"] .tabular-nums'), "100%");
+
+    await click(host.querySelector('[data-lab-tab="anthropic"]'));
+    assert.equal(text('[data-usage-hero="true"]'), "99%");
+    assert.equal(text('[data-usage-warning="true"]'), want.near);
+    assert.equal(host.querySelector('[data-usage-warning="true"]')?.getAttribute("data-usage-level"), "warning");
+    assert.match(text('[data-usage-subtitle="true"]'), want.subtitle);
+    assert.equal(text('[data-usage-reset-pill="true"]'), want.reset);
+    if (locale === "es") assert.match(host.querySelector('[data-usage-reset-pill="true"]')?.getAttribute("title") ?? "", /^Se reinicia/);
+    assert.equal(text('[data-usage-range="7"]'), want.range);
+
+    await click(host.querySelector('[data-lab-tab="openai"]'));
+    assert.equal(text('[data-usage-hero="true"]'), "100%");
+    assert.equal(text('[data-usage-warning="true"]'), want.full);
+    assert.equal(host.querySelector('[data-usage-warning="true"]')?.getAttribute("data-usage-level"), "exhausted");
+
+    assert.match(text('[data-usage-accounts="ready"]'), want.accounts);
+    assert.ok(text('[data-usage-accounts="ready"]').includes("Claude Max · trabajo"), "account names stay as provided");
+    if (locale === "es") {
+      assert.equal(host.querySelector("section[data-usage-dashboard]")?.getAttribute("aria-label"), "Panel de uso");
+      assert.doesNotMatch(host.querySelector("section[data-usage-dashboard]")?.textContent ?? "", /Almost used|Limit reached|of your weekly|Resets|\bdays\b|\bDec\b| in · /);
+    }
+  }
 });

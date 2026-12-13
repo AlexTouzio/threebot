@@ -377,6 +377,8 @@ type CanonicalRead = {
   sharedIncomplete: boolean;
   /** Slugs this Bot enables from the library (sanitized: valid, deduplicated). */
   enabledShared: Set<string>;
+  /** Slugs this Bot's owner turned off: Threebot owns the copies, so it simply leaves them out. */
+  disabled: Set<string>;
   appDir: string | null;
 };
 
@@ -384,11 +386,11 @@ const sanitizeSlugs = (values: readonly string[] | undefined): Set<string> => ne
 const BOT_METADATA_PATH = ".bot/bot.json";
 
 /**
- * Reads the Bot's persisted `sharedSkills` directly from `.bot/bot.json` under the projection locks
+ * Reads the Bot's persisted skill settings directly from `.bot/bot.json` under the projection locks
  * without re-entering the `mainBots` registry lock. Returns null when no readable `.bot/bot.json`
- * exists (e.g. direct unit tests), so callers fall back to the `sharedSlugs` argument.
+ * exists (e.g. direct unit tests), so callers fall back to their own arguments.
  */
-async function readPersistedSharedSlugs(workspaceRoot: string): Promise<Set<string> | null> {
+async function readPersistedSkillSettings(workspaceRoot: string): Promise<{ shared: Set<string>; disabled: Set<string> } | null> {
   let state: PathState;
   try { state = await inspectPath(workspaceRoot, BOT_METADATA_PATH); }
   catch { return null; }
@@ -398,8 +400,11 @@ async function readPersistedSharedSlugs(workspaceRoot: string): Promise<Set<stri
   try {
     const parsed = JSON.parse(bytes.toString("utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const rawShared = (parsed as { sharedSkills?: unknown }).sharedSkills;
-    return sanitizeSlugs(Array.isArray(rawShared) ? rawShared : undefined);
+    const meta = parsed as { sharedSkills?: unknown; disabledSkills?: unknown };
+    return {
+      shared: sanitizeSlugs(Array.isArray(meta.sharedSkills) ? meta.sharedSkills : undefined),
+      disabled: sanitizeSlugs(Array.isArray(meta.disabledSkills) ? meta.disabledSkills : undefined),
+    };
   } catch {
     return null;
   }
@@ -434,15 +439,16 @@ export async function readSharedLibrary(appDir: string): Promise<SharedLibraryRe
   return read;
 }
 
-async function readCanonical(workspaceRoot: string, appDir?: string | null, sharedSlugs?: readonly string[]): Promise<CanonicalRead> {
-  const [{ manifest, error: manifestError }, persistedShared] = await Promise.all([
+async function readCanonical(workspaceRoot: string, appDir?: string | null, sharedSlugs?: readonly string[], disabledSlugs?: readonly string[]): Promise<CanonicalRead> {
+  const [{ manifest, error: manifestError }, persisted] = await Promise.all([
     readManifest(workspaceRoot),
-    readPersistedSharedSlugs(workspaceRoot),
+    readPersistedSkillSettings(workspaceRoot),
   ]);
   const read: CanonicalRead = {
     workspaceRoot, skills: [], problems: new Set(), manifest, manifestError, incomplete: false,
     sharedSkills: [], sharedProblems: new Set(), sharedPresent: new Set(), sharedIncomplete: false,
-    enabledShared: persistedShared ?? sanitizeSlugs(sharedSlugs), appDir: appDir ?? null,
+    enabledShared: persisted?.shared ?? sanitizeSlugs(sharedSlugs),
+    disabled: persisted?.disabled ?? sanitizeSlugs(disabledSlugs), appDir: appDir ?? null,
   };
   const finish = async (value: CanonicalRead) => {
     if (appDir) {
@@ -478,13 +484,16 @@ async function readCanonical(workspaceRoot: string, appDir?: string | null, shar
   return finish(read);
 }
 
-/** The Bot's own readable skills plus the enabled, readable, non-overridden shared ones. */
+/** The Bot's own readable skills plus the enabled, readable, non-overridden shared ones it has not turned off. */
 function effectiveSkills(read: CanonicalRead): EffectiveSkill[] {
   const own = new Set([...read.skills.map((skill) => skill.slug), ...read.problems]);
   const shared = read.sharedSkills
-    .filter((skill) => read.enabledShared.has(skill.slug) && !own.has(skill.slug))
+    .filter((skill) => read.enabledShared.has(skill.slug) && !own.has(skill.slug) && !read.disabled.has(skill.slug))
     .map((skill) => ({ ...skill, source: "shared" as const }));
-  return [...read.skills.map((skill) => ({ ...skill, source: "bot" as const })), ...shared];
+  return [
+    ...read.skills.filter((skill) => !read.disabled.has(skill.slug)).map((skill) => ({ ...skill, source: "bot" as const })),
+    ...shared,
+  ];
 }
 
 async function canonicalWorkspace(workspaceRoot: string): Promise<string | null> {
@@ -497,7 +506,7 @@ async function canonicalWorkspace(workspaceRoot: string): Promise<string | null>
 // ---------- status ----------
 
 export type SkillTargetState = { root: ProjectionRoot; destination: string; status: SkillTargetStatus; replaceableSymlink?: boolean };
-export type CanonicalSkillState = { slug: string; title: string; description: string; targets: SkillTargetState[]; source?: "bot" | "shared" };
+export type CanonicalSkillState = { slug: string; title: string; description: string; targets: SkillTargetState[]; source?: "bot" | "shared"; disabled?: boolean };
 export type SharedSkillAvailability = "available" | "missing" | "unreadable";
 export type SharedSkillState = {
   slug: string; title: string; description: string; enabled: boolean;
@@ -572,7 +581,7 @@ function worst(checks: FileCheck[]): FileCheck {
   return SYNCED;
 }
 
-async function skillState(skill: CanonicalSkill, workspaceRoot: string, manifest: SkillManifest, tracked: Tracked): Promise<{ state: CanonicalSkillState; synced: ManagedSkillPath[] }> {
+async function skillState(skill: CanonicalSkill, workspaceRoot: string, manifest: SkillManifest, tracked: Tracked, disabled = false): Promise<{ state: CanonicalSkillState; synced: ManagedSkillPath[] }> {
   const targets: SkillTargetState[] = [];
   const synced: ManagedSkillPath[] = [];
   for (const root of PROJECTION_ROOTS) {
@@ -587,7 +596,7 @@ async function skillState(skill: CanonicalSkill, workspaceRoot: string, manifest
       if (check.managedSha256) synced.push({ path: `${root}/${skill.slug}/${skill.files[index].rel}`, sha256: check.managedSha256 });
     }
   }
-  return { state: { slug: skill.slug, title: skill.title, description: skill.description, targets }, synced };
+  return { state: { slug: skill.slug, title: skill.title, description: skill.description, targets, ...(disabled ? { disabled: true } : {}) }, synced };
 }
 
 function problemState(skill: { slug: string; title: string; description: string }): CanonicalSkillState {
@@ -634,7 +643,7 @@ async function collectState(read: CanonicalRead, tracked: Tracked): Promise<BotS
   const canonical: CanonicalSkillState[] = [];
   const managedPaths: ManagedSkillPath[] = [];
   for (const skill of read.skills) {
-    const checked = await skillState(skill, read.workspaceRoot, read.manifest, tracked);
+    const checked = await skillState(skill, read.workspaceRoot, read.manifest, tracked, read.disabled.has(skill.slug));
     canonical.push(checked.state);
     managedPaths.push(...checked.synced);
   }
@@ -681,17 +690,18 @@ async function withSharedThenSkills<T>(appDir: string | null | undefined, worksp
  * What the Bot's canonical skills look like right now, in the canonical folder and in both harness folders.
  * Reads only: opening the Skills page never writes to the disk.
  */
-export async function inspectBotSkillsSync({ workspaceRoot, adopted, git, appDir, sharedSlugs }: {
+export async function inspectBotSkillsSync({ workspaceRoot, adopted, git, appDir, sharedSlugs, disabledSlugs }: {
   workspaceRoot: string;
   adopted?: AdoptedBot | null;
   git?: Git;
   appDir?: string | null;
   sharedSlugs?: readonly string[];
+  disabledSlugs?: readonly string[];
 }): Promise<BotSkillsSyncState> {
   const workspace = await canonicalWorkspace(workspaceRoot);
   if (!workspace) return { canonical: [], manifestError: false, incomplete: true, shared: [], sharedIncomplete: Boolean(appDir), managedPaths: [] };
   const run = async () => {
-    const read = await readCanonical(workspace, appDir, sharedSlugs);
+    const read = await readCanonical(workspace, appDir, sharedSlugs, disabledSlugs);
     if (read.manifestError) {
       const state = await collectState({ ...read, manifest: emptyManifest() }, () => false);
       return { ...state, manifestError: true, managedPaths: [] };
@@ -745,11 +755,11 @@ async function pruneCreatedDirs(workspaceRoot: string, dirs: Iterable<string>): 
   return kept.sort();
 }
 
-type RunOptions = { workspaceRoot: string; adopted?: AdoptedBot | null; git?: Git; appDir?: string | null; sharedSlugs?: readonly string[] };
+type RunOptions = { workspaceRoot: string; adopted?: AdoptedBot | null; git?: Git; appDir?: string | null; sharedSlugs?: readonly string[]; disabledSlugs?: readonly string[] };
 
 /** The sync itself, called with the Bot's skills lock already held (and the shared lock before it, when appDir is given). */
-async function runSync({ workspaceRoot, adopted, git, appDir, sharedSlugs }: RunOptions): Promise<BotSkillsSyncResult> {
-  const read = await readCanonical(workspaceRoot, appDir, sharedSlugs);
+async function runSync({ workspaceRoot, adopted, git, appDir, sharedSlugs, disabledSlugs }: RunOptions): Promise<BotSkillsSyncResult> {
+  const read = await readCanonical(workspaceRoot, appDir, sharedSlugs, disabledSlugs);
   const summary: SyncSummary = { written: 0, unchanged: 0, deleted: 0, conflicts: 0 };
   // A manifest that can't be read is never rewritten: the copies on disk are left exactly as they are.
   if (read.manifestError) {
@@ -935,6 +945,77 @@ export async function adoptSkillToCanonical({ workspaceRoot, sourceFolder, slug,
         targets: state?.targets ?? PROJECTION_ROOTS.map((root) => ({ root, destination: `${root}/${slug}`, status: "pending" as const })),
       },
     };
+  });
+}
+
+// ---------- writing one skill folder ----------
+
+/** One file beside a skill's `SKILL.md`, at its path inside the skill folder (`references/guide.md`). */
+export type SkillFolderFile = { path: string; text: string };
+
+/** A free folder name in `parent`: `foo_bar` and `foo-bar` both become `foo-bar`, the second as `foo-bar-2`. */
+async function freeSkillName(workspaceRoot: string, parent: string, base: string): Promise<string> {
+  const parentState = await inspectPath(workspaceRoot, parent);
+  if (parentState.kind === "symlink") throw failure(`${parentState.at} is a symbolic link.`, 409);
+  if (parentState.kind === "blocked") throw failure(`${parentState.at} is not a folder.`, 409);
+  if (parentState.kind === "file") throw failure(`${parent} is not a folder.`, 409);
+  if (parentState.kind === "missing") return base;
+  const taken = async (name: string) => {
+    const candidate = `${parent}/${name}`;
+    const state = await inspectPath(workspaceRoot, candidate);
+    if (state.kind === "missing") return false;
+    // A blocker in the parent path affects every suffix equally; fail instead of retrying forever.
+    if (state.kind === "symlink" && state.at !== candidate) throw failure(`${state.at} is a symbolic link.`, 409);
+    if (state.kind === "blocked" && state.at !== candidate) throw failure(`${state.at} is not a folder.`, 409);
+    return true;
+  };
+  if (!(await taken(base))) return base;
+  for (let n = 2; ; n++) {
+    const stem = base.slice(0, Math.max(1, 62 - String(n).length)).replace(/[-_. ]+$/, "");
+    const name = `${stem || "skill"}-${n}`;
+    if (!(await taken(name))) return name;
+  }
+}
+
+/**
+ * Writes one skill into a Bot's own space: `SKILL.md` and the files that come beside it, as plain files (`0644`,
+ * never executable) in a free folder under `parent`. If any write fails halfway, the folder this call made is
+ * removed and the error rethrown, so a Bot never keeps half a skill. Nothing is projected here: the caller syncs
+ * once, when the Bot is whole, instead of once per skill.
+ */
+export async function writeCanonicalSkill(options: {
+  workspaceRoot: string;
+  /** `.bot/skills` for a canonical slug, `.agents/skills` for a name that can't be one. */
+  parent: string;
+  name: string;
+  text: string;
+  files?: readonly SkillFolderFile[];
+}): Promise<{ folder: string }> {
+  const workspace = await canonicalWorkspace(options.workspaceRoot);
+  if (!workspace) throw failure("This Bot's folder is not available on this machine.", 409);
+  if (options.parent !== CANONICAL_SKILL_ROOT && !(SKILL_ROOTS as readonly string[]).includes(options.parent)) {
+    throw failure(`A skill goes in ${CANONICAL_SKILL_ROOT} or one of ${SKILL_ROOTS.join(", ")}.`);
+  }
+  if (segmentProblem(options.name)) throw failure(`A skill can't be written at ${options.name}.`);
+  // Nothing here may climb out of the skill's folder: the same segments a projected copy is read with.
+  for (const file of options.files ?? []) {
+    if ("problem" in skillRelativeSegments(file.path)) throw failure(`A skill file can't be written at ${file.path}.`);
+  }
+  return withFileLock(skillsLock(workspace), async () => {
+    const folder = `${options.parent}/${await freeSkillName(workspace, options.parent, options.name)}`;
+    const named: Array<readonly [string, string]> = [["SKILL.md", options.text], ...(options.files ?? []).map((file) => [file.path, file.text] as const)];
+    try {
+      for (const [relative, text] of named) {
+        const dest = `${folder}/${relative}`;
+        await ensureParents(workspace, dest, new Set());
+        await writeFileAtomic(path.join(workspace, ...dest.split("/")), text);
+      }
+    } catch (problem) {
+      // Only the folder this call made: the name was free under the lock, so nothing else lives there.
+      await fs.rm(path.join(workspace, ...folder.split("/")), { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+      throw problem;
+    }
+    return { folder };
   });
 }
 

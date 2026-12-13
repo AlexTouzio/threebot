@@ -17,10 +17,10 @@ for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 window.HTMLElement.prototype.getClientRects = () => [{ width: 32, height: 32 }] as unknown as DOMRectList;
 const src = fileURLToPath(new URL('../src/', import.meta.url));
-const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, plugins: [{ name: 'palette', resolveId: id => id.endsWith('virtual:palette') ? '\0palette' : undefined, load: id => id === '\0palette' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { SearchDialog } from ${JSON.stringify(src + 'components/SearchDialog.tsx')}; export { setKeyboardShortcutsMode } from ${JSON.stringify(src + 'lib/shortcuts.ts')}; export * from ${JSON.stringify(src + 'store.ts')}; export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:palette', write: false, rollupOptions: { output: { codeSplitting: false } } } });
+const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, plugins: [{ name: 'palette', resolveId: id => id.endsWith('virtual:palette') ? '\0palette' : undefined, load: id => id === '\0palette' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { SearchDialog } from ${JSON.stringify(src + 'components/SearchDialog.tsx')}; export { setKeyboardShortcutsMode } from ${JSON.stringify(src + 'lib/shortcuts.ts')}; export * from ${JSON.stringify(src + 'store.ts')}; export { environmentT3, t3 } from ${JSON.stringify(src + 'lib/t3.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:palette', write: false, rollupOptions: { output: { codeSplitting: false } } } });
 const directory = await mkdtemp(path.join(tmpdir(), 'bot-palette-test-'));
 await writeFile(path.join(directory, 'entry.mjs'), entryChunk(bundle).code);
-const { createElement: h, act, createRoot, SearchDialog, setKeyboardShortcutsMode, useApp, t3 } = await import(pathToFileURL(path.join(directory, 'entry.mjs')).href);
+const { createElement: h, act, createRoot, SearchDialog, setKeyboardShortcutsMode, useApp, environmentT3, t3 } = await import(pathToFileURL(path.join(directory, 'entry.mjs')).href);
 
 const bot = { slug: 'sample', name: 'Sample', projectId: 'project', mainThreadId: 'main', shape: 'blob', color: 'blue', createdAt: '2026-01-01', workspaceRoot: '/fixture', notifications: true };
 const quiet = { ...bot, slug: 'quiet', name: 'Quiet', projectId: 'quiet-project', mainThreadId: 'quiet-main' };
@@ -97,6 +97,44 @@ test('> switches to commands only, ranks multi-word matches, and runs the action
   assert.equal(titles()[0], 'New Bot');
   await key('Enter');
   assert.equal(useApp.getState().dialog, 'new-bot');
+});
+
+test('the palette reaches templates, new routines and the active Bot computer directly', async () => {
+  useApp.setState({ selected: bot.slug });
+  await open();
+  await type('> browse templates');
+  assert.equal(titles()[0], 'Browse Templates');
+  await type('> new routine');
+  assert.equal(titles()[0], 'New routine');
+  await type('> open computer');
+  assert.equal(titles()[0], 'Open computer');
+  await key('Enter');
+  assert.deepEqual(useApp.getState().dialog, { kind: 'computer', slug: bot.slug });
+});
+
+test('searching and opening a file stay on its Bot machine even when thread IDs coincide', async () => {
+  const linked = { ...quiet, environmentId: 'desk', mainThreadId: bot.mainThreadId, workspaceRoot: '/other' };
+  const remote: { tag: string; payload: any }[] = [];
+  environmentT3('desk').call = async (tag, payload) => {
+    remote.push({ tag, payload });
+    if (tag === 'projects.searchEntries') return { entries: [{ path: 'report.txt', kind: 'file' }], truncated: false };
+    return { relativeUrl: '/files/report.txt' };
+  };
+  const pending = { ...linked, slug: 'pending', mainThreadId: null, workspaceRoot: '/unplaced' };
+  useApp.setState({ bots: { sample: bot, quiet: linked, pending }, searchSession: { query: 'report', filter: 'Files', index: 0, scrollTop: 0 } });
+  await open();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 270)); });
+  assert.deepEqual(calls.filter(c => c.tag === 'projects.searchEntries').map(c => c.payload.cwd), ['/fixture']);
+  assert.deepEqual(remote.filter(c => c.tag === 'projects.searchEntries').map(c => c.payload.cwd), ['/other']);
+  assert.equal(titles()[0], 'report.txt');
+  await key('Enter');
+  for (let i = 0; i < 30 && !remote.some(c => c.tag === 'assets.createUrl'); i++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+  const grant = remote.find(c => c.tag === 'assets.createUrl');
+  assert.equal(grant?.payload.resource.path, 'report.txt');
+  assert.equal(grant?.payload.resource.threadId, bot.mainThreadId);
+  assert.ok(!calls.some(c => c.tag === 'assets.createUrl'));
 });
 
 test('typing ranks actions alongside Bots, best section first', async () => {

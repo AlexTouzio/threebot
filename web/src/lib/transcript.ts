@@ -5,11 +5,12 @@ import { botDelivery, shortToolName } from "./botMessages";
 import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRequests";
 import { parseReply, type ReplyQuote } from "./reply";
 import { startsDay } from "./messageTime";
-import type { McpSignInNotice } from "./mcp";
+import { signInNotice, type McpSignInNotice } from "./mcp";
 import { KNOWN_ITEM_TYPES, askedHere, cardState, compactionLine, isUnknownRequest, notificationLine } from "./t3Cards";
 import { stableEntries } from "./sameEntry";
 import { toToolCallSummary, type ToolCallSummary } from "./toolCalls";
 import type { WorkflowView } from "./t3Extensions";
+import type { MessageKey } from "../../../shared/i18n/types.mts";
 
 export { stableEntries };
 export type { ToolCallSummary };
@@ -25,7 +26,7 @@ export type Entry =
   | { kind: "voice-call"; id: string; seconds: number; at: string }
   | { kind: "event"; id: string; at?: string; icon?: "routine" | "memory" | "rename" | "send" | "task" | "stop" | "file" | "vault"; text: string; strong?: string; bot?: Bot | null }
   | { kind: "routine-report"; id: string; at: string; title: string; summary: string; threadId: string | null; state: "finished" | "passed" | "failed" | "stopped" | "waiting" | "running" | "unavailable"; bot: string }
-  | { kind: "bot-event"; id: string; at?: string; direction: "sent" | "received"; bots: Bot[]; runId: string | null; count: number }
+  | { kind: "bot-event"; id: string; at?: string; direction: "sent" | "received"; messageId: string; bots: Bot[]; runId: string | null; count: number }
   | { kind: "approval"; id: string; item: TurnItem; request?: RuntimeRequest }
   | { kind: "question"; id: string; item: TurnItem; request?: RuntimeRequest }
   | { kind: "secret"; id: string; item: TurnItem }
@@ -69,6 +70,7 @@ type Ctx = {
   threadTitle?: (threadId: string) => string | undefined;
   /** The T3 thread shown (no machine prefix): a card from another thread (a fork's inherited one) is answered there. */
   threadId?: string;
+  environmentId?: string;
   /** Whether to include grouped tool/command call rows in the built timeline (defaults to true for direct callers). */
   includeToolCalls?: boolean;
 };
@@ -182,9 +184,11 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
     if (prev?.kind === "bot-event" && prev.bots[0].slug === peer.slug && (!at || !startsDay(at, prev.at))) {
       peerIds.add(messageId);
       prev.count = peerIds.size;
+      prev.messageId = messageId;
+      prev.direction = direction;
     } else {
       peerIds = new Set([messageId]);
-      out.push({ kind: "bot-event", id, at, direction, bots: [peer], runId, count: 1 });
+      out.push({ kind: "bot-event", id, at, direction, messageId, bots: [peer], runId, count: 1 });
     }
   }
 
@@ -275,15 +279,17 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
       case "secret_request":
         out.push({ kind: "secret", id: i.id, item: i });
         break;
-      case "system_notice":
-        // T3 Code's notice that an agent session needs an MCP server signed in.
-        if (typeof i.mcpSignIn?.server === "string" && typeof i.providerThreadId === "string") {
-          out.push({ kind: "mcp-sign-in", id: i.id, notice: { threadId: i.threadId, providerThreadId: i.providerThreadId, server: i.mcpSignIn.server, at: i.startedAt ?? i.updatedAt, itemId: i.id } });
+      case "system_notice": {
+        // A fork can carry a notice from its parent. Only the original conversation owns the action.
+        const notice = signInNotice(i, ctx.environmentId);
+        if (notice && (!ctx.threadId || askedHere(i, ctx.threadId))) {
+          out.push({ kind: "mcp-sign-in", id: i.id, notice });
         } else if (typeof i.message === "string" && i.message.trim()) {
           // T3 shows every notice in its work log; one without a level predates levels and is a warning.
           out.push({ kind: "timeline", id: i.id, at: i.startedAt ?? i.updatedAt, icon: "notice", text: i.message.trim(), ...(i.level === "error" ? { tone: "danger" as const } : {}) });
         }
         break;
+      }
       case "link_request":
       case "handoff_request":
       case "feedback_request":
@@ -620,51 +626,177 @@ function hasImage(i: TurnItem) {
   return Boolean(i.viewedImagePath) || (Array.isArray(i.outputImages) && i.outputImages.length > 0) || /"image"/.test(JSON.stringify(i.output ?? "").slice(0, 2000));
 }
 
-// ---------- working status ----------
-const THINKING = ["Thinking it through", "Mulling it over", "Putting it together"];
-const GENERIC = ["Working on it", "Making progress", "Chipping away", "Getting it done"];
-const PHRASES: [RegExp, string[]][] = [
-  [/^preview_|browser|computer/, ["Working on your computer", "Clicking around", "Clicking through pages"]],
-  [/web_search|web_fetch|search/, ["Searching the web", "Digging around"]],
-  [/schedule_task|scheduled_task/, ["Setting up a routine"]],
-  [/delegate_task|t3_thread_launch|t3_thread_send|task_status/, ["Checking with another Bot"]],
-  [/request_secret/, ["Needs your input"]],
-  [/vault_save/, ["Saving to your Vault"]],
-  [/vault_fill/, ["Signing in"]],
-  [/^executor|mcp/, ["Working in a connected app"]],
-  [/read|file/, ["Reading the file", "Doing some reading"]],
+// ---------- live activity ----------
+// One truthful line under the transcript: what the run is doing now, never a rotating filler phrase.
+// Labels are message keys only; raw tool input or output never reaches the collapsed line.
+const SEARCHING: MessageKey = "chat.activity.web";
+const CONNECTED_APP: MessageKey = "chat.activity.app";
+const TOOL_KEYS: [RegExp, MessageKey][] = [
+  [/^preview_|browser|computer/, "chat.activity.computer"],
+  [/web_search|web_fetch|search/, SEARCHING],
+  [/schedule_task|scheduled_task/, "chat.activity.routine"],
+  [/delegate_task|t3_thread_launch|t3_thread_send|task_status/, "chat.activity.otherBot"],
+  [/request_secret/, "chat.activity.input"],
+  [/vault_save/, "chat.activity.vault"],
+  [/vault_fill/, "chat.activity.signIn"],
+  [/^executor|mcp/, CONNECTED_APP],
+  [/read|file/, "chat.activity.file"],
 ];
+const LIVE_STATUSES = new Set(["running", "inProgress", "in_progress", "waiting", "pending", "started"]);
+const FAILED_STATUSES = new Set(["failed", "error", "cancelled", "canceled", "interrupted", "declined"]);
+const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|sh|rb|java|kt|swift|c|cc|cpp|h|cs|php)$/i;
+/** Steps kept for the details panel; the newest are the ones worth seeing. */
+const MAX_STEPS = 6;
 
-/** Candidate phrases for the live activity line; the chat rotates through them. */
-export function workingPhrases(items: TurnItem[], runId: string | null): string[] {
-  if (!runId) return THINKING;
-  const active = items.filter((i) => i.runId === runId).sort((a, b) => b.ordinal - a.ordinal);
-  const latest = active.find((i) => i.status === "running" || i.status === "inProgress" || i.status === "waiting") ?? active[0];
-  if (!latest) return THINKING;
-  switch (latest.type) {
+export type ActivityPhase = "preparing" | "working" | "paused" | "waiting-user" | "offline" | "catching-up" | "background";
+export type ActivityStep = { id: string; key: MessageKey; state: "running" | "done" | "failed"; count: number; detail: string | null };
+export type ActivityHelper = { id: string; title: string | null; progress: string | null };
+export type ChatActivity = {
+  phase: ActivityPhase;
+  /** The collapsed label. */
+  key: MessageKey;
+  /** Recent steps of the live run, oldest first; repeated steps fold into one with a count. */
+  steps: ActivityStep[];
+  /** Helpers (subagents) still at work, from any run. */
+  helpers: ActivityHelper[];
+  /** Work the runtime still does after or beside the run (background tasks). */
+  background: boolean;
+  /** When the live run started, for the elapsed time in details. */
+  startedAt: string | null;
+};
+export type ActivityInput = {
+  items: readonly TurnItem[];
+  /** The newest active (not queued) run, if any. */
+  run: Run | null | undefined;
+  /** The thread waits on the user: an approval, a question, a secret or a link card. */
+  pendingRequest?: boolean;
+  /** The rows are this device's saved copy; T3's snapshot has not landed yet. */
+  stale?: boolean;
+  /** No live connection: the browser is offline or the socket went away. */
+  offline?: boolean;
+  /** Show tool titles in details, as the transcript does with tool activity on. */
+  toolDetails?: boolean;
+};
+
+const isLive = (status: unknown) => LIVE_STATUSES.has(String(status));
+
+/** The label one turn item earns in the activity line, or null for items that are not work. */
+function stepKey(item: TurnItem): MessageKey | null {
+  switch (item.type) {
     case "reasoning":
-      return THINKING;
-    case "command_execution":
-      return latest.title === "Workspace ready" ? ["Getting ready"] : ["Running a few commands", "Waiting on results"];
-    case "file_change":
-      return /\.(ts|tsx|js|py|go|rs|sh|mjs)$/.test(String(latest.fileName ?? "")) ? ["Writing some code"] : ["Jotting it down"];
-    case "web_search":
-      return ["Searching the web", "Digging around"];
-    case "file_search":
-      return ["Doing some reading", "Digging around"];
-    case "subagent":
-      return ["Checking with another Bot", ...GENERIC];
+      return "chat.activity.thinking";
     case "assistant_message":
-      return THINKING;
+      return "chat.activity.writing";
+    case "command_execution":
+      return item.title === "Workspace ready" ? "chat.streaming.preparing" : "chat.activity.commands";
+    case "file_change":
+      return CODE_FILE.test(String(item.fileName ?? "")) ? "chat.activity.code" : "chat.activity.files";
+    case "web_search":
+      return SEARCHING;
+    case "file_search":
+      return "chat.activity.searchFiles";
+    case "subagent":
+      return "chat.activity.helper";
     case "dynamic_tool": {
-      const fullName = toolName(latest);
-      if (/(?:^|[._-])executor(?:$|[._-])/.test(fullName)) return ["Working in a connected app"];
+      const fullName = toolName(item);
+      if (/(?:^|[._-])executor(?:$|[._-])/.test(fullName)) return CONNECTED_APP;
       const n = shortTool(fullName);
-      return PHRASES.find(([re]) => re.test(n))?.[1] ?? GENERIC;
+      return TOOL_KEYS.find(([re]) => re.test(n))?.[1] ?? "chat.activity.tool";
     }
     default:
-      return GENERIC;
+      return null;
   }
+}
+
+/** A short, human detail for the expanded panel: a file's name, or a tool's title when tool activity is shown. */
+function stepDetail(item: TurnItem, toolDetails: boolean): string | null {
+  if (item.type === "file_change") {
+    const name = String(item.fileName ?? "").split(/[\\/]/).pop()?.trim();
+    return name ? name.slice(0, 80) : null;
+  }
+  if (!toolDetails || item.type === "reasoning" || item.type === "assistant_message") return null;
+  const title = typeof item.title === "string" ? item.title.replace(/\s+/g, " ").trim() : "";
+  return title ? (title.length > 80 ? `${title.slice(0, 79)}…` : title) : null;
+}
+
+function stepState(status: unknown): ActivityStep["state"] {
+  return isLive(status) ? "running" : FAILED_STATUSES.has(String(status)) ? "failed" : "done";
+}
+
+/** Helpers still at work. They can outlive the run that started them. */
+function liveHelpers(items: readonly TurnItem[]): ActivityHelper[] {
+  const seen = new Set<string>();
+  const helpers: ActivityHelper[] = [];
+  for (const item of items) {
+    if (item.type !== "subagent" || !isLive(item.status)) continue;
+    const id = String(item.subagentId ?? item.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 80) : null;
+    const progress = typeof item.progress === "string" && item.progress.trim() ? item.progress.replace(/\s+/g, " ").trim().slice(0, 120) : null;
+    helpers.push({ id, title, progress });
+  }
+  return helpers;
+}
+
+/**
+ * What the activity line says now. Null when there is nothing to say: no live run, no request
+ * waiting on the user and no helper at work. `background` from the runtime is added by
+ * `withBackground`, so the transcript alone never claims background work.
+ */
+export function describeActivity({ items, run, pendingRequest = false, stale = false, offline = false, toolDetails = false }: ActivityInput): ChatActivity | null {
+  const startedAt = run ? run.startedAt ?? run.requestedAt ?? null : null;
+  const base = { steps: [] as ActivityStep[], helpers: [] as ActivityHelper[], background: false, startedAt };
+  // A saved copy or a lost connection says nothing about now: name that instead of claiming progress.
+  if (offline) return run || pendingRequest ? { ...base, phase: "offline", key: "chat.activity.offline" } : null;
+  if (stale) return run || pendingRequest ? { ...base, phase: "catching-up", key: "chat.activity.catchingUp" } : null;
+  const helpers = liveHelpers(items);
+  if (pendingRequest) return { ...base, helpers, phase: "waiting-user", key: "chat.status.waiting" };
+  if (!run) return helpers.length ? { ...base, helpers, startedAt: null, phase: "background", key: "chat.activity.background" } : null;
+  if (run.status === "preparing" || run.status === "starting") return { ...base, helpers, phase: "preparing", key: "chat.streaming.preparing" };
+
+  // This runs on every streamed update: one pass, no sort of the whole transcript.
+  const own: { item: TurnItem; key: MessageKey }[] = [];
+  let live: { item: TurnItem; key: MessageKey } | undefined, newest: { item: TurnItem; key: MessageKey } | undefined;
+  for (const item of items) {
+    if (item.runId !== run.id) continue;
+    const key = stepKey(item);
+    if (!key) continue;
+    const entry = { item, key };
+    own.push(entry);
+    if (!newest || item.ordinal > newest.item.ordinal) newest = entry;
+    if (isLive(item.status) && (!live || item.ordinal > live.item.ordinal)) live = entry;
+  }
+  own.sort((a, b) => a.item.ordinal - b.item.ordinal);
+  const steps: ActivityStep[] = [];
+  for (const { item, key } of own) {
+    const state = stepState(item.status);
+    // Finished thoughts and earlier replies are already in the chat or not worth a row.
+    if (state === "done" && (item.type === "reasoning" || item.type === "assistant_message")) continue;
+    const detail = stepDetail(item, toolDetails);
+    const last = steps.at(-1);
+    if (last && last.key === key && last.state === state && last.detail === detail) { last.count++; continue; }
+    steps.push({ id: item.id, key, state, count: 1, detail });
+  }
+  const current = live ?? newest;
+  if (run.status === "waiting") {
+    return { ...base, helpers, steps: steps.slice(-MAX_STEPS), phase: "paused", key: helpers.length ? "chat.activity.helper" : "chat.activity.paused" };
+  }
+  return { ...base, helpers, steps: steps.slice(-MAX_STEPS), phase: "working", key: current?.key ?? "chat.activity.thinking" };
+}
+
+/** Adds what the runtime knows about background work; with no run, that alone is worth a line. */
+export function withBackground(activity: ChatActivity | null, background: boolean): ChatActivity | null {
+  if (!background) return activity;
+  if (!activity) return { phase: "background", key: "chat.activity.background", steps: [], helpers: [], background: true, startedAt: null };
+  // A saved copy or a lost connection can't vouch for background work either.
+  if (activity.phase === "offline" || activity.phase === "catching-up") return activity;
+  return activity.background ? activity : { ...activity, background: true };
+}
+
+/** Same words and details: the line need not re-render. */
+export function sameActivity(a: ChatActivity | null, b: ChatActivity | null): boolean {
+  return a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
 }
 
 export function isActiveRun(run: Run | undefined) {

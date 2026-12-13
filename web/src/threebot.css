@@ -57,7 +57,7 @@
 .chat-title-name { font-weight: 500; }
 .chat-status { margin-top: 1px; }
 .chat-header .chat-back,
-.chat-header .chat-computer { border: 0; background: transparent; }
+.chat-header .chat-actions { border: 0; background: transparent; }
 
 /* Messages: soft raised cards with generous corners. */
 .chat-view .bubble { border-radius: 22px; }
@@ -163,7 +163,6 @@
 
   .chat-header { height: 64px; padding: 10px 8px; gap: 2px; background: var(--bg-chat); }
   .chat-title { padding-left: 2px; }
-  .chat-title > span:last-child { font-size: inherit; }
   .chat-title-name { font-size: 17px; font-weight: 500; }
   .chat-status { font-size: 12.5px; }
   .chat-view .bubble { font-size: 16.5px; line-height: 23px; padding: 10px 15px; border-radius: 22px; }

@@ -61,6 +61,7 @@ const { parseVaultCsv, parseCsv, createElement: h, act, useState, createRoot, Se
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(testDir, { recursive: true }); });
 let root, host, requests, settings, handleRequest;
 beforeEach(() => {
+  window.happyDOM.setWindowSize({ width: 390, height: 844 });
   requests = []; forgetPetdexManifest();
   settings = { userName: "Person", theme: "system", accent: "bot", timezone: "", autoReview: true, rules: { alwaysAsk: ["Ask before buying"], allowWithoutAsking: [] }, sections: [], defaultModel: null, beta: { projects: false, executor: true } };
   handleRequest = async (url, init) => {
@@ -93,9 +94,12 @@ const input = async (el, value) => act(async () => {
 const select = async (label, value) => act(async () => { const el = labeled<HTMLSelectElement>(label); el.value = value; el.dispatchEvent(new window.Event("change", { bubbles: true })); });
 
 for (const [label, pane] of [["General", "general"], ["Voice", "voice"], ["Permissions", "permissions"], ["Notifications", "notifications"], ["Vault", "vault"], ["Updates", "updates"]]) test(`${label} opens its category and Back returns to overview`, async () => {
-  await render(); await click(button(label, document.querySelector("nav")));
+  await render();
+  if (label !== "General") await click(button(["Voice", "Notifications"].includes(label) ? "Preferences" : "Access & system"));
+  const homeRow = () => [...document.querySelectorAll(".settings-home-row")].find(el => el.textContent.startsWith(label));
+  await click(homeRow());
   assert.equal(useApp.getState().settingsPane, pane); assert.ok(document.body.textContent.includes(label));
-  await click(labeled("Back")); assert.equal(useApp.getState().settingsPane, "overview"); assert.ok([...document.querySelectorAll("button")].some((button) => button.textContent.startsWith("Appearance")));
+  await click(labeled("Back")); assert.equal(useApp.getState().settingsPane, "overview"); assert.ok(homeRow(), "Back leaves the originating group open");
 });
 
 /** Settings → Apps' reads: no MCP servers here, the bundled catalog, and Executor as `executor` answers. */
@@ -118,12 +122,13 @@ test("Apps is one Settings category; old mcp links land on it; Labs no longer ca
   handleRequest = appsRequests(() => { throw new Error("Executor is not read while it isn't configured"); });
   useApp.setState({ executorConfigured: false, machines: [] });
   await render();
+  await click(button("Bots & tools"));
   assert.ok(button("AppsWhat your Bots can use, and their sign-ins"), "one Apps row on the overview");
   assert.equal(button("Connect appsSearch plugins"), undefined);
-  assert.ok(button("Apps", document.querySelector("nav")));
-  assert.ok(!document.querySelector("nav")!.textContent!.includes("Connect apps"));
-  assert.ok(!document.querySelector("nav")!.textContent!.includes("MCP servers"));
-  await click(button("Labs", document.querySelector("nav")));
+  const home = document.querySelector(".settings-home");
+  assert.doesNotMatch(home.textContent, /Connect apps|MCP servers/);
+  await click(button("Access & system"));
+  await click([...home.querySelectorAll(".settings-home-row")].find(el => el.textContent.startsWith("Labs")));
   assert.equal(labeled("Executor connected apps"), null, "Executor's switch left Labs");
   await act(async () => useApp.setState({ settingsPane: "mcp" })); await settleApps();
   assert.ok(tab("Connected (0)"), "an old Settings → MCP servers link opens Apps");
@@ -375,6 +380,7 @@ test("Escape cancels the rule editor without closing Settings", async () => {
 });
 
 test("Machines → This computer and Updates report metadata and retry a genuine failure", async () => {
+  window.happyDOM.setWindowSize({ width: 1200, height: 900 });
   // An older link to the Computer pane lands on Machines, which now holds it.
   useApp.setState({ settingsPane: "computer", connection: "closed" }); handleRequest = async () => Response.json({ error: "Offline" }, { status: 503 }); await render();
   assert.equal(document.querySelector('nav [aria-current="page"]')?.textContent, "Machines");
@@ -382,6 +388,7 @@ test("Machines → This computer and Updates report metadata and retry a genuine
   assert.match(document.body.textContent, /Disconnected/); assert.match(document.body.textContent, /Couldn't load computer information/); assert.doesNotMatch(document.body.textContent, /Reconnecting|undefined/);
   handleRequest = async () => Response.json({ label: "Test computer", serverVersion: "1.2.3", orchestrationProtocolVersion: 2 }); await click(button("Retry"));
   assert.match(document.body.textContent, /Test computer/); assert.doesNotMatch(document.body.textContent, /T3 Code 1.2.3/, "T3 Code's version shows once, under Updates");
+  await click(button("Access & system"));
   await click(button("Updates", document.querySelector("nav"))); assert.match(document.body.textContent, /Server 1.2.3 · protocol 2/);
 });
 
@@ -1406,6 +1413,7 @@ test("Settings → Skills lists every provider's skills and never reads a Bot's 
     { instanceId: "codex", displayName: "Codex", models: [], skills: [{ name: "review", displayName: "Review tool", description: "Reviews a diff.", enabled: true }, { name: "deploy", displayName: "Deploy tool", enabled: false }] },
     { instanceId: "claude", displayName: "Claude", models: [], skills: [{ name: "handbook", displayName: "Handbook", enabled: true, userInvocable: false }] },
   ]) : null);
+  window.happyDOM.setWindowSize({ width: 1200, height: 900 });
   // A Bot is selected on purpose: the overview must not put its folder next to the providers' lists.
   useApp.setState({ bots: { alpha: { slug: "alpha", workspaceRoot: "/lab", model: { instanceId: "codex", model: "example" } } }, selected: "alpha", settingsPane: "skills" });
   await render();
@@ -1459,6 +1467,7 @@ test("Skills is a Settings pane on desktop and on phones, and Back keeps the hom
   t.mock.method(t3, "stream", () => ({ cancel() {}, done: Promise.resolve(), live: () => false }));
   t.mock.method(t3, "call", async (tag) => tag === "server.getConfig" ? providerList([]) : null);
   await render();
+  await click(button("Bots & tools"));
   const row = [...document.querySelectorAll(".settings-home button")].find((button) => button.textContent.startsWith("Skills"));
   assert.ok(row, "the phone's Settings home lists Skills with the other panes");
   assert.match(row.textContent, /Skills every Bot on this machine can use\./);
@@ -1469,6 +1478,10 @@ test("Skills is a Settings pane on desktop and on phones, and Back keeps the hom
   await click(labeled("Back"));
   assert.equal(useApp.getState().settingsPane, "overview");
   assert.equal(document.querySelector(".settings-content").scrollTop, 180, "Back returns to the home exactly where it was left");
+  await render(null);
+  window.happyDOM.setWindowSize({ width: 1200, height: 900 });
+  await render();
+  await click(button("Bots & tools"));
   await click(button("Skills", document.querySelector("nav")));
   assert.equal(useApp.getState().settingsPane, "skills");
   assert.equal(document.querySelector('nav [aria-current="page"]')?.textContent?.trim(), "Skills", "the same pane is one tap away in the desktop nav");

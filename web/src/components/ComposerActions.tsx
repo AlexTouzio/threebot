@@ -44,14 +44,24 @@ export function ComposerActions({ mobile, onFiles, actions = [], triggerRef, res
   const fileInput = useRef<HTMLInputElement>(null);
   const selectionOwners = useRef(new WeakMap<HTMLInputElement, typeof onFiles>());
   const remount = (kind: PickerKind) => setInputKeys((current) => ({ ...current, [kind]: current[kind] + 1 }));
+  const pickerInputs = (): Array<[PickerKind, HTMLInputElement | null]> => [
+    ["file", fileInput.current],
+    ["camera", cameraInput.current],
+    ["library", libraryInput.current],
+  ];
+  const toggleMenu = () => {
+    // Android Back can dismiss a picker without change or cancel. Reopening + is the first
+    // unambiguous retry. Focus and visibility can return before a valid selection arrives.
+    if (!open) {
+      for (const [kind, input] of pickerInputs()) {
+        if (input && selectionOwners.current.delete(input)) remount(kind);
+      }
+    }
+    setOpen(!open);
+  };
   useEffect(() => { setOpen(false); }, [resetKey]);
   useEffect(() => {
-    const entries: Array<[PickerKind, HTMLInputElement | null]> = [
-      ["file", fileInput.current],
-      ["camera", cameraInput.current],
-      ["library", libraryInput.current],
-    ];
-    const cleanups = entries.flatMap(([kind, input]) => {
+    const cleanups = pickerInputs().flatMap(([kind, input]) => {
       if (!input) return [];
       const onCancel = () => {
         selectionOwners.current.delete(input);
@@ -106,7 +116,7 @@ export function ComposerActions({ mobile, onFiles, actions = [], triggerRef, res
   const pick = (action: ComposerAction) => { close(); action.onSelect(); };
   return (
     <div className="relative shrink-0">
-      <IconButton ref={trigger} onClick={() => setOpen((current) => !current)} className="size-9 bg-hover" aria-label={t("chat.composer.actionsAria")} aria-haspopup="menu" aria-expanded={open}>
+      <IconButton ref={trigger} onClick={toggleMenu} className="size-9 bg-hover" aria-label={t("chat.composer.actionsAria")} aria-haspopup="menu" aria-expanded={open}>
         <Plus size={18} />
       </IconButton>
       {open && (

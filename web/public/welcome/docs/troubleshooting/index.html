@@ -180,13 +180,16 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#9-update-rollback-nightly-stable-channel-switching">9. Update Rollback &amp; Nightly / Stable Channel Switching</a>
     <a class="sub" href="#automatic-manual-rollback">Automatic &amp; manual rollback</a>
     <a class="sub" href="#switching-between-stable-and-nightly-preview-channels">Switching between Stable and Nightly / Preview channels</a>
+    <a href="#10-reviewed-drafts-optional-gateway-email-sms-delivery">10. Reviewed Drafts &amp; Optional Gateway Email/SMS Delivery</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
     <a href="/docs/routines/">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
     <a href="/docs/themes/">Themes &amp; Customizability</a>
     <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
@@ -242,7 +245,7 @@ chmod 600 ~/.threebot/t3-token
 threebot service restart</code></pre>
 <ul><li>Check <code>~/.threebot/.env</code> to ensure <code>T3_TOKEN_FILE</code> points to <code>~/.threebot/t3-token</code> (or update <code>T3_TOKEN</code> if set explicitly — <code>T3_TOKEN</code> takes precedence over <code>T3_TOKEN_FILE</code>).</li></ul>
 <h3 id="t3-code-unreachable-econnrefused-127-0-0-1-3773">T3 Code unreachable (<code>ECONNREFUSED 127.0.0.1:3773</code>)</h3>
-<ul><li>Confirm T3 Code is running (<code>t3 status</code> or <code>curl http://127.0.0.1:3773/.well-known/t3/environment</code>).</li><li>If T3 listens on a custom port, set <code>T3_URL=http://127.0.0.1:&lt;port&gt;</code> in <code>~/.threebot/.env</code> and restart.</li><li>If no models appear in Bot creation, sign into at least one provider (Claude, Codex, Antigravity, Grok Build, OpenCode, Pi, or Ollama) in T3 Code and reload.</li></ul>
+<ul><li>Confirm T3 Code is running (<code>t3 status</code> or <code>curl http://127.0.0.1:3773/.well-known/t3/environment</code>).</li><li>If T3 listens on a custom port, set <code>T3_URL=http://127.0.0.1:&lt;port&gt;</code> in <code>~/.threebot/.env</code> and restart.</li><li>If no models appear in Bot creation, sign into at least one provider (Claude, Codex, Antigravity, Grok Build, OpenCode, Pi, or Ollama) in T3 Code and reload.</li><li><strong>Provider sign-in on T3 Code 0.1.15+ vs older versions:</strong> <strong>Add provider</strong> (in first-run setup and the model picker) uses T3 Code&#39;s instance-based <code>provider.auth.*</code> flow when available—including credentials forms, interactive terminal replies, device codes, browser OAuth consent/callback, and switching advertised methods—even if <code>provider.install.list</code> is absent. If a specific provider does not advertise in-app sign-in (or on older T3 Code without <code>provider.auth.*</code>), Threebot displays the manual CLI command to run on the host machine. On linked remote machines, sign in on that machine directly.</li></ul>
 <hr />
 <h2 id="3-headless-linux-vps-without-systemd">3. Headless Linux &amp; VPS Without systemd</h2>
 <h3 id="user-service-stops-after-closing-ssh">User service stops after closing SSH</h3>
@@ -298,13 +301,17 @@ threebot service restart</code></pre></li><li><strong>App sleeps when lid closes
 threebot update                  # return to the newest Stable release
 threebot update 0.2.0            # pin a specific release version
 threebot update --check          # check without installing</code></pre></li><li><strong>GitHub API rate limit (HTTP 403/429):</strong> Threebot sends conditional <code>ETag</code> requests to stay within GitHub&#39;s anonymous rate limit. If a shared IP exhausts the quota, wait until the reported reset time or install from a release mirror via <code>THREEBOT_RELEASE_BASE_URL</code>.</li></ul>
+<hr />
+<h2 id="10-reviewed-drafts-optional-gateway-email-sms-delivery">10. Reviewed Drafts &amp; Optional Gateway Email/SMS Delivery</h2>
+<ul><li><strong>Why do I see Open Mail or Open Messages?</strong> Threebot uses your device’s app when the gateway has no complete configuration for that channel. To send directly, check the <a href="/docs/self-hosting/#optional-gateway-delivery-for-reviewed-drafts">gateway delivery settings</a> and restart the gateway.</li><li><strong>The draft or its destination changed.</strong> Choose <strong>Review latest</strong> if another device saved changes. If a Bot moved, its name changed or the gateway now uses a different sender, choose <strong>Edit</strong>, check both ends and select <strong>Save and review</strong>.</li><li><strong>Send failed.</strong> Check the sender, recipient and provider configuration. Once the problem is fixed, edit and save the draft again.</li><li><strong>Delivery unconfirmed.</strong> Check the recipient’s conversation or the Resend or Twilio dashboard before making another copy. <strong>Try again</strong> is available only for Bot handoffs. It reuses the original command ID so T3 can recognize a duplicate.</li></ul>
     </div>
   </article>
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>.</span>
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

@@ -613,7 +613,7 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       assert.equal(feat.status, 200);
       assert.equal(feat.json.features.mcpApps, "supported", "descriptor.capabilities must be unwrapped");
       assert.equal(feat.json.features.providerInstall, "unsupported");
-      assert.equal(feat.json.features.providerAuth, "unsupported");
+      assert.equal(feat.json.features.providerAuth, "unknown", "sign-in isn't implied by the install list; detected on first use");
       assert.equal(feat.json.features.providerUsageLimits, "unsupported");
       assert.equal(feat.json.features.hostResources, "unsupported");
 

@@ -8,6 +8,8 @@ import { sameTaskBot } from "../lib/threadFamily";
 import { Pill, Spinner } from "./ui";
 import { answerQuestion, answerSecret, assetUrl, dismissQuestion, openDialog, respondRequest, saveSettings, selectThread, toast, useApp } from "../store";
 import { timeAgo } from "../lib/projects";
+import { botMainThreadKey } from "../lib/botThreads";
+import { threadTarget } from "../lib/t3";
 import { clockTime, dayLabel, fullDay, fullTime } from "../lib/messageTime";
 import { assetKey, assetSource } from "../lib/assetCopies";
 import type { Entry } from "../lib/transcript";
@@ -650,6 +652,12 @@ export function FileCard({ entry, bot, onOpen }: { entry: Extract<Entry, { kind:
 // ---------- tool screenshot ----------
 export function ToolImage({ entry, threadId, botName }: { entry: Extract<Entry, { kind: "image" }>; threadId: string; botName: string }) {
   const t = useT();
+  // Only the active conversation can open its live browser. A saved screenshot still opens the original.
+  const liveBot = useApp(s => {
+    const bot = s.selected && s.bots[s.selected];
+    if (!bot || s.settings?.desktop || s.threadData[threadId]?.stale) return null;
+    return (s.selectedThreadId ?? botMainThreadKey(bot)) === threadId ? bot.slug : null;
+  });
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     assetSource(
@@ -668,7 +676,10 @@ export function ToolImage({ entry, threadId, botName }: { entry: Extract<Entry, 
   };
   return (
     <CardShell className="max-w-[420px]">
-      <CardHeader icon={<Monitor size={14} />} title={t("bots.tabs.computer")} status={t("common.done")} />
+      <CardHeader icon={<Monitor size={14} />} title={t("bots.tabs.computer")} status={liveBot ? (
+        <button type="button" className="min-h-8 font-medium text-accent hover:underline"
+          onClick={() => openDialog({ kind: "computer", slug: liveBot })}>{t("chat.openComputer")}</button>
+      ) : t("common.done")} />
       {/* The picture may be this device's copy; the original opens from a URL signed now. */}
       <button type="button" aria-label={t("chat.screen.openAria", { bot: botName })} className="block w-full cursor-pointer overflow-hidden rounded-[13px] bg-card-inner p-0" onClick={openOriginal} onAuxClick={(event) => { if (event.button === 1) openOriginal(); }}>
         <img src={url} alt={t("chat.screen.alt", { bot: botName })} className="w-full" />
@@ -685,10 +696,15 @@ export function ErrorLine({ message, detail, link }: { message: string; detail?:
   </div>;
 }
 
-export function useBotsByThread() {
+export function useBotsByThread(threadId?: string | null) {
   const bots = useApp((s) => s.bots);
   const historical = useApp((s) => s.historicalBots);
-  return useMemo(() => new Map([...Object.values(historical), ...Object.values(bots)].flatMap((b) => b.mainThreadId ? [[b.mainThreadId, b]] : [])), [bots, historical]);
+  const machine = threadId ? threadTarget(threadId).environmentId ?? "local" : null;
+  return useMemo(() => new Map([...Object.values(historical), ...Object.values(bots)].flatMap((b) => {
+    const key = botMainThreadKey(b);
+    if (!key || (machine && (threadTarget(key).environmentId ?? "local") !== machine)) return [];
+    return [[b.mainThreadId!, b] as const];
+  })), [bots, historical, machine]);
 }
 
 // ---------- page (html_render) ----------

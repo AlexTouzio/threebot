@@ -317,7 +317,7 @@ test('interactions use exact paired messages and runtime cards through the real 
   const request = (projection: Json, id: string) => projection.runtimeRequests.find((request: Json) => request.id === id);
   const item = (projection: Json, id: string) => projection.turnItems.find((item: Json) => item.id === id || item.requestId === id);
   const disconnect = () => { for (const stream of streams.splice(0)) stream.cancel(); rpc?.close(); };
-  const pid = fixture.gatewayPid;
+  const firstGateway = fixture.gatewayProcess;
   const t3Port = fixture.t3Port;
   try {
     const watched = await connect();
@@ -496,8 +496,11 @@ test('interactions use exact paired messages and runtime cards through the real 
     assert.ok(!dismissed.turnItems.some((item: Json) => item.messageId === `async-answer:${INTERACTION_IDS.multi}`), 'dismissal does not send a synthetic answer');
   } finally { disconnect(); await fixture.close(); }
   await assert.rejects(access(fixture.root), { code: 'ENOENT' });
-  assert.throws(() => process.kill(pid!, 0), { code: 'ESRCH' });
-  assert.throws(() => process.kill(fixture.gatewayPid!, 0), { code: 'ESRCH' });
+  // A busy system can reuse an exited gateway's numeric PID during reset.
+  assert.notEqual(fixture.gatewayProcess, firstGateway);
+  for (const gateway of [firstGateway, fixture.gatewayProcess]) {
+    assert.ok(gateway.exitCode !== null || gateway.signalCode !== null, 'the gateway child exited');
+  }
   await assert.rejects(fetch(fixture.url, { signal: AbortSignal.timeout(1000) }));
   await assert.rejects(fetch(`http://127.0.0.1:${t3Port}/api/projects`, { signal: AbortSignal.timeout(1000) }));
 });
@@ -571,9 +574,10 @@ test('Executor scenario drives real gateway account completion, restart/reset an
       assert.ok(projection.turnItems.at(-1).text.includes(`${executorUrl}/org/fixture/connections/con_fixture_seed`));
       watched.stream.cancel();
     } finally { rpc.close(); }
-    const previousPid = fixture.gatewayPid;
+    const previousGateway = fixture.gatewayProcess;
     await fixture.restart();
-    assert.notEqual(fixture.gatewayPid, previousPid);
+    assert.notEqual(fixture.gatewayProcess, previousGateway);
+    assert.ok(previousGateway.exitCode !== null || previousGateway.signalCode !== null);
     assert.equal(fixture.executorUrl, executorUrl);
     assert.equal((await fixture.request(`/api/executor/apps/${app}`)).body.app.status, 'connected');
     assert.equal((await fixture.request('/api/executor')).body.connections.length, 4);
@@ -674,6 +678,43 @@ test('scoped gateway HTTP, RPC and assets use only the requested machine; missin
   await rpc.dispatch({type:'thread.stop',commandId:'fixture-stop-command',threadId:'thread-beta',stopDelegatedTasks:true});
   const stopped=await read(); assert.equal(stopped.thread.activeRunId,null); assert.equal(stopped.runs[0].status,'interrupted');
  } finally {rpc?.close();await fixture.close();}
+});
+
+test('a reviewed Bot handoff reaches the fake T3 once and stays sent across a gateway restart', { timeout: 60000 }, async () => {
+  const fixture = await createFixture();
+  let rpc: T3Client | undefined;
+  try {
+    const bots = (await fixture.request('/api/bots')).body.bots;
+    const [alpha, beta] = ['alpha', 'beta'].map((slug) => bots.find((bot: Json) => bot.slug === slug));
+    const scope = `?threadId=${alpha.mainThreadId}&environmentId=local`;
+    const to = { slug: 'beta', name: beta.name, threadId: beta.mainThreadId, environmentId: 'local' };
+    const text = 'Reviewed generic handoff';
+    const projection = async () => {
+      if (!rpc) { rpc = new T3Client({ baseUrl: `${fixture.url}/t3`, token: 'fixture-only' }); await bounded(rpc.connect()); }
+      return (await bounded(rpc.call('orchestration.getThreadProjection', { threadId: beta.mainThreadId }))).turnItems.filter((item: Json) => item.text === text);
+    };
+    assert.equal((await fixture.request('/api/reviewed-actions?environmentId=local', 'POST', { itemId: 'm', content: { kind: 'bot', to, text } })).status, 400);
+    const created = await fixture.request('/api/reviewed-actions' + scope, 'POST', { itemId: 'fixture-item', content: { kind: 'bot', to, text } });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    assert.equal(created.body.state, 'draft');
+    assert.deepEqual(await projection(), [], 'saving a draft sends nothing');
+    const send = (revision: number) => fixture.request(`/api/reviewed-actions/${created.body.id}/send${scope}`, 'POST', { revision });
+    const sent = await send(created.body.revision);
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal(sent.body.state, 'sent');
+    const delivered = await projection();
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0].messageId, created.body.id);
+    assert.equal(delivered[0].createdBy, 'user');
+    rpc?.close(); rpc = undefined;
+    await fixture.restart();
+    const listed = await fixture.request('/api/reviewed-actions' + scope);
+    assert.deepEqual(listed.body.actions.map(({ id, state }: Json) => ({ id, state })), [{ id: created.body.id, state: 'sent' }]);
+    assert.equal(listed.body.senders.email, null, 'no email transport is configured in the fixture');
+    for (const revision of [created.body.revision, sent.body.revision]) assert.equal((await send(revision)).status, 409);
+    assert.equal((await fixture.request(`/api/reviewed-actions/${created.body.id}/send?threadId=${beta.mainThreadId}&environmentId=local`, 'POST', { revision: sent.body.revision })).status, 404, 'another conversation cannot act on it');
+    assert.equal((await projection()).length, 1, 'a reload or restart never sends again');
+  } finally { rpc?.close(); await fixture.close(); }
 });
 
 test('Library fixture supplies real signed resources and rejects missing files and unknown owners', { timeout: 30000 }, async () => {
@@ -1442,7 +1483,9 @@ test('mcp: the gateway manages T3 MCP servers, keeps secrets write-only and read
     const done = await call('/api/mcp/sign-in/complete', 'POST', { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar', callbackUrl: 'http://localhost:4567/callback?code=fixture-code&state=s' });
     assert.equal(done.status, 200); assert.equal(done.body.signedInAt, '2026-01-01T12:05:00.000Z');
     const bad = await call('/api/mcp/sign-in/complete', 'POST', { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar', callbackUrl: 'http://localhost:4567/callback?error=denied' });
-    assert.equal(bad.status, 502); assert.match(bad.body.error, /Couldn't finish the sign-in to calendar/);
+    assert.equal(bad.status, 422); assert.match(bad.body.error, /sign-in to calendar was declined/);
+    const ended = await call('/api/mcp/sign-in/start', 'POST', { threadId: 'thread-alpha', providerThreadId: 'ended%3Athread', server: 'calendar' });
+    assert.equal(ended.status, 409); assert.match(ended.body.error, /Send a message, then sign in again/);
     assert.deepEqual((await inspect()).signIns.map((entry: Json) => entry.step), ['gateway-start', 'start', 'complete']);
     assert.equal((await inspect()).signIns[0].server, 'calendar', 'the gateway names the server as T3 asks');
     const target = { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar' };
@@ -1454,6 +1497,48 @@ test('mcp: the gateway manages T3 MCP servers, keeps secrets write-only and read
       assert.equal(responses.some((body) => body.includes(secret)), false, `a response leaked ${secret}`);
       assert.equal(fixture.logs.includes(secret), false, `the gateway logged ${secret}`);
     }
+  } finally { await fixture.close(); }
+});
+
+test('skills: an inherited skill switch lands in the Bot\'s own T3 project and leaves Beta, T3-wide skills and MCP alone', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'mcp' });
+  const inspect = async () => (await fetch(`http://127.0.0.1:${fixture.t3Port}/fixture/interactions`)).json();
+  try {
+    // A disposable skill in the fixture's own home (the gateway's HOME), loaded only by Claude.
+    const dir = path.join(fixture.root, 'home', '.claude', 'skills', 'fixture-review');
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'SKILL.md'), '---\nname: fixture-review\ndescription: Disposable sample.\n---\n\nBody.\n');
+    const read = (await fixture.request('/api/bots/alpha/skills')).body;
+    assert.deepEqual(read.effective.inherited, { available: true });
+    const row = read.effective.skills.find((entry: Json) => entry.slug === 'fixture-review');
+    assert.deepEqual(row.t3, { name: 'fixture-review', state: 'inherit', environmentOff: false, off: false, editable: true, copies: 1 });
+    // Sent while the gateway may still be writing Alpha's own MCP tools into the same project entry.
+    const changed = await fixture.request('/api/bots/alpha/skills/inherited', 'POST', { name: 'fixture-review', state: 'disable' });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.body.effective.skills.find((entry: Json) => entry.slug === 'fixture-review').t3.off, true);
+    for (let tries = 0; !(await inspect()).settings.projectSettingsOverrides?.['project-alpha']?.mcpServers?.bot; tries++) {
+      assert.ok(tries < 200, "the gateway never wrote Alpha's bot tools");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const { settings } = await inspect();
+    assert.deepEqual(settings.projectSettingsOverrides['project-alpha'].disabledSkills, { 'fixture-review': true }, 'the skill switch survived the MCP write');
+    assert.deepEqual(settings.disabledSkills, ['fixture-off-everywhere']);
+    assert.deepEqual(settings.projectSettingsOverrides['project-beta'].disabledSkills, { 'fixture-review': false });
+    assert.equal((await fixture.request('/api/bots/beta/skills')).body.effective.skills.find((entry: Json) => entry.slug === 'fixture-review').t3.state, 'enable');
+    // Back to Inherit drops the key; the Bot's MCP tools stay.
+    assert.equal((await fixture.request('/api/bots/alpha/skills/inherited', 'POST', { name: 'fixture-review', state: 'inherit' })).status, 200);
+    const after = (await inspect()).settings.projectSettingsOverrides['project-alpha'];
+    assert.equal('disabledSkills' in after, false);
+    assert.ok(after.mcpServers.bot);
+  } finally { await fixture.close(); }
+});
+
+test('skills: an older T3 without skill settings keeps inherited skills read only', { timeout: 30000 }, async () => {
+  const fixture = await createFixture();
+  try {
+    const read = (await fixture.request('/api/bots/alpha/skills')).body;
+    assert.equal(read.effective.inherited.available, false);
+    assert.equal((await fixture.request('/api/bots/alpha/skills/inherited', 'POST', { name: 'fixture-review', state: 'disable' })).status, 409);
   } finally { await fixture.close(); }
 });
 

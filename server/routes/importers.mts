@@ -9,8 +9,8 @@ import { isFeatureUnsupported } from "../../shared/t3-features.mts";
 import type { McpServerInput } from "../mcp-servers.mts";
 import type { AgentSession, T3ExtendedRpc } from "../t3-extended-rpc.mts";
 import {
-  importWorkspace, planAgentMcpImports, planToServerInput, previewWorkspace,
-  type WorkspaceImportTarget, type WorkspaceSource,
+  IMPORT_LIMITS, importWorkspace, planAgentMcpImports, planToServerInput, previewWorkspace,
+  type ImportedSkillFile, type WorkspaceImportTarget, type WorkspacePreview, type WorkspaceSource,
 } from "../importers.mts";
 
 export type ImportRoutesOptions = {
@@ -31,6 +31,25 @@ export type ImportRoutesOptions = {
 
 const bad = (message: string, status = 400) => Object.assign(new Error(message), { status });
 const SOURCES = new Set<WorkspaceSource>(["openclaw", "hermes"]);
+
+/** A skill as the browser is shown it: its name, and the paths of the files that come with it. */
+type PreviewSkill = { name: string; files?: Array<{ path: string }> };
+
+/**
+ * The preview the browser gets: what each Bot would bring, and the paths of its skill files, but never their
+ * text. A skill folder can be megabytes of scripts, and the import reads the disk again anyway.
+ */
+function forBrowser(preview: WorkspacePreview) {
+  return {
+    ...preview,
+    bots: preview.bots.map((bot) => ({
+      ...bot,
+      skills: bot.skills.map((skill): PreviewSkill => (skill.files?.length
+        ? { name: skill.name, files: skill.files.map((file: ImportedSkillFile) => ({ path: file.path })) }
+        : { name: skill.name })),
+    })),
+  };
+}
 
 export function createImportRoutes(options: ImportRoutesOptions) {
   const { rpc, send, readBody, requireJson } = options;
@@ -54,6 +73,12 @@ export function createImportRoutes(options: ImportRoutesOptions) {
     return value as WorkspaceSource;
   };
   const root = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
+  /** The Bots picked: plain keys, in order and once each. Anything else is a browser bug, not a folder. */
+  const workspaceKeys = (value: unknown): string[] => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || !value.every((key) => typeof key === "string" && key.trim() && key.length <= 200)) throw bad("Choose the Bots to import.");
+    return [...new Set(value as string[])];
+  };
 
   const plans = async () => planAgentMcpImports(await rpc.agentMcpServers(), await options.mcpNames());
 
@@ -93,13 +118,14 @@ export function createImportRoutes(options: ImportRoutesOptions) {
 
   router.post("/api/import/workspace/preview", safe(async ({ req }) => {
     const value = await body(req, 16 * 1024);
-    return { preview: await previewWorkspace(source(value.source), root(value.root), options.allowedRoots) };
+    return { preview: forBrowser(await previewWorkspace(source(value.source), root(value.root), options.allowedRoots)) };
   }));
   router.post("/api/import/workspace", safe(async ({ req }) => {
     const value = await body(req, 16 * 1024);
-    const keys = Array.isArray(value.keys) ? value.keys.filter((key): key is string => typeof key === "string") : [];
-    if (!keys.length) throw bad("Choose at least one Bot to import.");
-    return importWorkspace({ source: source(value.source), root: root(value.root), keys, allowedRoots: options.allowedRoots }, options.workspace);
+    const picked = workspaceKeys(value.keys);
+    if (!picked.length) throw bad("Choose at least one Bot to import.");
+    if (picked.length > IMPORT_LIMITS.bots) throw bad(`Choose up to ${IMPORT_LIMITS.bots} Bots to import.`);
+    return importWorkspace({ source: source(value.source), root: root(value.root), keys: picked, allowedRoots: options.allowedRoots }, options.workspace);
   }));
 
   return { handle: router.handle };

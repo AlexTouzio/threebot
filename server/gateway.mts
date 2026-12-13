@@ -13,7 +13,7 @@ import { busyBotThreads } from "./auto-update.mts";
 import { createBotEnvironments } from "./bot-environments.mts";
 import { botBadgePng, botFace } from "./bot-icons.mts";
 import { archivedBotIdentities } from "./bot-identities.mts";
-import { inspectBotSkillsSync, isSkillSlug, sharedSkillsLock, skillsLock, syncBotSkills } from "./bot-skills-sync.mts";
+import { inspectBotSkillsSync, isSkillSlug, sharedSkillsLock, skillsLock, syncBotSkills, writeCanonicalSkill } from "./bot-skills-sync.mts";
 import { createBotWorkspace } from "./bot-workspace.mts";
 import type { Bot } from "./main-bot.mts";
 import { sanitizeSharedSkills } from "./main-bot.mts";
@@ -32,11 +32,12 @@ import { createGatewayCluster, createGatewayNodeSync } from "./gateway-cluster.m
 import { createStaticServer, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, writeJson } from "./gateway-http.mts";
 import { createGatewayMcpServices, createGatewayMonitors } from "./gateway-services.mts";
 import { createFeedbackService, createFeedbackTools } from "./github-feedback.mts";
-import { agentLabel, safeFileName } from "./importers.mts";
+import { agentLabel, safeFileName, validateSkillFiles } from "./importers.mts";
 import { INSTRUCTION_LIMITS, sanitizeInstructions, saveInstructions } from "./instructions.mts";
 import { pairedRoutesFile, readRoutes } from "./machines.mts";
 import { createMcpIcons } from "./mcp-icons.mts";
 import { createMcpServers } from "./mcp-servers.mts";
+import { aliasLocalEnvironment } from "./t3-project-settings.mts";
 import { createMcpTokenBroker } from "./mcp-token-broker.mts";
 import { listMemoryNotes, readMemoryFiles, readMemoryNote } from "./memory.mts";
 import { commitProposalToMemory, createMemoryGuardRoutes, createPendingMemoryStore } from "./memory-guard.mts";
@@ -69,6 +70,8 @@ import { createClusterPeerRoutes, createMachineRoutes } from "./routes/machines.
 import { createMcpRoutes } from "./routes/mcp.mts";
 import { createOAuthProxyRoutes } from "./routes/oauth-proxy.mts";
 import { createProfileRoutes } from "./routes/profiles.mts";
+import { createReviewedActions } from "./reviewed-actions.mts";
+import { createReviewRoutes, reviewTools } from "./routes/reviewed-actions.mts";
 import { createPushRoutes } from "./routes/push.mts";
 import { createReadAloudRoutes } from "./routes/read-aloud.mts";
 import { createGatewayRooms } from "./routes/rooms.mts";
@@ -192,6 +195,8 @@ async function localEnvironmentId() {
   const descriptor = await localDescriptor().catch(() => null);
   const id = typeof descriptor?.environmentId === "string" ? descriptor.environmentId : null;
   if (id) localIdentity = { id, at: Date.now() };
+  // Project settings writes for this machine queue together whichever of its names they use.
+  aliasLocalEnvironment(id);
   return id;
 }
 
@@ -420,10 +425,14 @@ const feedbackService = createFeedbackService({
 });
 const feedbackTools = createFeedbackTools({ service: feedbackService, log: (line) => console.log(line) });
 const feedbackRoutes = createFeedbackRoutes({ service: feedbackService, send, readBody, requireJson });
+const actions = createReviewedActions({
+  db, pool: environmentPool, listBots: botWorkspace.listBots, changed: (source) => events.emit("drafts", source),
+});
+const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
   appDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
-  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, recordAudit,
+  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });
 
 const serveStatic = createStaticServer(cfg.staticDir);
@@ -581,22 +590,27 @@ const importRoutes = createImportRoutes({
       const bot = await botWorkspace.getBot(slug);
       if (!bot) throw Object.assign(new Error("Bot not found"), { status: 404 });
       const safeName = safeFileName(skill.name, "");
+      const files = skill.files ?? [];
+      // Checked before anything touches the disk: a folder the sync would refuse leaves a skill no harness reads.
+      validateSkillFiles(files, Buffer.byteLength(skill.text));
       // The canonical folder, projected into every harness's own (Claude included); a name that can't be a
-      // canonical slug keeps the old place, where Codex, Pi and Antigravity still read it.
+      // canonical slug keeps the old place, where Codex, Pi and Antigravity still read it. A half-written skill
+      // is rolled back by the writer, so the Bot either keeps the whole folder or none of it.
       const canonical = safeName.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63);
-      if (isSkillSlug(canonical)) {
-        await withFileLock(skillsLock(bot.workspaceRoot), async () => {
-          // `foo_bar` and `foo-bar` both become `foo-bar`: the second gets a free name instead of overwriting.
-          let free = canonical;
-          for (let n = 2; await fs.lstat(path.join(bot.workspaceRoot, ".bot", "skills", free)).then(() => true, () => false); n++) {
-            free = `${canonical.slice(0, 62 - String(n).length).replace(/-+$/, "")}-${n}`;
-          }
-          await writeInside(bot.workspaceRoot, `.bot/skills/${free}/SKILL.md`, skill.text);
-        });
-        await projectBotSkills(bot).catch((error) => console.error(`skills: projecting ${bot.slug}'s imported skills failed`, error));
-      } else {
-        await writeInside(bot.workspaceRoot, `.agents/skills/${safeName}/SKILL.md`, skill.text);
-      }
+      await writeCanonicalSkill({
+        workspaceRoot: bot.workspaceRoot,
+        parent: isSkillSlug(canonical) ? ".bot/skills" : ".agents/skills",
+        name: isSkillSlug(canonical) ? canonical : safeName,
+        text: skill.text,
+        files,
+      });
+      nodeSync.scheduleSync();
+    },
+    afterBotImported: async (slug) => {
+      const bot = await botWorkspace.getBot(slug);
+      if (!bot) return;
+      // Once per Bot, outside the skills lock: one projection of its whole folder instead of one per skill.
+      await projectBotSkills(bot);
       nodeSync.scheduleSync();
     },
   },
@@ -697,6 +711,9 @@ const botSkillsRoutes = createBotSkillsRoutes({
   listBots: botWorkspace.listBots,
   saveBot: botWorkspace.saveBot,
   onSync: nodeSync.scheduleSync,
+  // Inherited skill switches go to the Bot's own T3 project on this machine (T3 Code 0.1.14+).
+  t3Settings: (environmentId, tag, payload) => environmentPool.call(environmentId, tag, payload, 10_000),
+  localEnvironmentId,
   readBody,
   requireJson,
   send,
@@ -788,6 +805,7 @@ const setupRoutes = createSetupRoutes({
 // ---------- HTTP server & WebSocket upgrades ----------
 const authenticatedHandlers = [
   machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
+  reviewRoutes.handle,
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,

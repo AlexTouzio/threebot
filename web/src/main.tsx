@@ -8,8 +8,9 @@ import "./styles/theme-grokbot.css";
 import { applyCorners } from "./lib/corners";
 import { keepFullscreen } from "./lib/fullscreen";
 import { trackAppViewport } from "./lib/appViewport";
+import { installNativeAndroidShare } from "./lib/nativeShare";
 import { ensurePushSubscription, startPushPresence } from "./lib/push";
-import { openAppLink, useApp, watchedView } from "./store";
+import { openAppLink, openDialog, useApp, watchedView } from "./store";
 
 applyCorners();
 trackAppViewport();
@@ -21,6 +22,7 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 keepFullscreen();
+installNativeAndroidShare({ store: useApp, open: openDialog });
 
 if ("serviceWorker" in navigator && window.isSecureContext && !import.meta.env.DEV) {
   let controller = navigator.serviceWorker.controller;

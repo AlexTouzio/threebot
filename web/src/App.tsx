@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode 
 import { Avatar } from "./components/Avatar";
 import { Chat } from "./components/Chat";
 import { RemoteThread } from "./components/RemoteThread";
+import { ComputerDock } from "./components/ComputerDock";
 import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { Sidebar } from "./components/Sidebar";
 import { useAutoUpdateNotice, watchSystem } from "./components/updates";
@@ -303,7 +304,8 @@ function Shell() {
               {remoteLinked && activeThreadId
                 ? <RemoteThread bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />
                 : <Chat bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />}
-              {detailsOpen && <div data-popover={narrow || undefined} className={narrow ? "fixed inset-0 z-40 flex justify-end bg-[var(--overlay)]" : "contents"} onClick={(event) => { if (narrow && event.target === event.currentTarget) setDetailsOpen(false); }}>
+              {!narrow && <ComputerDock bot={bot} threadId={activeThreadId} />}
+              {detailsOpen && <div data-popover={narrow || undefined} className={narrow ? "absolute inset-0 z-40 flex justify-end bg-[var(--overlay)]" : "contents"} onClick={(event) => { if (narrow && event.target === event.currentTarget) setDetailsOpen(false); }}>
                 {!narrow && <ColumnDivider key="divider" column="details" />}
                 <LazyDetails key="details" bot={bot} threadId={remoteLinked ? botMainThreadKey(bot) : activeThreadId} />
               </div>}
@@ -403,7 +405,9 @@ function useNavigationHistory(narrow: boolean) {
         else pushNavigation(navigationFor(s, narrow));
         return;
       }
-      if (!narrow && s.dialog !== "search" && prev.dialog !== "search") return;
+      // A command can replace search with another dialog that then docks or closes.
+      // Pop the original search entry when that last surface leaves the overlay.
+      if (!narrow && s.dialog !== "search" && prev.dialog !== "search" && history.state?.view !== "overlay") return;
       const overlayOpen = (narrow && s.detailsOpen && s.selected) || s.dialog;
       const wasOpen = (narrow && prev.detailsOpen && prev.selected) || prev.dialog;
       if (overlayOpen && !wasOpen) pushNavigation(navigationFor(s, narrow));

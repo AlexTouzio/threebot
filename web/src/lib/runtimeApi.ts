@@ -788,6 +788,9 @@ export function useRuntimeWork(threadId: string) {
     source.getSnapshot,
   );
 }
+/** Keep the composer independent of individual events while its Stop button stays visible. */
+export const runtimeBusy = (state: WorkState) => !!activeWork(state) || state.background;
+export const useRuntimeBusy = (threadId: string | null) => useWorkValue(threadId, runtimeBusy, false);
 const NO_CHECKPOINTS: Checkpoint[] = [];
 const noSubscription = () => () => {};
 function useWorkValue<T>(threadId: string | null, pick: (state: WorkState) => T, empty: T): T {

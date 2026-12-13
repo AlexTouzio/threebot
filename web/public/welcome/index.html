@@ -103,6 +103,22 @@
             "@type": "Answer",
             "text": "On macOS or Linux run curl -fsSL https://threebot.dev/install.sh | sh. On Windows, download Threebot-Setup.exe from https://github.com/swk-tools/threebot/releases/latest or run irm https://threebot.dev/install.ps1 | iex in PowerShell. The installer fetches Node.js and T3 Code if they're missing, starts Threebot and opens it in your browser."
           }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I use T3 Code from my phone?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Threebot runs next to T3 Code on your computer and serves a phone app for your Bots over Tailscale, a Cloudflare link or your own domain. Scan the QR code from Get Threebot for mobile, add it to your Home Screen and turn on push notifications. Guide: https://threebot.dev/docs/phone-access/"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can a Bot send me a daily GitHub repo digest?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Ask a Bot for a routine that reads your repository each weekday and lists merged pull requests, new issues, failed CI runs and releases. It only reads, uses your own GitHub sign-in, and ends quiet days with (pass) so you get no notification. Guide: https://threebot.dev/docs/github-daily-digest/"
+          }
         }
       ]
     }
@@ -265,7 +281,7 @@ h3 { font-size: 19px; line-height: 1.3; font-weight: 500; letter-spacing: -.015e
 /* The film, a cinema screen */
 .cinema { position: relative; margin-top: clamp(56px, 8vw, 104px); padding: 10px; border-radius: 30px; background: linear-gradient(#ffffff14, #ffffff05 40%); box-shadow: inset 0 0 0 1px var(--line-2), 0 60px 160px -40px #000, 0 0 120px -40px #8b7fd133; }
 .cinema .screen { position: relative; border-radius: 21px; overflow: hidden; background: #000; box-shadow: 0 0 0 1px #00000080; }
-.cinema video { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #000; }
+.cinema video { width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; background: #000; }
 .play { position: absolute; inset: 0; display: none; align-items: flex-end; justify-content: flex-start; gap: 14px; border: 0; padding: clamp(16px, 2.6vw, 34px); background: linear-gradient(180deg, transparent 45%, #0000009e); color: #fff; text-align: left; cursor: pointer; transition: opacity .35s var(--ease), background .3s; }
 .play:hover { background: linear-gradient(180deg, transparent 35%, #000000b8); }
 .play .disc { flex: none; display: grid; place-items: center; width: clamp(52px, 6vw, 80px); aspect-ratio: 1; border-radius: 50%; background: #ffffff26; box-shadow: inset 0 0 0 1px #ffffff4d, 0 20px 60px -10px #0009; backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); transition: transform .35s var(--spring), background .2s; }
@@ -828,10 +844,14 @@ footer span { max-width: 620px; }
       </div>
 
       <div class="cinema reveal" id="film" data-film>
-        <span class="tag" aria-hidden="true">Launch film</span>
+        <span class="tag" aria-hidden="true">Launch film · 0:36</span>
         <div class="screen">
-          <video controls playsinline preload="none" poster="/welcome/img/film-poster.webp?v=2" width="1920" height="1080" aria-label="The Threebot launch film" data-video><source src="/welcome/img/film.mp4?v=4" type="video/mp4" /></video>
-          <button type="button" class="play" data-play><span class="disc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.6v10.8a.7.7 0 0 0 1.07.6l8.6-5.4a.7.7 0 0 0 0-1.2l-8.6-5.4A.7.7 0 0 0 4 2.6Z"/></svg></span><span class="label">Watch the launch film<small>The launch film. Turn your sound on.</small></span></button>
+          <video controls playsinline preload="none" poster="/welcome/img/film-poster.webp?v=3" width="1920" height="1080" aria-label="Threebot — At Home" data-video>
+            <source src="https://nist.al/films/media/threebot-at-home.mp4" type="video/mp4" />
+            <track kind="captions" label="English" srclang="en" src="/welcome/img/at-home.vtt" />
+            <a href="https://nist.al/films/media/threebot-at-home.mp4">Watch Threebot — At Home</a>
+          </video>
+          <button type="button" class="play" data-play><span class="disc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.6v10.8a.7.7 0 0 0 1.07.6l8.6-5.4a.7.7 0 0 0 0-1.2l-8.6-5.4A.7.7 0 0 0 4 2.6Z"/></svg></span><span class="label">Watch “At Home”<small>Five machines. One phone.</small></span></button>
         </div>
       </div>
     </div>
@@ -1176,6 +1196,8 @@ footer span { max-width: 620px; }
         <details><summary><h3>Do I need another subscription?</h3></summary><p>No. Your Bots run on the provider you already use with T3 Code, or on your own local models. Threebot has no account of its own.</p></details>
         <details><summary><h3>Where does it run?</h3></summary><p>On your own machine or server. Your Bots, their memory and your saved logins all stay there. Nothing is hosted for you.</p></details>
         <details><summary><h3>How do I install Threebot?</h3></summary><p>On macOS or Linux run <code>curl -fsSL https://threebot.dev/install.sh | sh</code>. On Windows, download <a href="https://github.com/swk-tools/threebot/releases/download/v0.1.43/Threebot-Setup-0.1.43.exe" rel="noopener" data-exe-link>Threebot-Setup.exe</a> or run <code>irm https://threebot.dev/install.ps1 | iex</code> in PowerShell. The installer fetches Node.js and T3 Code if they're missing, starts Threebot and opens it in your browser.</p></details>
+        <details><summary><h3>Can I use T3 Code from my phone?</h3></summary><p>Yes. Threebot runs next to T3 Code on your computer and serves a phone app for your Bots over Tailscale, a Cloudflare link or your own domain. Scan the QR code from <b>Get Threebot for mobile</b>, add it to your Home Screen and turn on push notifications. <a href="https://threebot.dev/docs/phone-access/">Phone guide &rarr;</a></p></details>
+        <details><summary><h3>Can a Bot send me a daily GitHub repo digest?</h3></summary><p>Yes. Ask a Bot for a routine that reads your repository each weekday and lists merged pull requests, new issues, failed CI runs and releases. It only reads, uses your own GitHub sign-in, and ends quiet days with <code>(pass)</code> so you get no notification. <a href="https://threebot.dev/docs/github-daily-digest/">Copy the prompt &rarr;</a></p></details>
         <details><summary><h3>Can I use it?</h3></summary><p>Yes, if you run T3 Code. It's free and open source: install it with the one-line installer at the top of this page, or from the <a href="https://github.com/swk-tools/threebot" rel="noopener">repository</a>. Settings then gets it onto your phone through Tailscale or a Cloudflare link in one click.</p></details>
         <details><summary><h3>Is this made by the T3 Code team?</h3></summary><p>No. Threebot is an independent project built on T3 Code. It isn't affiliated with or endorsed by its team.</p></details>
       </div>
@@ -1220,8 +1242,8 @@ footer span { max-width: 620px; }
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>), and isn't affiliated with its team. Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="https://threebot.dev/catalog/">Catalog</a> · <a href="https://threebot.dev/roadmap/">Roadmap</a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/vs/grok-bot/">vs Grok Bot</a> · <a href="https://threebot.dev/vs/openclaw/">vs OpenClaw</a> · <a href="https://threebot.dev/hermes/">For Hermes</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://threebot.dev/llms-full.txt">llms-full.txt</a> · <a href="https://github.com/swk-tools/threebot/blob/main/LICENSE" rel="noopener">MIT License</a></span>
-  <span>Screenshots are of the real app on sample data. Film music: "House Vibes" by Alejandro Magaña, Mixkit.</span>
+  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>), and isn't affiliated with its team. Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="https://threebot.dev/catalog/">Catalog</a> · <a href="https://threebot.dev/roadmap/">Roadmap</a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/vs/grok-bot/">vs Grok Bot</a> · <a href="https://threebot.dev/vs/openclaw/">vs OpenClaw</a> · <a href="https://threebot.dev/hermes/">For Hermes</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://threebot.dev/llms-full.txt">llms-full.txt</a> · <a href="https://github.com/swk-tools/threebot/blob/main/LICENSE" rel="noopener">MIT License</a> This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
+  <span>Screenshots use sample data. <a href="#film">At Home</a> by Jaime Nistal features <a href="https://www.youtube.com/watch?v=mimgWuGJKqE">“Out of My Mind” by Ye</a>.</span>
 </footer>
 
 <script>
@@ -1294,7 +1316,7 @@ footer span { max-width: 620px; }
     let timer = 0;
     button.addEventListener("click", async () => {
       const code = box.querySelector("[data-cmd]");
-      try { await navigator.clipboard.writeText(code.textContent); label.textContent = "Copied"; button.classList.add("done"); status.textContent = "Copied the install command"; }
+      try { await navigator.clipboard.writeText(code.textContent); label.textContent = "Copied"; button.classList.add("done"); status.textContent = "Copied the install command"; window.threebotCount?.("install_copy"); }
       catch { getSelection().selectAllChildren(code); label.textContent = /mac/.test(platform) ? "Press ⌘C" : "Press Ctrl+C"; status.textContent = "Command selected; copy it with your keyboard"; }
       clearTimeout(timer);
       timer = setTimeout(() => { label.textContent = "Copy"; button.classList.remove("done"); status.textContent = ""; }, 1800);
@@ -1689,5 +1711,6 @@ footer span { max-width: 620px; }
 })();
 </script>
 <script src="/welcome/img/ball.js" defer></script>
+<script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

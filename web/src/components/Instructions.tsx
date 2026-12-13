@@ -152,15 +152,16 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
 
   const bytes = new TextEncoder().encode(draft).length;
   const totalBytes = Math.max(0, file.totalBytes - file.bytes + bytes);
+  const { maxTotalBytes, projectDocWarning } = file;
   const tooManyChars = draft.length > file.maxChars;
-  const tooManyBytes = totalBytes > file.maxTotalBytes;
+  const tooManyBytes = maxTotalBytes !== null && totalBytes > maxTotalBytes;
   const tooLong = tooManyChars || tooManyBytes;
-  const overWarn = totalBytes > file.warnAt;
+  const overWarn = maxTotalBytes !== null && totalBytes > file.warnAt;
   const unchanged = draft === file.text && !conflict;
   const lengthError = tooManyChars
     ? `Too long. Shorten it to ${file.maxChars.toLocaleString()} characters or fewer.`
     : tooManyBytes
-      ? `The file would be ${formatBytes(totalBytes)}; the limit is ${formatBytes(file.maxTotalBytes)}.`
+      ? `The file would be ${formatBytes(totalBytes)}; the limit is ${formatBytes(maxTotalBytes)}.`
       : "";
   const hasInstructions = file.text.trim().length > 0;
 
@@ -179,6 +180,9 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
         <section className="instructions-section" aria-label="Standing instructions">
 
           {error && <div role="alert" className="mb-3 rounded-xl border border-line p-3 text-[13px] text-danger">Couldn't refresh instructions: {error} <button className="ml-2 underline" onClick={() => void load()}>Retry</button></div>}
+          {projectDocWarning && <p role="alert" className="mb-3 rounded-xl border border-line p-3 text-[13px] text-attention">
+            Codex may not read all your rules. {projectDocWarning.file} is {projectDocWarning.bytes.toLocaleString()} bytes, above Codex’s default limit of {projectDocWarning.limitBytes.toLocaleString()} bytes. Shorten your instructions or check your Codex settings.
+          </p>}
 
           {hasInstructions ? (
             <div className="instructions-preview memory-view md rounded-xl border border-line bg-card px-3.5 py-3 text-[13.5px] leading-[21px] break-words"><RichMarkdown>{file.text}</RichMarkdown></div>
@@ -191,7 +195,7 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
           )}
 
           <p className="instructions-section-meta mt-2">{file.path} · {words(file.text).toLocaleString()} words</p>
-          {saved && <p role="status" className="instructions-saved mt-2 text-[12px] text-muted">Saved. The next session will read it.</p>}
+          {saved && <p role="status" className="instructions-saved mt-2 text-[12px] text-muted">{projectDocWarning ? "Saved." : "Saved. The next session will read it."}</p>}
         </section>
 
         <p className="instructions-how text-[12px] leading-relaxed text-muted">

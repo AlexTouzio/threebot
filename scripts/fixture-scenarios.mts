@@ -49,7 +49,7 @@ export type FixtureProject = {
   id: string; title: string; workspaceRoot: string; defaultModelSelection: FixtureModel; createdAt: string; updatedAt: string;
   archivedAt?: string | null; faviconPath?: unknown; projectIcon?: unknown;
 };
-export type FixtureResponse = { error?: string; ok?: boolean; value?: unknown; tasks?: boolean };
+export type FixtureResponse = { error?: string | { _tag: 'ProviderMcpSignInError'; server: string; detail: string }; ok?: boolean; value?: unknown; tasks?: boolean };
 /** A scripted scenario's runtime-request handlers, as the fake T3 server calls them. */
 export interface FixtureInteractions {
   requests: Map<string, FixtureRequest[]>;
@@ -991,7 +991,8 @@ export function seedWork({ threads, items, runs, model, routineDelegated = false
 }
 
 // T3 Code's MCP server settings (late 2026): `mcpServers` and each project's `projectSettingsOverrides[id].mcpServers`,
-// `tools.list`, and `provider.mcpSignIn.*`. Like T3, a sensitive value moves to a secret store and every
+// `tools.list`, and `provider.mcpSignIn.*`. The same T3 Code (0.1.14+) has `disabledSkills`, skill names off for every
+// project, and each project's `disabledSkills` map (`true` off, `false` back on, a missing name inherits). Like T3, a sensitive value moves to a secret store and every
 // answer shows it as `{ value: "", valueRedacted: true }`. Every value here is a dummy.
 export const MCP_DUMMY_SECRET = 'fixture-mcp-dummy-secret';
 export const MCP_SIGN_IN_URL = 'https://auth.fixture.invalid/approve?client=fixture';
@@ -1016,8 +1017,12 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
   alpha.push({ id: 'thread-alpha-mcp-sign-in', threadId: 'thread-alpha', ordinal: alpha.length + 1, type: 'system_notice', status: 'completed', runId: null,
     title: 'MCP server calendar needs a sign-in', message: 'The calendar MCP server needs a sign-in before Claude can use it.', mcpSignIn: { server: 'calendar' },
     providerThreadId: 'provider-alpha', startedAt: stamp, completedAt: stamp, updatedAt: stamp, parentItemId: null });
+  alpha.push({ id: 'thread-alpha-mcp-startup', threadId: 'thread-alpha', ordinal: alpha.length + 1, type: 'system_notice', status: 'completed', runId: null,
+    title: 'MCP startup warning', message: 'MCP client for `tracker` failed to start: MCP startup failed: handshaking with MCP server failed: Transport [sample::worker] HTTP 500: Internal Server Error',
+    startedAt: stamp, completedAt: stamp, updatedAt: stamp, parentItemId: null });
   const vault = new Map<string, string>([['docs/Authorization', `Bearer ${MCP_DUMMY_SECRET}`], ['tracker/TRACKER_TOKEN', MCP_DUMMY_SECRET]]);
-  const settings: { mcpServers: Record<string, McpEntry>; projectSettingsOverrides: Record<string, { mcpServers?: Record<string, McpEntry> } & Record<string, unknown>> } = {
+  const settings: { mcpServers: Record<string, McpEntry>; disabledSkills: string[]; projectSettingsOverrides: Record<string, { mcpServers?: Record<string, McpEntry>; disabledSkills?: Record<string, boolean> } & Record<string, unknown>> } = {
+    disabledSkills: ['fixture-off-everywhere'],
     mcpServers: {
       docs: { enabled: true, transport: { type: 'http', url: 'https://docs.example.invalid/mcp', headers: [{ name: 'Authorization', value: '', sensitive: true, valueRedacted: true }] } },
       tracker: { enabled: true, transport: { type: 'stdio', command: 'npx', args: ['-y', 'sample-tracker-mcp'], env: [{ name: 'TRACKER_TOKEN', value: '', sensitive: true, valueRedacted: true }, { name: 'TRACKER_REGION', value: 'eu', sensitive: false }] } },
@@ -1026,7 +1031,7 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
     },
     // Beta keeps the work servers off; Gamma adds one of its own.
     projectSettingsOverrides: {
-      'project-beta': { mcpServers: { docs: { enabled: false }, tracker: { enabled: false } } },
+      'project-beta': { mcpServers: { docs: { enabled: false }, tracker: { enabled: false } }, disabledSkills: { 'fixture-review': false } },
       'project-gamma': { mcpServers: { printer: { enabled: true, transport: { type: 'stdio', command: 'sample-printer-mcp', args: ['--port', '7125'], env: [] } } } },
     },
   };
@@ -1095,6 +1100,8 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
         return { value: { authorizationUrl: MCP_SIGN_IN_URL } };
       }
       if (tag === 'provider.mcpSignIn.start') {
+        if (payload.providerThreadId === 'ended%3Athread') return { error: { _tag: 'ProviderMcpSignInError', server: payload.server,
+          detail: 'The agent session has ended. Send a message, then sign in again.' } };
         signIns.push({ step: 'start', server: payload.server, threadId: payload.threadId });
         return { value: { authorizationUrl: MCP_SIGN_IN_URL, signedInAt: null } };
       }
@@ -1106,7 +1113,8 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
         // Like T3: a sign-in the agent finished on its own callback page succeeds before the address is read.
         if (finishedByAgent.has(payload.server)) return { value: { signedInAt: '2026-01-01T12:05:00.000Z' } };
         if (!/^https?:\/\/[^[]/.test(String(payload.callbackUrl))) return { error: "That isn't an address. Paste the whole address from your browser." };
-        if (!/[?&]code=/.test(String(payload.callbackUrl))) return { error: `Couldn't finish the sign-in to ${payload.server}.` };
+        if (!/[?&]code=/.test(String(payload.callbackUrl))) return { error: { _tag: 'ProviderMcpSignInError', server: payload.server,
+          detail: `The sign-in to ${payload.server} was declined.` } };
         signIns.push({ step: 'complete', server: payload.server, threadId: payload.threadId });
         return { value: { signedInAt: '2026-01-01T12:05:00.000Z' } };
       }

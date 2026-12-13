@@ -15,13 +15,15 @@ globalThis.MessageChannel = class extends MessageChannel { constructor() { super
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 const bundle = await buildOnce({ configFile:false, logLevel:'silent', define:{'process.env.NODE_ENV':'"development"'}, plugins:[{ name:'exchange-states', resolveId:id=>id.endsWith('virtual:exchange-states')?'\0exchange-states':undefined, load:id=>id==='\0exchange-states'?`
  export { BotExchange } from ${JSON.stringify(src + 'components/BotExchange.tsx')};
+ export { handoffStatus } from ${JSON.stringify(src + 'lib/handoff.ts')};
+ export { threadKey } from ${JSON.stringify(src + 'lib/t3.ts')};
  export { WatchdogNotice } from ${JSON.stringify(src + 'components/WatchdogNotice.tsx')};
  export { useApp } from ${JSON.stringify(src + 'store.ts')};
  export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')};
  export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client';`:undefined }], ssr:{noExternal:true}, build:{ssr:'virtual:exchange-states',write:false, rollupOptions: { output: { codeSplitting: false } } } });
 const chunk=entryChunk(bundle); assert.ok(chunk);
 const dir=await mkdtemp(join(tmpdir(),'exchange-states-')); const file=join(dir,'test.mjs'); await writeFile(file,chunk.code);
-const { BotExchange, WatchdogNotice, useApp, t3, createElement:h, act, createRoot }=await import(pathToFileURL(file).href);
+const { BotExchange, handoffStatus, threadKey, WatchdogNotice, useApp, t3, createElement:h, act, createRoot }=await import(pathToFileURL(file).href);
 const alpha={slug:'alpha',name:'Alpha',mainThreadId:'a',color:'teal',shape:'blob'};
 const beta={...alpha,slug:'beta',name:'Beta',mainThreadId:'b'};
 const empty=(extra={})=>({items:{},runs:{},requests:{},subagents:{},loaded:true,...extra});
@@ -30,6 +32,58 @@ t3.stream=()=>{subscriptions++; return {cancel(){},done:new Promise(()=>{})};};
 const button=(host,text)=>[...host.querySelectorAll('button')].find(b=>b.textContent.includes(text));
 async function mount(data){useApp.setState({threadData:data,bots:{alpha,beta},offline:false,dialog:null,exchangeBotSlug:'beta'});const host=document.createElement('main');document.body.append(host);const root=createRoot(host);try { await act(async()=>root.render(h(BotExchange,{bot:alpha,other:beta}))); } catch (e) { if (e instanceof AggregateError) throw e.errors[0]; throw e; } return {host,root};}
 async function unmount({host,root}){await act(async()=>root.unmount());host.remove();}
+const at = "2026-03-10T10:00:00Z";
+const message = {id:"in", messageId:"dispatch", type:"user_message", threadId:"b", senderThreadId:"a", runId:"receiver", text:"Hello", startedAt:at, updatedAt:at};
+const reply = {id:"out", type:"dynamic_tool", status:"completed", runId:"receiver", threadId:"b", toolName:"t3_thread_send",
+  input:{threadId:"a",message:"All done"}, output:{threadId:"a",messageId:"ack"}, updatedAt:at};
+function received(status = "running", response?: any) {
+  return empty({items:{in:message,...(response && {out:response})},runs:{receiver:{id:"receiver",status,userMessageId:"dispatch"}}});
+}
+test("an exchange tracks the recipient run and only an actual return dispatch counts as a reply", () => {
+  const start = Date.parse(at), due = start + 600000;
+  const classify = (data, time = due) => handoffStatus(data, "dispatch", "a", time);
+  assert.equal(classify(received(), start), due);
+  assert.equal(classify(received()), "timeout");
+  assert.equal(classify(received("completed",reply)), "replied");
+  assert.equal(classify(received("completed")), "noReply");
+  assert.equal(classify(received("failed")), "failed");
+  assert.equal(classify(received("cancelled")), "stopped");
+  assert.equal(classify(received("completed",{...reply,status:"failed"})), "noReply");
+  assert.equal(classify(received("completed",{...reply,runId:"unrelated"})), "noReply");
+  assert.equal(classify(received("completed",{...reply,input:{threadId:"c",message:"Done"},output:{threadId:"c"}})), "noReply");
+  assert.equal(classify(received("completed",{...reply,input:{...reply.input,environmentId:"elsewhere"}})), "noReply");
+  assert.equal(classify(received("completed",{...reply,input:JSON.stringify({...reply.input,environmentId:"elsewhere"})})), "noReply");
+  assert.equal(classify({...received("failed"),stale:true}), "sent");
+  assert.equal(classify({...received("failed"),loadError:true}), "sent");
+  assert.equal(classify(empty()), "sent");
+  assert.equal(handoffStatus(received("failed"),"dispatch","c",due), "sent");
+  const receiver = { ...received("completed",reply), items:{ in:{...message,runId:null}, out:reply } };
+  assert.equal(classify(receiver), "replied","userMessageId works when older T3 omits runId");
+});
+test("owner-approved handoffs only report outcomes the receiving thread confirms", () => {
+  const status = (state: string, response?: typeof reply) => {
+    const data = received(state, response);
+    const items = { ...data.items, in: { ...message, createdBy: "user" } };
+    return handoffStatus({ ...data, items }, "dispatch", "a", Date.parse(at) + 600000);
+  };
+  assert.equal(status("running"), "sent");
+  assert.equal(status("completed"), "sent");
+  assert.equal(status("failed"), "failed");
+  assert.equal(status("completed", reply), "replied");
+});
+test("the viewer updates a timed-out row when a late reply is confirmed, and adds no subscription",async()=>{
+  const ui=await mount({a:empty(),b:received()});
+  try {
+    const before = subscriptions;
+    assert.match(ui.host.textContent, /No reply in 10 min/);
+    await act(async()=>useApp.setState({threadData:{a:empty(),b:received("completed", reply)}}));
+    assert.match(ui.host.textContent,/Replied/);
+    assert.doesNotMatch(ui.host.textContent,/No reply in 10 min/);
+    assert.equal(subscriptions,before);
+    await act(async()=>useApp.setState({offline:true}));
+    assert.doesNotMatch(ui.host.textContent,/Awaiting reply|No reply in 10 min/);
+  } finally { await unmount(ui); }
+});
 after(async()=>{for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close();await rm(dir,{recursive:true});});
 test('loading, empty and partial failure are distinct and retry resubscribes',async()=>{
  const ui=await mount({a:empty(),b:empty({loaded:false})});

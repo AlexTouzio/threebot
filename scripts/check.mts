@@ -55,6 +55,6 @@ if (runs('rest')) {
   // shim for tsrs is a shell script on Windows, so run the entry file with this same Node instead.
   run('node', [path.join(root, 'server', 'node_modules', 'tsrs', 'bin', 'tsrs'), '-p', 'telemetry/tsconfig.json']);
   run('node', ['--test', TEST_TIMEOUT, 'telemetry/test/worker.test.ts']);
-  run('node', ['--test', TEST_TIMEOUT, 'scripts/verify-assets.test.mts', 'scripts/release-notes.test.mts', 'scripts/install.test.mts']);
+  run('node', ['--test', TEST_TIMEOUT, 'scripts/verify-assets.test.mts', 'scripts/release-notes.test.mts', 'scripts/release-files.test.mts', 'scripts/install.test.mts']);
 }
 console.log(part === 'all' ? 'All checks passed.' : `Checks passed: ${process.argv[2]}.`);

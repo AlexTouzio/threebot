@@ -7,8 +7,9 @@ import { Group } from "./SettingsParts";
 import { McpServerIcon, useMcpIcons } from "./McpServerIcon";
 import { Modal, Pill, Spinner, Switch } from "./ui";
 import { loadMachines, toast, updateBot, useApp } from "../store";
-import { useT } from "../i18n";
+import { useT, type TranslateFn } from "../i18n";
 import type { Bot, Machine, TurnItem } from "../lib/types";
+import { threadTarget } from "../lib/t3";
 import { asInput, gatewaySignIn, markSignedIn, mcpApi, notifyMcpChange, onMcpChange, serverSummary, signInNotices, withoutSecrets, type McpEffective, type McpList, type McpServer, type McpServerInput, type McpSignInNotice, type McpValueInput } from "../lib/mcp";
 import { ANTIGRAVITY_SIGN_IN_NOTE, PI_BOT_EMPTY, PI_BOT_NOTE, botHarness, canSignInThroughT3, readsOwnMcpFile } from "../lib/mcpCompatibility";
 
@@ -50,7 +51,7 @@ export function useSignInNotices(threadIds: (string | null)[]) {
   const [signedIn, setSignedIn] = useState(0);
   useEffect(() => onMcpChange(() => setSignedIn((n) => n + 1)), []);
   const key = threadIds.join("\n");
-  const notices = useMemo(() => threadIds.flatMap((id) => (id ? signInNotices(Object.values(threadData[id]?.items ?? {}) as TurnItem[]) : [])),
+  const notices = useMemo(() => threadIds.flatMap((id) => (id ? signInNotices(Object.values(threadData[id]?.items ?? {}) as TurnItem[], threadTarget(id)) : [])),
     // `key` stands for the ids; `signedIn` re-reads after a sign-in.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [threadData, key, signedIn]);
@@ -486,6 +487,7 @@ function ServerTitle({ icon, command, children }: { icon?: string; command?: boo
 // ---------- Sign-in ----------
 /** `harness` resolves a notice's owning Bot harness when known: Antigravity's session can't take T3's sign-in. */
 export function SignInBanners({ notices, icons, harness }: { notices: McpSignInNotice[]; icons: Record<string, string>; harness?: (notice: McpSignInNotice) => string | undefined }) {
+  const t = useT();
   const [open, setOpen] = useState<McpSignInNotice | null>(null);
   if (!notices.length && !open) return null;
   return <div className="mb-4 flex flex-col gap-2">
@@ -496,8 +498,8 @@ export function SignInBanners({ notices, icons, harness }: { notices: McpSignInN
       return <div key={`${notice.threadId}:${notice.server}`} className={`flex ${signIn ? "items-center" : "items-start"} gap-3 rounded-2xl bg-card px-3.5 py-3`}>
         <McpServerIcon icon={icons[notice.server]} />
         {signIn ? <>
-          <span className="min-w-0 flex-1 truncate text-[13px]"><span className="font-medium">{notice.server}</span> <span className="text-attention">needs sign-in</span></span>
-          <Pill onClick={() => setOpen(notice)}>Sign in</Pill>
+          <span className="min-w-0 flex-1 text-[13px] [overflow-wrap:anywhere]">{t("mcp.needsSignIn", { server: notice.server })}</span>
+          <Pill onClick={() => setOpen(notice)}>{t("common.signIn")}</Pill>
         </> : <span className="min-w-0 flex-1 text-[13px] leading-5"><span className="font-medium">{notice.server}</span> <span className="text-attention">needs sign-in.</span> {ANTIGRAVITY_SIGN_IN_NOTE}</span>}
       </div>;
     })}
@@ -514,34 +516,68 @@ type SignInFlow = {
   signedIn: () => void;
 };
 
+function signInProblem(error: unknown, t: TranslateFn, remote?: boolean) {
+  const status = (error as { status?: number })?.status;
+  const message = error instanceof Error ? error.message : "";
+  // Older gateways sent all provider refusals as 502, including an expired session.
+  if (status === 409 || message.startsWith("The agent session has ended")) return { message: t("mcp.sessionEnded"), stop: true };
+  if (status === 410 || /^Start the sign-in .* again\./.test(message)) return { message: t("mcp.restart"), restart: true };
+  if (message.startsWith("This agent can't sign MCP servers in")) return { message: t("mcp.unsupported"), stop: true };
+  if (status === 401) return { message: t("setup.auth.sessionEnded"), stop: true };
+  if (status === 503 && remote) return { message: t("mcp.machine", { settings: `${t("nav.settings")} → ${t("settings.pane.machines")}` }) };
+  if (status === 422 && /^(That address|That isn't an address)/.test(message)) return { message: t("mcp.wrongAddress") };
+  // Pass through a specific instruction from T3, never a proxy's response body.
+  if (status === 422 && message && !/^HTTP \d+/.test(message)) return { message };
+  if (!status) return { message: t("mcp.connection") };
+  return { message: `${t("mcp.failed")} (HTTP ${status})` };
+}
+
 /**
- * T3's flow: approve in a browser. The agent takes the answer on a localhost page of its own machine (T3 can't
- * send it to Threebot), so when the browser is on that machine the agent finishes by itself and this dialog
+ * T3's flow: approve in a browser. The agent takes the answer on a localhost page of its own machine,
+ * so when the browser is on that machine the agent finishes by itself and this dialog
  * notices. Anywhere else, such as a phone or a paired machine's sign-in, that page won't load and its address
  * is pasted here instead.
  */
 function SignInDialog({ server, icon, flow, elsewhere, onClose }: { server: string; icon?: string; flow: SignInFlow; elsewhere?: boolean; onClose: () => void }) {
+  const t = useT();
   const [url, setUrl] = useState<string | null>(null);
   const [opened, setOpened] = useState(false);
   const [paste, setPaste] = useState(() => Boolean(elsewhere) || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches));
   const [callback, setCallback] = useState("");
   const [busy, setBusy] = useState(true);
-  const [error, setError] = useState("");
-  const done = () => { flow.signedIn(); toast(`Signed in to ${server}`); onClose(); };
+  const [error, setError] = useState<ReturnType<typeof signInProblem> | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const closed = useRef(false);
+  const close = () => { closed.current = true; onClose(); };
+  const done = () => {
+    if (closed.current) return;
+    flow.signedIn();
+    toast(t("mcp.signedIn", { server }));
+    close();
+  };
+  const retry = () => {
+    setError(null); setBusy(true); setUrl(null); setOpened(false); setCallback("");
+    setAttempt((n) => n + 1);
+  };
   useEffect(() => {
     let live = true;
-    flow.start().then((result) => {
-      if (!live) return;
-      if (result.authorizationUrl === null) done();
-      else { setUrl(result.authorizationUrl); setBusy(false); }
-    }, (e: unknown) => { if (live) { setError(errorText(e, "Couldn't start the sign-in")); setBusy(false); } });
-    return () => { live = false; };
-    // Starts once per dialog.
+    closed.current = false;
+    // Let Strict Mode's first cleanup run before starting a second OAuth attempt.
+    queueMicrotask(() => {
+      if (!live || closed.current) return;
+      flow.start().then((result) => {
+        if (!live || closed.current) return;
+        if (result.authorizationUrl === null) done();
+        else { setUrl(result.authorizationUrl); setBusy(false); }
+      }, (e: unknown) => { if (live && !closed.current) { setError(signInProblem(e, t, elsewhere)); setBusy(false); } });
+    });
+    return () => { live = false; closed.current = true; };
+    // Only an explicit retry can replace a sign-in that's already started.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [attempt]);
   // Once the page is open, ask every few seconds (and on coming back to this tab) whether the agent finished.
   useEffect(() => {
-    if (!opened || busy) return;
+    if (!opened || busy || !url) return;
     let live = true, asking = false;
     const ask = () => {
       if (asking || document.visibilityState === "hidden") return;
@@ -553,28 +589,34 @@ function SignInDialog({ server, icon, flow, elsewhere, onClose }: { server: stri
     window.addEventListener("focus", ask);
     return () => { live = false; clearInterval(timer); clearTimeout(stop); window.removeEventListener("focus", ask); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [opened, busy]);
+  }, [opened, busy, url]);
   const finish = async () => {
-    setBusy(true); setError("");
+    setBusy(true); setError(null);
     try { await flow.complete(callback.trim()); setCallback(""); done(); }
-    catch (e) { setError(errorText(e, "Couldn't finish the sign-in")); setBusy(false); }
+    catch (e) {
+      if (closed.current) return;
+      const problem = signInProblem(e, t, elsewhere);
+      if (problem.restart || problem.stop) { setUrl(null); setCallback(""); }
+      setError(problem); setBusy(false);
+    }
   };
-  return <Modal onClose={onClose} title={<ServerTitle icon={icon}>Sign in to {server}</ServerTitle>} className="w-[min(480px,94vw)]">
+  return <Modal onClose={close} title={<ServerTitle icon={icon}>{t("setup.providers.signInAction", { provider: server })}</ServerTitle>} className="mcp-sign-in-sheet w-[min(480px,94vw)]">
     <form className="dialog-body flex flex-1 flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (callback.trim() && !busy) void finish(); }}>
-      {!url && busy && <div role="status" className="flex items-center gap-2 text-[13px] text-muted"><Spinner /> Starting the sign-in…</div>}
+      {!url && busy && <div role="status" className="flex items-center gap-2 text-[13px] text-muted"><Spinner /> {t("mcp.starting")}</div>}
       {url && <>
-        <p className="text-[13.5px] leading-5">Approve access on the sign-in page.{!paste && " Threebot finishes the sign-in when you're done."}</p>
-        <a href={url} target="_blank" rel="noopener noreferrer" onClick={() => setOpened(true)} className="flex h-10 items-center justify-center gap-1.5 rounded-full bg-pill text-[13.5px] font-medium text-pill-fg">Open sign-in page <ExternalLink size={14} /></a>
-        {opened && !paste && <div role="status" className="flex items-center gap-2 text-[13px] text-muted"><Spinner /> Waiting for you to approve…</div>}
+        <p className="text-[13.5px] leading-5">{t("mcp.approve")}</p>
+        <a href={url} target="_blank" rel="noopener noreferrer" onClick={() => setOpened(true)} className="flex min-h-11 items-center justify-center gap-1.5 rounded-full bg-pill text-[13.5px] font-medium text-pill-fg">{t("mcp.open")} <ExternalLink size={14} /></a>
+        {opened && !paste && <div role="status" className="flex items-center gap-2 text-[13px] text-muted"><Spinner /> {t("mcp.waiting")}</div>}
         {paste ? <div className="flex flex-col gap-2">
-          <p className="text-[13px] leading-5 text-muted">The browser then opens a page that may not load. Copy that page's address and paste it here.</p>
-          <input value={callback} onChange={(e) => setCallback(e.target.value)} aria-label="Address after approving" placeholder="http://localhost:…/callback?code=…" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false} className="settings-input w-full" />
-        </div> : <button type="button" onClick={() => setPaste(true)} className="self-start text-[13px] text-muted underline-offset-2 hover:text-fg hover:underline">The page after approving didn't load?</button>}
+          <p className="text-[13px] leading-5 text-muted">{t("mcp.paste")}</p>
+          <input value={callback} disabled={busy} onChange={(e) => setCallback(e.target.value)} aria-label={t("mcp.address")} placeholder="http://localhost:…/callback?code=…" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false} className="settings-input w-full" />
+        </div> : <button type="button" onClick={() => setPaste(true)} className="self-start text-[13px] text-muted underline-offset-2 hover:text-fg hover:underline">{t("mcp.pasteInstead")}</button>}
       </>}
-      {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
-      <div className="flex justify-end gap-2">
-        <Pill variant="soft" onClick={onClose}>Cancel</Pill>
-        {url && paste && <Pill type="submit" disabled={!callback.trim() || busy}>{busy ? "Finishing…" : "Finish sign-in"}</Pill>}
+      {error && <p role="alert" className="text-[13px] leading-5 text-danger [overflow-wrap:anywhere]">{error.message}</p>}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Pill variant="soft" className="min-h-10" onClick={close}>{t(error?.stop ? "common.close" : "common.cancel")}</Pill>
+        {!url && error && !error.stop && <Pill className="min-h-10" onClick={retry}>{t("common.retry")}</Pill>}
+        {url && paste && <Pill className="min-h-10" type="submit" disabled={!callback.trim() || busy}>{busy ? <Spinner /> : t("mcp.finish")}</Pill>}
       </div>
     </form>
   </Modal>;
@@ -584,11 +626,11 @@ function SignInDialog({ server, icon, flow, elsewhere, onClose }: { server: stri
 export function McpSignInDialog({ notice, icon, onClose }: { notice: McpSignInNotice; icon?: string; onClose: () => void }) {
   const flow: SignInFlow = {
     start: () => mcpApi.signInStart(notice),
-    check: () => mcpApi.signInCheck(notice).then((result) => result.signedIn),
+    check: () => mcpApi.signInCheck(notice).then((result) => result.signedIn === true),
     complete: (callbackUrl) => mcpApi.signInComplete(notice, callbackUrl),
     signedIn: () => markSignedIn(notice),
   };
-  return <SignInDialog server={notice.server} icon={icon} flow={flow} onClose={onClose} />;
+  return <SignInDialog key={JSON.stringify([notice.environmentId, notice.threadId, notice.providerThreadId, notice.itemId])} server={notice.server} icon={icon} flow={flow} elsewhere={Boolean(notice.environmentId)} onClose={onClose} />;
 }
 
 /** T3's Labs MCP Gateway: one sign-in per server and machine, which every session there then uses. */

@@ -55,6 +55,7 @@ export function createGatewayMcpServices({
   listServerTabs,
   typeIntoTab,
   feedbackTools = null,
+  draftTools = null,
   recordAudit,
 }: {
   appDir: string;
@@ -71,6 +72,7 @@ export function createGatewayMcpServices({
   listServerTabs: Parameters<typeof createBotTools>[0]["listTabs"];
   typeIntoTab: Parameters<typeof createBotTools>[0]["typeIntoTab"];
   feedbackTools?: ExtraTools | null;
+  draftTools?: ExtraTools | null;
   recordAudit: (entry: AuditInput) => void;
 }) {
   const docsRegistry = createDocsRegistry();
@@ -111,6 +113,7 @@ export function createGatewayMcpServices({
       routineProgressTools,
       memorySearchTools,
       docsTools,
+      draftTools,
       (await settingsStore.settingsOrDefaults()).githubFeedback !== "off" ? feedbackTools : null,
     ),
   });

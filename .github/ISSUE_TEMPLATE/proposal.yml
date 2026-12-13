@@ -6,5 +6,5 @@ body:
     id: proposal
     attributes:
       label: Proposal
-      description: What it does, how it would work, and anything that needs deciding (third-party services, privacy, licensing). See ROADMAP.md for direction and what's not planned.
+      description: What would change for users? Mention any decisions about services, privacy or licensing. Link related issues, drafts or fork work and say which part you'd like to take on, if any.
     validations: {required: true}

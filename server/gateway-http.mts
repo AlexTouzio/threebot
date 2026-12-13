@@ -23,6 +23,7 @@ const MIME: Record<string, string> = {
   ".ico": "image/x-icon",
   ".webmanifest": "application/manifest+json",
   ".mp4": "video/mp4",
+  ".vtt": "text/vtt; charset=utf-8",
 };
 
 // JSON is compressed when it's big enough to gain, and tagged for a 304 when the route says "no-cache".

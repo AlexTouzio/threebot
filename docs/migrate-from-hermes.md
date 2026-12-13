@@ -24,7 +24,7 @@ Follow these on every step. They are not optional.
 | `memories/MEMORY.md` (or a root `MEMORY.md` on older Hermes) | `memory/MEMORY.md` | Importer: automatic, each file once |
 | `memories/USER.md` (or a root `USER.md`) | `memory/notes/USER.md` for that Bot; facts every Bot needs go in `~/.threebot/bots/.botapp/shared-memory.md` | Importer copies it per Bot; move shared facts by hand |
 | `memories/*.md`, `memory/*.md` | `memory/notes/<name>.md` | Importer: automatic |
-| `skills/<name>/SKILL.md`, `skills/<category>/<name>/SKILL.md` (agentskills.io format) | `.bot/skills/<name>/SKILL.md`, projected to Claude, Codex, Antigravity and Pi | Importer copies `SKILL.md`; a name used in two categories gets the category as a prefix |
+| `skills/<name>/SKILL.md`, `skills/<category>/<name>/SKILL.md` (agentskills.io format) and the files beside them (`references/`, `scripts/`, `templates/`, …) | `.bot/skills/<name>/` whole — `SKILL.md` and its files — projected to Claude, Codex, Antigravity and Pi | Importer copies the folder: text, code and config files only, with secrets, links, `__pycache__`, `node_modules` and binaries left out; a name used in two categories gets the category as a prefix |
 | `cron/jobs.json` | Routines (`schedule_task`), in **Bot Details → Routines** | Agent-driven (Path B, step 6) |
 | `config.yaml` → `mcp_servers` | **Settings → Apps** (Browse, or **Add custom MCP…**) | Agent-driven (Path B, step 7) |
 | `.env`, `auth.json`, tokens in `config.yaml` | **Threebot Vault** (**Settings → Vault**), or the MCP server's own sign-in | Never copied. The user re-enters what is still needed |
@@ -43,7 +43,7 @@ Use this when Threebot runs on the same machine (and user account) as Hermes.
 4. Untick anything you don't want and press **Import**. Each Bot opens as its own T3 Code thread.
 5. Do steps 6–9 of Path B for routines, MCP servers, secrets and checks. The importer does not touch those.
 
-Limits: up to 50 Bots, 400 files and 4 MB per preview, 256 KB per file. The folder must be inside the home folder of the user running Threebot. The limits count everything the preview reads, so if the **Skipped** list says "over the import limit", import the remaining profiles one folder at a time (`~/.hermes/profiles/<name>`). Importing never overwrites a Bot; it makes new ones.
+Limits: up to 50 Bots, 400 files and 4 MB per preview or import, 256 KB per file. The folder must be inside the home folder of the user running Threebot. When you import, the limit applies only to the Bots you select — so if the preview says it reached the import limit, untick the Bots you don't need right now and import in batches (or point the importer at a single profile folder, `~/.hermes/profiles/<name>`). On completion, the dialog reports what was imported and anything skipped per Bot. Importing never overwrites a Bot; it makes new ones.
 
 ## Path B: agent-driven migration (local, NAS or Docker)
 
@@ -97,7 +97,7 @@ For each Bot, compare against its Hermes home and fix by hand only what is missi
 
 - **Instructions:** `SOUL.md` text belongs in the Bot's `AGENTS.md` **after** `<!-- bot:managed:end -->`. Very long souls land in `memory/notes/imported-instructions.md`; keep them there or trim them into `AGENTS.md`.
 - **Memory:** Hermes separates entries with `§`. That's fine to keep. Put facts every Bot needs (the user's name, timezone, key people) in `~/.threebot/bots/.botapp/shared-memory.md` once, instead of in every Bot.
-- **Skills:** a skill with extra files (`references/`, `scripts/`, `templates/`) only had `SKILL.md` imported. Copy the rest into `.bot/skills/<name>/` next to it.
+- **Skills:** a whole skill folder comes over — `SKILL.md` plus the text, code and configuration files beside it (`references/`, `scripts/`, `templates/`, `assets/*.svg`, …) — and Threebot projects that folder to every harness. These are left behind on purpose: secrets and anything whose name looks like one, links, binaries and images, `__pycache__`, `node_modules`, dotfiles and temporary files, and paths deeper than 8 folders. Copy those by hand into `.bot/skills/<name>/` if a skill needs one. The caps are the same the projection enforces: 50 files and 2 MB per skill, and the import as a whole stops at 400 files and 4 MB, so a big Hermes home may need importing a profile at a time. When a skill holds more files than the cap allows, the files its `SKILL.md` mentions (by path or by file name) are the ones that come over first.
 
 ### 5. Ask for secrets the right way
 
@@ -167,5 +167,5 @@ request_secret so it goes to the Vault, never in chat.
 
 - **"Import only from folders in your home folder."** The importer reads only under the home folder of the user running Threebot. Copy the Hermes home there first (Path B, step 2).
 - **A profile is missing from the preview.** It had no `SOUL.md`, memory or skills, or it is a link (links are never followed). Check the **Skipped** list.
-- **"over the import limit".** Unticking Bots doesn't help, because the limit counts everything the preview reads. Import what fits (untick the incomplete ones), then point the importer at each remaining profile folder, `~/.hermes/profiles/<name>`, and import it on its own.
+- **"over the import limit".** A preview reads every profile in the folder, so large setups can hit the limit during preview. When you click **Import**, the limit applies only to the Bots you checked: untick the rest and import in smaller batches (or point the importer directly at `~/.hermes/profiles/<name>`).
 - **The importer isn't in the menu.** It is hidden when you use Threebot from another machine; run it on the machine where `~/.hermes` lives.

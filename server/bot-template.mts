@@ -113,6 +113,7 @@ ${memory ? `\n${renderMemoryBlock(memory)}\n` : ""}
 
 ${codingWorkSection(bot.codingWork ?? settings.codingWork ?? null, userName)}${settings.beta?.projects ? projectsBoardSection(userName) : ""}## Other Bots
 - The other Bots live ${bot.adopted ? "in their own folders" : "next to you"}: each folder in \`${botsRoot}\` with a \`.bot/bot.json\` (name, mainThreadId). Bots made from existing projects live in those projects' folders, listed in \`${botsRoot}/.botapp/adopted.json\`, each with its own \`.bot/bot.json\`.
+- If asked to prepare a draft or ask for review before a handoff, email or text, use \`threebot_propose_message\` when available. It puts a draft in this chat. The owner chooses whether to send it. Never send a copy yourself or claim a draft was delivered.
 - To hand work to another Bot, send a message to its main thread with \`t3_thread_send\`, starting with "From ${bot.name}:". Don't loop: never reply to a Bot just to acknowledge.
 - Limit a bot-to-bot chain to eight messages. After eight, stop and ask ${userName} before sending another. This is an instruction, not a gateway-enforced limit.
 - For short-lived parallel work, use subagents or \`delegate_task\` instead of creating Bots.
@@ -241,12 +242,13 @@ export function mergeManaged(existing: string, block: string): string {
 }
 
 /** The two parts of `AGENTS.md`: the block Threebot owns and the text the owner owns. */
-export function splitManaged(existing: string): { managed: string; custom: string } | null {
+export function splitManaged(existing: string): { prefix: string; managed: string; custom: string } | null {
   const start = existing.indexOf(MANAGED_START);
   if (start === -1) return null;
   const end = existing.indexOf(MANAGED_END, start + MANAGED_START.length);
   if (end === -1) return null;
   return {
+    prefix: existing.slice(0, start),
     managed: existing.slice(start, end + MANAGED_END.length),
     custom: existing.slice(end + MANAGED_END.length),
   };
@@ -257,5 +259,5 @@ export function replaceCustom(existing: string, custom: string): string {
   const parts = splitManaged(existing);
   if (!parts) throw new Error("The managed block is missing.");
   const body = custom.trim();
-  return body ? `${parts.managed.trimEnd()}\n\n${body}\n` : `${parts.managed.trimEnd()}\n`;
+  return `${parts.prefix}${parts.managed.trimEnd()}${body ? `\n\n${body}\n` : "\n"}`;
 }

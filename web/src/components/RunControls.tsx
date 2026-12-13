@@ -7,7 +7,7 @@ import { cardState } from "../lib/t3Cards";
 import { IconButton, Pill } from "./ui";
 import { buildEntries, isActiveRun, type Entry } from "../lib/transcript";
 import { requestStatus, secretStatus } from "../lib/runtimeRequests";
-import { activeWork, useRuntimeWork, useWorkCommand, type WorkCommand } from "../lib/runtimeApi";
+import { runtimeBusy, useRuntimeBusy, useRuntimeWork, useWorkCommand, type WorkCommand } from "../lib/runtimeApi";
 import { useDoubleEsc } from "../lib/doubleEsc";
 import { WorkFeedback } from "./QueuedWork";
 import { threadTarget } from "../lib/t3";
@@ -107,21 +107,22 @@ export function stopThreadCommand(threadId: string): WorkCommand {
   return { type: "thread.stop", threadId, stopDelegatedTasks: true };
 }
 
-function useThreadWork(threadId: string, working: boolean) {
-  const state = useRuntimeWork(threadId);
-  const shell = useApp((s) => s.threads[threadId]);
+function shellBusy(shell?: ThreadShell) {
   const status = shell?.activityRunStatus ?? shell?.status;
-  return { state, shell, running: working || !!shell?.activeRunId || !!shell?.pendingRuntimeRequest || !!activeWork(state) || state.background || ["preparing", "starting", "running", "waiting"].includes(status ?? "") };
+  return !!shell?.activeRunId || !!shell?.pendingRuntimeRequest || ["preparing", "starting", "running", "waiting"].includes(status ?? "");
 }
 
-/** The composer shows Stop, not voice chat, while any of this thread's work is going on. */
-export function useThreadRunning(threadId: string, working: boolean) {
-  return useThreadWork(threadId, working).running;
+export function useThreadRunning(threadId: string | null, working: boolean) {
+  const busy = useRuntimeBusy(threadId);
+  const shellRunning = useApp((s) => !!threadId && shellBusy(s.threads[threadId]));
+  return working || busy || shellRunning;
 }
 
 /** The composer's Stop button, its error feedback, and Esc twice, all through one command. */
 export function StopAllButton({ threadId, working }: { threadId: string; working: boolean }) {
-  const { state, shell, running } = useThreadWork(threadId, working);
+  const state = useRuntimeWork(threadId);
+  const shell = useApp((s) => s.threads[threadId]);
+  const running = working || shellBusy(shell) || runtimeBusy(state);
   const action = useWorkCommand(`${threadId}:${shell?.activeRunId}:${shell?.pendingRuntimeRequest?.id}:${state.runs.filter((run) => ["preparing", "running", "starting", "waiting"].includes(run.status)).map((run) => `${run.id}:${run.status}`).join(",")}:${state.background}`);
   const stop = () => { if (!action.disabled) void action.send(stopThreadCommand(threadId)); };
   const armed = useDoubleEsc({ threadId, running, blocked: action.disabled, onStop: stop });

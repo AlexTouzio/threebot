@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon alpha of the launcher artwork: its round face with the two eyes cut out, traced from
+     web/public/icon-maskable-512.png at the same size and place as the colour icon (8.33% inset). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M24,54a30,30 0,1 0,60 0a30,30 0,1 0,-60 0z
+            M46.2,44a2.9,2.9 0,0 1,2.9 2.9v10a2.9,2.9 0,0 1,-5.8 0v-10a2.9,2.9 0,0 1,2.9 -2.9z
+            M62,44a2.9,2.9 0,0 1,2.9 2.9v10a2.9,2.9 0,0 1,-5.8 0v-10a2.9,2.9 0,0 1,2.9 -2.9z" />
+</vector>

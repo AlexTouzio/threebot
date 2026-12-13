@@ -8,7 +8,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: windows/launcher/go.mod
           cache: false
@@ -32,16 +32,17 @@ jobs:
           cache-dependency-path: |
             web/package-lock.json
             server/package-lock.json
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.27.4 # the same Go the release builds Threebot.exe with
           cache: false
       - name: Install Inno Setup
         run: choco install innosetup --version=6.7.1 -y --no-progress
+      - name: Check packaging from a development checkout
+        run: node --test --test-name-pattern=build-bundle scripts/release-files.test.mts
       - name: Install dependencies and build the web app
         run: |
           npm ci --prefix web
           npm run build --prefix web
-          npm ci --prefix server
       - name: Build the Windows bundle and installer
         run: powershell -ExecutionPolicy Bypass -File windows/build-installer.ps1

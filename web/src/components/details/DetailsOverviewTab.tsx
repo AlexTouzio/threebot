@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
-import { ArrowRightLeft, Brain, ChevronRight, Clock, FileText, Folder, Library as LibraryIcon, Monitor, Sparkles } from "lucide-react";
+import { ArrowRightLeft, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
 import { QuickModelPicker } from "../QuickModelPicker";
 import { CodingWorkRows } from "../MachinesPane";
 import { BotExportDialog } from "../BotArchive";
 import { BotMcpSection } from "../McpServers";
-import { t3 } from "../../lib/t3";
+import { threadClient, threadTarget } from "../../lib/t3";
+import { botScopedKey } from "../../lib/botThreads";
 import { useLegacyValidatorRevision } from "../Avatar";
 import { ThreadFamily } from "../ThreadFamily";
 import { SideChatList } from "../SideChat";
@@ -17,7 +18,7 @@ import { AuditTimeline } from "../AuditTimeline";
 import { AvatarEditorDialog } from "../AvatarEditor";
 import { ShareTemplateModal } from "../TemplateStore";
 import { Pill, Switch } from "../ui";
-import { botMainThreadKey, botStatus, openDialog, refreshBots, selectThread, setBotModel, toast, updateBot, useApp } from "../../store";
+import { botMainThreadKey, openDialog, refreshBots, selectThread, setBotModel, toast, updateBot, useApp } from "../../store";
 import { sharedObjects } from "../../lib/objectAvatars";
 import { useAvatarDrawing } from "../useAvatarDrawing";
 import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
@@ -59,10 +60,6 @@ export function DetailsOverviewTab({
         <div className="profile-actions mb-6 hidden overflow-hidden rounded-[20px] bg-card px-4">
           <ProfileAction icon={<Clock size={20} />} label={t("bots.routines.title")} detail={t("bots.routines.enabledCount", { count: tasks.filter((t) => t.enabled).length })} onClick={onOpenRoutines} />
           <ProfileAction icon={<Sparkles size={20} />} label={t("bots.skills.title")} onClick={() => onOpenSkills("mobile")} triggerRef={mobileSkillsRef} />
-          <ProfileAction icon={<FileText size={20} />} label={t("bots.tabs.instructions")} onClick={() => useApp.setState({ detailsTab: "instructions" })} />
-          <ProfileAction icon={<Brain size={20} />} label={t("bots.tabs.memory")} onClick={() => useApp.setState({ detailsTab: "memory" })} />
-          <ProfileAction icon={<LibraryIcon size={20} />} label={t("bots.tabs.library")} onClick={() => useApp.setState({ detailsTab: "library" })} />
-          <ProfileAction icon={<Monitor size={20} />} label={t("bots.tabs.computer")} detail={botStatus(bot) === "working" ? t("common.working") : t("common.idle")} onClick={() => useApp.setState({ detailsTab: "computer" })} />
         </div>
       )}
       {!showRoutines && !archived && <ModelSection bot={bot} threadId={threadId} />}
@@ -107,13 +104,15 @@ export function DetailsOverviewTab({
 /** Which model answers here. Lives with the Bot's other settings rather than in the writing row. */
 function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | null }) {
   const t = useT();
-  const shell = useApp((s) => threadId ? s.threads[threadId] : undefined);
-  const project = useApp((s) => (bot.projectId ? s.projects[bot.projectId] : undefined));
-  const model = threadId === bot.mainThreadId ? chatModelFrom(bot, shell, project) : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
-  const change = (selection: ModelSelection) => (threadId && threadId !== bot.mainThreadId
-    ? t3.dispatch({ type: "thread.model-selection.set", threadId, modelSelection: selection })
+  const main = botMainThreadKey(bot);
+  const key = !threadId || threadId === bot.mainThreadId ? main : threadId;
+  const shell = useApp((s) => key ? s.threads[key] : undefined);
+  const project = useApp((s) => (bot.projectId ? s.projects[botScopedKey(bot, bot.projectId)] : undefined));
+  const model = key === main ? chatModelFrom(bot, shell, project) : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
+  const change = (selection: ModelSelection) => (key && key !== main
+    ? threadClient(key).dispatch({ type: "thread.model-selection.set", threadId: threadTarget(key).threadId, modelSelection: selection })
     : setBotModel(bot.slug, selection)).catch((error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
-  return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}><div className="flex min-h-11 items-center rounded-2xl bg-card px-2.5 py-1.5"><QuickModelPicker value={model} onModel={change} /></div></DetailsSection></div>;
+  return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}><div className="flex min-h-11 items-center rounded-2xl bg-card px-2.5 py-1.5"><QuickModelPicker threadId={key} environmentId={bot.activeEnvironmentId ?? bot.environmentId} value={model} onModel={change} /></div></DetailsSection></div>;
 }
 
 /** Which machine hosts this Bot right now, plus native T3 ThreadHandoff ("Move to machine…"). */
