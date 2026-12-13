@@ -895,7 +895,7 @@ test("names and file names from other workspaces are made safe", () => {
   assert.equal(safeFileName("weather", ""), "weather");
 });
 
-// ---------- PR C: choosing what to import (keys, selections, bounded preview) ----------
+// ---------- Workspace selection: choosing what to import (keys, selections, bounded preview) ----------
 
 /** The key a file must have, computed here the way the importer does, so the format is pinned by a test. */
 const expectedKey = (kind: "skill" | "memory", relativePath: string) =>
@@ -938,7 +938,7 @@ function httpRoutes(home: string, workspace: WorkspaceImportTarget) {
   return { post };
 }
 
-test("PR C: keys are opaque 45-character hashes of a path inside the Bot, the same on Hermes and OpenClaw", async (t) => {
+test("workspace selection: keys are opaque 45-character hashes of a path inside the Bot, the same on Hermes and OpenClaw", async (t) => {
   const home = await folder(t);
   const root = await hermesHome(home);
   const preview = await previewHermes(root, [home]);
@@ -980,7 +980,7 @@ function botOf<T extends { key: string }>(preview: { bots: T[] }, key: string): 
   return found as T;
 }
 
-test("PR C: a Bot keeps everything, all but a few, or only a few, and no choice at all keeps it all", async (t) => {
+test("workspace selection: a Bot keeps everything, all but a few, or only a few, and no choice at all keeps it all", async (t) => {
   const home = await folder(t);
   const root = await hermesHome(home);
   const preview = await previewHermes(root, [home]);
@@ -1044,7 +1044,7 @@ async function crowdedProfile(home: string) {
   return root;
 }
 
-test("PR C (@n1stal): choosing a few entries of a crowded profile spends the budget on those, and only those", async (t) => {
+test("workspace selection: choosing a few entries of a crowded profile spends the budget on those, and only those", async (t) => {
   const home = await folder(t);
   const root = await crowdedProfile(home);
   const preview = await previewHermes(root, [home], { keys: ["profiles/sena"] });
@@ -1083,7 +1083,7 @@ test("PR C (@n1stal): choosing a few entries of a crowded profile spends the bud
   assert.equal(big.key, sena.skills.find((entry) => entry.key === big.key)!.key, "the key it was chosen by never changed");
 });
 
-test("PR C: a preview cut short says which part of which Bot is missing, and reading that Bot alone brings it all", async (t) => {
+test("workspace selection: a preview cut short says which part of which Bot is missing, and reading that Bot alone brings it all", async (t) => {
   const home = await folder(t);
   const root = await starvedHome(home, "files");
   const preview = await previewHermes(root, [home]);
@@ -1111,7 +1111,7 @@ test("PR C: a preview cut short says which part of which Bot is missing, and rea
   assert.deepEqual((one.body.preview as { bots: Array<{ key: string }> }).bots.map((bot) => bot.key), ["profiles/sena"]);
 });
 
-test("PR C: identical Hermes memory copies share one row and all of its keys; different copies keep their own", async (t) => {
+test("workspace selection: identical Hermes memory copies share one row and all of its keys; different copies keep their own", async (t) => {
   const home = await folder(t);
   const root = path.join(home, ".hermes");
   await put(path.join(root, "SOUL.md"), "You are Hermes.");
@@ -1149,7 +1149,7 @@ test("PR C: identical Hermes memory copies share one row and all of its keys; di
   assert.ok(one.memory.some(([, name]) => name === "MEMORY.md"), "the copy the selection didn't name is still imported");
 });
 
-test("PR C: a Bot emptied of everything is kept for its instructions, and refused as nothing-selected without them", async (t) => {
+test("workspace selection: a Bot emptied of everything is kept for its instructions, and refused as nothing-selected without them", async (t) => {
   const home = await folder(t);
   const root = path.join(home, ".hermes");
   await put(path.join(root, "profiles", "voice", "SOUL.md"), "You are Voice.");
@@ -1173,7 +1173,7 @@ test("PR C: a Bot emptied of everything is kept for its instructions, and refuse
   assert.ok(folders.includes("bare"), "the Hermes profile is untouched: nothing was created for it");
 });
 
-test("PR C: a content choice that no longer matches the disk answers 409 before any Bot is created", async (t) => {
+test("workspace selection: a content choice that no longer matches the disk answers 409 before any Bot is created", async (t) => {
   const home = await folder(t);
   const root = await hermesHome(home);
   const rec = recorder();
@@ -1202,7 +1202,7 @@ test("PR C: a content choice that no longer matches the disk answers 409 before 
   assert.equal(second.status, 409);
 });
 
-test("PR C: the preview route sends a bounded, sanitized fragment of memory and never the bodies", async (t) => {
+test("workspace selection: the preview route sends a bounded, sanitized fragment of memory and never the bodies", async (t) => {
   const home = await folder(t);
   const sena = path.join(home, ".hermes", "profiles", "sena");
   const soul = `# Sena\n${"soul ".repeat(600)}END-OF-SOUL`;
@@ -1250,7 +1250,7 @@ test("PR C: the preview route sends a bounded, sanitized fragment of memory and 
   assert.ok(empty.every((item) => item.truncated), "a preview past the cap says it was cut");
 });
 
-test("PR C: a skill with a long or absent frontmatter still gets a short, safe row", async (t) => {
+test("workspace selection: a skill with a long or absent frontmatter still gets a short, safe row", async (t) => {
   const home = await folder(t);
   const root = path.join(home, ".hermes");
   await put(path.join(root, "SOUL.md"), "You are Hermes.");
@@ -1269,7 +1269,7 @@ test("PR C: a skill with a long or absent frontmatter still gets a short, safe r
   assert.equal(Array.from(longRow.description).length <= PREVIEW_LIMITS.skillDescriptionChars, true);
 });
 
-test("PR C: the import route takes a 192 KiB body and refuses choices it can't trust", async (t) => {
+test("workspace selection: the import route takes a 192 KiB body and refuses choices it can't trust", async (t) => {
   const home = await folder(t);
   const root = path.join(home, ".hermes");
   await put(path.join(root, "SOUL.md"), "You are Hermes.");
@@ -1302,7 +1302,7 @@ test("PR C: the import route takes a 192 KiB body and refuses choices it can't t
   assert.equal((await send({ selections: [{ botKey: ".", skills: { mode: "only", include: Array.from({ length: 400 }, (_, n) => `s_${String(n).padStart(43, "a")}`) } }] })).status, 409, "400 keys pass validation and only then turn out not to match the disk");
 });
 
-test("PR C: an excluded direct skill is never descended into as a category folder, and symlinked SKILL.md is never treated as discovered", async (t) => {
+test("workspace selection: an excluded direct skill is never descended into as a category folder, and symlinked SKILL.md is never treated as discovered", async (t) => {
   const home = await folder(t);
   const root = path.join(home, ".hermes");
   const outside = await folder(t);

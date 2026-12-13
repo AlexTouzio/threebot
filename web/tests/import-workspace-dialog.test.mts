@@ -586,7 +586,7 @@ test("layout: the action and the count wait in a footer that never scrolls with 
   await mount();
   const footer = document.querySelector(".import-workspace-footer");
   assert.ok(footer, "the tab's action has a footer of its own");
-  assert.equal(footer.closest(".import-workspace-body"), null, "the footer is outside the scrolling body");
+  assert.equal(footer.closest(".import-workspace-body") === null, true, "the footer is outside the scrolling body");
   const body = document.querySelector(".import-workspace-body");
   assert.ok(body, "the body is the one region that scrolls");
   assert.equal(footer.contains(importButton()), true, "Import stays put while the Bots scroll");
@@ -684,11 +684,11 @@ test("mcp: the value a server asks for is outside the row's label, and its actio
   assert.match(dialogText(), /postgres/);
   const row = [...document.querySelectorAll("label")].find((element) => element.textContent?.includes("postgres"));
   assert.ok(row, "the server's row is a label, so the whole row picks it");
-  assert.equal(document.querySelector('input[type="password"]'), null, "nothing is asked before the server is picked");
+  assert.equal(document.querySelector('input[type="password"]') === null, true, "nothing is asked before the server is picked");
   await clickCheckbox(row.querySelector('input[type="checkbox"]') as HTMLInputElement);
   const secret = document.querySelector('input[type="password"]') as HTMLInputElement;
   assert.ok(secret, "a picked server asks for the value it needs");
-  assert.equal(secret.closest("label"), null, "the field sits outside the label whose click picks the server");
+  assert.equal(secret.closest("label") === null, true, "the field sits outside the label whose click picks the server");
   for (const label of document.querySelectorAll("label")) assert.equal(label.querySelectorAll("input, button").length <= 1, true, "a row label holds only its own checkbox");
   const footer = document.querySelector(".import-workspace-footer");
   assert.equal(footer?.contains(button("Import servers")), true, "the action is in the footer, not at the end of the list");
