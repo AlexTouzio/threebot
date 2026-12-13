@@ -27,7 +27,8 @@ export interface AccessState {
   tailscale?:
     | { enabled: true; port: number; httpsPort: number; users: string[] }
     | { enabled: false; port?: number; httpsPort?: number; users?: string[] };
-  tunnel?: { enabled: boolean };
+  /** A quick tunnel stays asked-for after a failed start, with the last failure kept so status can say it. */
+  tunnel?: { enabled: boolean; error?: string };
   /** The shared failover address. `port` is the loopback listener it was pointed at, so turning it off only clears our own route. */
   tailscaleService?: { enabled: boolean; name: string; httpsPort?: number; port?: number };
 }
@@ -451,7 +452,7 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     return {
       password: { set: await hasPassword(), fromEnv: Boolean(envPassword) },
       tailscale: { ...ts, authUrl: ts.authUrl ?? null, enabled: Boolean(saved.tailscale?.enabled), fromEnv: envTailnet, users: saved.tailscale?.users ?? [...exposure.tailnetUsers], ...tailnet, service },
-      tunnel: { enabled: Boolean(saved.tunnel?.enabled), url: tunnel?.url ?? null, error: tunnelError, available: Boolean(tunnelBin()) },
+      tunnel: { enabled: Boolean(saved.tunnel?.enabled), url: tunnel?.url ?? null, error: tunnelError ?? saved.tunnel?.error ?? null, available: Boolean(tunnelBin()) },
     };
   }
 
@@ -549,25 +550,36 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
   }
 
   async function tunnelOn() {
-    if (!(await hasPassword())) throw Object.assign(new Error("A Cloudflare link is public. Set a password first."), { status: 409, code: "needs-password" });
     if (tunnel) return { url: tunnel.url };
+    if (!(await hasPassword())) throw Object.assign(new Error("A Cloudflare link is public. Set a password first."), { status: 409, code: "needs-password" });
     let bin = tunnelBin();
     if (!bin) bin = await installTunnelBin();
+    // The previous link dies with the old cloudflared, so it is never handed out while a new one starts.
+    if (urlFile) await fs.rm(urlFile, { force: true });
     tunnelError = null;
-    const started = await startTunnel({
-      bin,
-      localUrl: `http://127.0.0.1:${localPort}`,
-      onExit: (code) => {
-        // Turning it off stops cloudflared too; only an exit nobody asked for is an error.
-        if (tunnel !== started) return;
-        tunnel = null;
-        if (urlFile) fs.rm(urlFile, { force: true }).catch(() => {});
-        tunnelError = `cloudflared stopped (${code}).`;
-        log.warn?.(`cloudflare tunnel stopped (${code})`);
-      },
-    });
-    tunnel = started;
     await store.update({ tunnel: { enabled: true } });
+    let started: { url: string; stop: () => unknown };
+    try {
+      started = await startTunnel({
+        bin,
+        localUrl: `http://127.0.0.1:${localPort}`,
+        onExit: (code) => {
+          // Turning it off stops cloudflared too; only an exit nobody asked for is an error.
+          if (tunnel !== started) return;
+          tunnel = null;
+          if (urlFile) fs.rm(urlFile, { force: true }).catch(() => {});
+          tunnelError = `cloudflared stopped (${code}).`;
+          void store.update({ tunnel: { enabled: true, error: tunnelError } }).catch(() => {});
+          log.warn?.(`cloudflare tunnel stopped (${code})`);
+        },
+      });
+    } catch (error) {
+      tunnelError = (error as Error).message;
+      // On disk before the caller hears about it, so a `threebot tunnel status` running now reports it.
+      await store.update({ tunnel: { enabled: true, error: tunnelError } }).catch(() => {});
+      throw error;
+    }
+    tunnel = started;
     // `threebot tunnel status` reads the link from here.
     if (urlFile) await fs.writeFile(urlFile, tunnel.url + "\n");
     log.log?.(`cloudflare tunnel at ${tunnel.url}`);

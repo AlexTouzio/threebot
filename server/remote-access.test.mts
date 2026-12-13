@@ -100,7 +100,9 @@ test("passwords are stored as scrypt hashes and checked against them", async () 
   assert.equal(await verifyPassword(undefined, stored), false);
 });
 
-function setup({ tsStatus = { installed: true, ...parseTailscaleStatus(running) }, serveConfig = {}, envPassword = "", envTailnet = false, envUsers = [], serviceFailure = "" }: { tsStatus?: TailscaleStatus; serveConfig?: ServeConfig; envPassword?: string; envTailnet?: boolean; envUsers?: string[]; serviceFailure?: string } = {}) {
+type TunnelStart = (options: { localUrl: string; onExit: (code: number | null) => void }) => Promise<{ url: string; stop: () => unknown }>;
+
+function setup({ tsStatus = { installed: true, ...parseTailscaleStatus(running) }, serveConfig = {}, envPassword = "", envTailnet = false, envUsers = [], serviceFailure = "", startTunnel }: { tsStatus?: TailscaleStatus; serveConfig?: ServeConfig; envPassword?: string; envTailnet?: boolean; envUsers?: string[]; serviceFailure?: string; startTunnel?: TunnelStart } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "tb-access-"));
   const calls: unknown[][] = [];
   const exposure = { tailnetPort: envTailnet ? 3781 : 0, tailnetUsers: new Set<string>(envUsers) };
@@ -125,10 +127,32 @@ function setup({ tsStatus = { installed: true, ...parseTailscaleStatus(running) 
     openTailnet: async (port, users) => { calls.push(["open", port, users]); exposure.tailnetPort = port; },
     closeTailnet: async () => { calls.push(["close"]); exposure.tailnetPort = 0; },
     tailscale, tunnelBin: () => "/bin/cloudflared", installTunnelBin: async () => "/bin/cloudflared",
-    startTunnel: async ({ localUrl, onExit }) => { calls.push(["tunnel", localUrl]); return { url: "https://abc-def.trycloudflare.com", stop: () => { stopped++; onExit(0); } }; },
+    startTunnel: startTunnel ?? (async ({ localUrl, onExit }) => { calls.push(["tunnel", localUrl]); return { url: "https://abc-def.trycloudflare.com", stop: () => { stopped++; onExit(0); } }; }),
     log: {},
   });
   return { dir, calls, access, exposure, tailscale, stopped: () => stopped };
+}
+
+/** A gateway starting again on the same data folder, with cloudflared's start under the test's control. */
+function restarted(dir: string, startTunnel: TunnelStart) {
+  const calls: unknown[][] = [];
+  const access = createRemoteAccess({
+    store: createAccessStore(path.join(dir, "access.json")), home: dir, localPort: 3780, urlFile: path.join(dir, "tunnel-url"),
+    exposure: { tailnetPort: 0, tailnetUsers: new Set() },
+    openTailnet: async (port, users) => { calls.push(["open", port, users]); }, closeTailnet: async () => { calls.push(["close"]); },
+    tailscale: { status: async () => ({ installed: true }), serveConfig: async () => ({}) } as TailscaleControl,
+    tunnelBin: () => "/bin/cloudflared", startTunnel, log: {},
+  });
+  return { access, calls };
+}
+
+/** Waits for something the filesystem does in the background, without guessing a delay. */
+async function until(check: () => boolean) {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail("the condition never held");
 }
 
 test("Tailscale turns on in one call: listener for the signed-in user, then Serve on a free port", async () => {
@@ -215,7 +239,7 @@ test("what was on comes back when the gateway starts", async () => {
   await first.access.tailscaleOn();
   await first.access.tunnelOn();
   const again = createRemoteAccess({
-    store: createAccessStore(path.join(first.dir, "access.json")), home: first.dir, localPort: 3780, exposure: { tailnetPort: 0, tailnetUsers: new Set() },
+    store: createAccessStore(path.join(first.dir, "access.json")), home: first.dir, localPort: 3780, urlFile: path.join(first.dir, "tunnel-url"), exposure: { tailnetPort: 0, tailnetUsers: new Set() },
     openTailnet: async (port, users) => { (again as typeof again & Opened).opened = [port, users]; }, closeTailnet: async () => {},
     tailscale: { status: async () => ({ installed: true }), serveConfig: async () => ({}) } as TailscaleControl,
     tunnelBin: () => "/bin/cloudflared", startTunnel: async () => ({ url: "https://new.trycloudflare.com", stop() {} }), log: {},
@@ -223,6 +247,64 @@ test("what was on comes back when the gateway starts", async () => {
   await again.boot();
   assert.deepEqual((again as typeof again & Opened).opened, [3781, ["me@example.com"]]);
   assert.equal((await again.status()).tunnel.url, "https://new.trycloudflare.com");
+  assert.equal((await again.status()).tunnel.error, null, "a healthy restart reports no failure");
+  assert.equal(readFileSync(path.join(first.dir, "tunnel-url"), "utf8").trim(), "https://new.trycloudflare.com");
+});
+
+test("cloudflared dying before it registers takes the old link away and says why", async () => {
+  const first = setup();
+  await first.access.setPassword("long enough");
+  await first.access.tunnelOn();
+  const urlFile = path.join(first.dir, "tunnel-url");
+  assert.equal(readFileSync(urlFile, "utf8").trim(), "https://abc-def.trycloudflare.com");
+
+  const { access } = restarted(first.dir, async () => { throw new Error("cloudflared exited (1): failed to request quick Tunnel"); });
+  await access.boot();
+  assert.equal(existsSync(urlFile), false, "the expired link is not left where `threebot tunnel status` reads it");
+  const status = await access.status();
+  assert.equal(status.tunnel.url, null);
+  assert.equal(status.tunnel.enabled, true, "it is still wanted, so the next start tries again");
+  assert.match(status.tunnel.error ?? "", /cloudflared exited \(1\)/);
+  // Kept on disk too, so a `threebot tunnel status` in another process reports the failure.
+  const saved = await createAccessStore(path.join(first.dir, "access.json")).read();
+  assert.match(saved.tunnel?.error ?? "", /cloudflared exited \(1\)/);
+});
+
+test("the previous link is not handed out while a new tunnel starts", async () => {
+  const first = setup();
+  await first.access.setPassword("long enough");
+  await first.access.tunnelOn();
+  const urlFile = path.join(first.dir, "tunnel-url");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { access } = restarted(first.dir, async () => { await gate; return { url: "https://fresh-otter-3.trycloudflare.com", stop() {} }; });
+
+  const booting = access.boot();
+  await until(() => !existsSync(urlFile));
+  const starting = await access.status();
+  assert.equal(starting.tunnel.url, null, "a link that is still being made is not served");
+  assert.equal(starting.tunnel.error, null, "starting is not a failure");
+
+  release();
+  await booting;
+  assert.equal((await access.status()).tunnel.url, "https://fresh-otter-3.trycloudflare.com");
+  assert.equal(readFileSync(urlFile, "utf8").trim(), "https://fresh-otter-3.trycloudflare.com");
+});
+
+test("cloudflared dying after it started takes its link away", async () => {
+  let exit!: (code: number | null) => void;
+  const { dir, access } = setup({ startTunnel: async ({ onExit }) => { exit = onExit; return { url: "https://abc-def.trycloudflare.com", stop() {} }; } });
+  await access.setPassword("long enough");
+  await access.tunnelOn();
+  const urlFile = path.join(dir, "tunnel-url");
+  assert.ok(existsSync(urlFile));
+
+  exit(1);
+  await until(() => !existsSync(urlFile));
+  const status = await access.status();
+  assert.equal(status.tunnel.url, null);
+  assert.match(status.tunnel.error ?? "", /stopped \(1\)/);
+  assert.match((await createAccessStore(path.join(dir, "access.json")).read()).tunnel?.error ?? "", /stopped \(1\)/);
 });
 
 test("the env password wins and can't be changed from the app", async () => {
@@ -247,6 +329,17 @@ test("the quick tunnel's link is read from cloudflared's output", async () => {
   assert.equal(tunnel.url, "https://brave-otter-12.trycloudflare.com");
   tunnel.stop();
   assert.equal(exited, null);
+});
+
+test("a link cloudflared prints but never registers is a failure, not a link", async () => {
+  const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
+  child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  let killed = false;
+  child.kill = () => { killed = true; return true; };
+  const started = startQuickTunnel({ bin: "cloudflared", localUrl: "http://127.0.0.1:3780", timeoutMs: 10, spawnImpl: () => child });
+  child.stderr.emit("data", "INF |  https://quiet-otter-7.trycloudflare.com  |\n");
+  await assert.rejects(started, /didn't hand out a link in time/);
+  assert.equal(killed, true, "a cloudflared that never registers is stopped");
 });
 
 test("two quick clicks start one tunnel, and the password can't go while it starts", async () => {

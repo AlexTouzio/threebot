@@ -125,7 +125,7 @@ export function RemoteAccessPane() {
     </Group>
     <Group title="Public link · Cloudflare">
       {passwordRow}
-      <Row title="Cloudflare link" desc={(tunnel.url ? undefined : tunnel.error ?? "A trycloudflare.com link with no account needed. It changes each time Threebot restarts.")}>
+      <Row title="Cloudflare link" desc={(tunnel.url ? undefined : tunnel.error ?? (tunnel.enabled ? "Starting a fresh link. The old one stopped working when cloudflared restarted." : "A trycloudflare.com link with no account needed. It changes each time Threebot restarts."))}>
         {tunnel.enabled
           ? <Pill variant="soft" disabled={busy !== null} onClick={() => void act("tunnel", () => api.tunnel(false))}>{busy === "tunnel" ? "Turning off…" : "Turn off"}</Pill>
           : <Pill disabled={busy !== null || !state.password.set} title={state.password.set ? undefined : "Set a password first"} onClick={() => void act("tunnel", () => api.tunnel(true))}>{busy === "tunnel" ? (tunnel.available ? "Starting…" : "Downloading cloudflared…") : "Turn on"}</Pill>}

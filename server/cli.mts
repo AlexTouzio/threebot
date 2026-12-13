@@ -10,7 +10,7 @@ import { activate, channelFor, compareVersions, currentVersion, findRelease, hom
 import { installService, restartService, serviceInstalled, serviceSpec, serviceSupported, uninstallService } from "./service.mts";
 import { randomBytes } from "node:crypto";
 import { addLocalProfile, addProfile, defaultT3SecretsDir, editProfile, profileConnections, profileDirectory, readProfiles, removeProfile, renewProfileToken } from "./profiles.mts";
-import { createAccessStore, createTailscale, findCloudflared, hashPassword, installCloudflared, MIN_PASSWORD, pickServePort, serveOwner, tailnetUrl } from "./remote-access.mts";
+import { createAccessStore, createTailscale, findCloudflared, hashPassword, installCloudflared, MIN_PASSWORD, pickServePort, serveOwner, tailnetUrl, type AccessState } from "./remote-access.mts";
 import { antigravityBridgeStatus, installAntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
 import { findT3, isHeadless, isLoopbackT3Url, probeT3, setupT3, startT3Service } from "./t3-setup.mts";
 import { openBrowser, shouldOpenBrowser } from "./open-browser.mts";
@@ -389,7 +389,8 @@ async function status(flags: Flags) {
   say(`Password:  ${out.access.password ? "set" : "none"}`);
   say(`Tailscale: ${out.access.tailscale ? `on${saved.tailscale!.httpsPort ? ` (HTTPS port ${saved.tailscale!.httpsPort})` : ""}` : "off"}`);
   const tunnelUrl = await fs.readFile(path.join(appDirOf(), "tunnel-url"), "utf8").catch(() => "");
-  say(`Cloudflare: ${out.access.tunnel ? `on${tunnelUrl ? ` ${tunnelUrl.trim()}` : ""}` : "off"}`);
+  const tunnelState = tunnelUrl.trim() ? ` ${tunnelUrl.trim()}` : saved.tunnel?.error ? " (not running)" : "";
+  say(`Cloudflare: ${out.access.tunnel ? `on${tunnelState}` : "off"}`);
 }
 
 async function update(flags: Flags, rest: string[]) {
@@ -510,23 +511,31 @@ async function tailscaleCommand([action = "status"]: string[], { restart = true 
 async function tunnelCommand([action = "status"]: string[]) {
   const store = accessStore();
   const saved = await store.read();
+  /** What the gateway last said on disk, past this process's cached copy of access.json. */
+  const onDisk = async () =>
+    fs.readFile(path.join(appDirOf(), "access.json"), "utf8").then((text) => JSON.parse(text) as AccessState).catch(() => null);
   if (action === "status") {
+    if (!saved.tunnel?.enabled) return say("Cloudflare link: off");
     const url = await fs.readFile(path.join(appDirOf(), "tunnel-url"), "utf8").catch(() => "");
-    return say(saved.tunnel?.enabled ? `Cloudflare link: ${url.trim() || "starting…"}` : "Cloudflare link: off");
+    if (url.trim()) return say(`Cloudflare link: ${url.trim()}`);
+    // A failed start is reported as one: the old link is gone, and it is not coming back on its own.
+    const failure = saved.tunnel.error ?? (await onDisk())?.tunnel?.error;
+    return say(failure ? `Cloudflare link: not running — ${failure}` : "Cloudflare link: starting…");
   }
   if (action === "off") { await store.update({ tunnel: { enabled: false } }); say("Cloudflare link off."); return void (await restartIfManaged()); }
   if (action !== "on") fail(`Unknown tunnel action: ${action}`);
   if (!saved.password && !settings().BOT_PASSWORD) fail("A Cloudflare link is public. Set a password first with `threebot password`.");
   if (!findCloudflared(home)) { say("Downloading cloudflared"); await installCloudflared(home); }
   await store.update({ tunnel: { enabled: true } });
-  if (await restartIfManaged()) {
-    for (let i = 0; i < 45; i++) {
-      const url = await fs.readFile(path.join(appDirOf(), "tunnel-url"), "utf8").catch(() => "");
-      if (url.trim()) return say(`Cloudflare link: ${url.trim()}`);
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    say("The tunnel is starting; `threebot tunnel status` shows the link.");
+  if (!(await restartIfManaged())) return;
+  for (let i = 0; i < 45; i++) {
+    const url = await fs.readFile(path.join(appDirOf(), "tunnel-url"), "utf8").catch(() => "");
+    if (url.trim()) return say(`Cloudflare link: ${url.trim()}`);
+    const failure = (await onDisk())?.tunnel?.error;
+    if (failure) fail(`The Cloudflare link didn't start: ${failure}`);
+    await new Promise((r) => setTimeout(r, 1000));
   }
+  say("The tunnel is starting; `threebot tunnel status` shows the link.");
 }
 
 async function passwordCommand() {
