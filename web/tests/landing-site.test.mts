@@ -290,7 +290,7 @@ test('the catalog page browses connectors and templates and submits through GitH
   const html = read('catalog/index.html');
   // Data: relative ./index.json so it works at /catalog/ and /welcome/catalog/, and nothing from a CDN.
   has(html, /new URL\("index\.json", location\.href\)/, 'loads ./index.json');
-  lacks(html, /<script[^>]+src=|<link[^>]+stylesheet[^>]+https?:/, 'no external runtime dependencies');
+  lacks(html, /<script[^>]+src="(?!\/welcome\/img\/count\.js")|<link[^>]+stylesheet[^>]+https?:/, 'no external runtime dependencies');
   has(html, /`icons\/\$\{c\.id\}\.svg`/, 'renders bundled brand icons');
   has(html, /referrerpolicy: "no-referrer"/, 'icons load without a referrer');
   // Browse: tabs with counts, search, category and trust filters, shareable URLs.

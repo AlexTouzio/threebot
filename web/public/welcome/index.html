@@ -1242,7 +1242,7 @@ footer span { max-width: 620px; }
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>), and isn't affiliated with its team. Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="https://threebot.dev/catalog/">Catalog</a> · <a href="https://threebot.dev/roadmap/">Roadmap</a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/vs/grok-bot/">vs Grok Bot</a> · <a href="https://threebot.dev/vs/openclaw/">vs OpenClaw</a> · <a href="https://threebot.dev/hermes/">For Hermes</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://threebot.dev/llms-full.txt">llms-full.txt</a> · <a href="https://github.com/swk-tools/threebot/blob/main/LICENSE" rel="noopener">MIT License</a></span>
+  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>), and isn't affiliated with its team. Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="https://threebot.dev/catalog/">Catalog</a> · <a href="https://threebot.dev/roadmap/">Roadmap</a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/vs/grok-bot/">vs Grok Bot</a> · <a href="https://threebot.dev/vs/openclaw/">vs OpenClaw</a> · <a href="https://threebot.dev/hermes/">For Hermes</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://threebot.dev/llms-full.txt">llms-full.txt</a> · <a href="https://github.com/swk-tools/threebot/blob/main/LICENSE" rel="noopener">MIT License</a> This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span>Screenshots use sample data. <a href="#film">At Home</a> by Jaime Nistal features <a href="https://www.youtube.com/watch?v=mimgWuGJKqE">“Out of My Mind” by Ye</a>.</span>
 </footer>
 
@@ -1316,7 +1316,7 @@ footer span { max-width: 620px; }
     let timer = 0;
     button.addEventListener("click", async () => {
       const code = box.querySelector("[data-cmd]");
-      try { await navigator.clipboard.writeText(code.textContent); label.textContent = "Copied"; button.classList.add("done"); status.textContent = "Copied the install command"; }
+      try { await navigator.clipboard.writeText(code.textContent); label.textContent = "Copied"; button.classList.add("done"); status.textContent = "Copied the install command"; window.threebotCount?.("install_copy"); }
       catch { getSelection().selectAllChildren(code); label.textContent = /mac/.test(platform) ? "Press ⌘C" : "Press Ctrl+C"; status.textContent = "Command selected; copy it with your keyboard"; }
       clearTimeout(timer);
       timer = setTimeout(() => { label.textContent = "Copy"; button.classList.remove("done"); status.textContent = ""; }, 1800);
@@ -1711,5 +1711,6 @@ footer span { max-width: 620px; }
 })();
 </script>
 <script src="/welcome/img/ball.js" defer></script>
+<script src="/welcome/img/count.js" defer></script>
 </body>
 </html>
