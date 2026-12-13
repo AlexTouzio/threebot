@@ -22,6 +22,10 @@ const {
   parseProviderUsageLimits,
   mergeProviderUsageWithConfig,
   isUsageWarning,
+  usageLevel,
+  usageDisplayPercent,
+  countdownParts,
+  resetsInPart,
   fetchUsageDashboard,
   clearUsageDashboardCache,
   loadNormalizedProviderLimits,
@@ -260,5 +264,63 @@ test("fetchUsageDashboard deduplicates & caches per period, loadNormalizedProvid
   } finally {
     clearUsageDashboardCache();
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("quota percentages only read 100% once a window is used up, and the warning always matches", () => {
+  assert.equal(usageDisplayPercent(99.4), 99);
+  assert.equal(usageDisplayPercent(99.6), 99, "99.6% rounds to 99%, not a contradictory 100%");
+  assert.equal(usageDisplayPercent(99.99), 99);
+  assert.equal(usageDisplayPercent(100), 100);
+  assert.equal(usageDisplayPercent(112), 100);
+  assert.equal(usageDisplayPercent(0.4), 0);
+  assert.equal(usageDisplayPercent(Number.NaN), 0);
+  assert.equal(usageDisplayPercent(-3), 0);
+
+  assert.equal(usageLevel(79.9), "ok");
+  assert.equal(usageLevel(80), "warning");
+  assert.equal(usageLevel(99.6), "warning");
+  assert.equal(usageLevel(100), "exhausted");
+  assert.equal(usageLevel(null), "ok");
+  for (const pct of [0, 50, 79.5, 80, 95, 99.49, 99.5, 99.99, 100, 140]) {
+    const shown = usageDisplayPercent(pct);
+    assert.equal(shown === 100, usageLevel(pct) === "exhausted", `${pct}% shows ${shown}% with level ${usageLevel(pct)}`);
+  }
+});
+
+test("countdown parts back the localized reset text", () => {
+  assert.deepEqual(countdownParts(130 * 60_000), [{ value: 2, unit: "hour" }, { value: 10, unit: "minute" }]);
+  assert.deepEqual(countdownParts((2 * 1440 + 4 * 60) * 60_000), [{ value: 2, unit: "day" }, { value: 4, unit: "hour" }]);
+  assert.deepEqual(countdownParts(8 * 60_000), [{ value: 8, unit: "minute" }]);
+  assert.deepEqual(countdownParts(0), []);
+  const now = Date.parse("2026-12-11T12:00:00Z");
+  assert.deepEqual(resetsInPart("2026-12-11T14:10:00Z", now), { value: 2, unit: "hour" });
+  assert.deepEqual(resetsInPart("2026-12-14T12:00:00Z", now), { value: 3, unit: "day" });
+  assert.equal(resetsInPart("2026-12-11T11:00:00Z", now), null);
+});
+
+test("every locale translates the quota labels shown in Settings → Models and Usage", async () => {
+  const { en } = await import("../../shared/i18n/en.mts");
+  const { validateCatalog } = await import("../../shared/i18n/validate.mts");
+  const labels = [
+    "settings.usage.limitsAria",
+    "settings.usage.percentUsed",
+    "settings.usage.almostUsed",
+    "settings.usage.limitReached",
+    "settings.usage.resetsIn",
+    "settings.usage.resetsSoon",
+    "settings.usage.useResetCredit",
+    "settings.usage.sessionLimits",
+    "settings.usage.weeklyLimits",
+    "settings.usage.loadFailed",
+  ] as const;
+  for (const locale of ["de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN"] as const) {
+    const { catalog } = await import(`../../shared/i18n/locales/${locale}.mts`);
+    const usageIssues = validateCatalog(locale, catalog).issues.filter((issue) => issue.key.startsWith("settings.usage."));
+    assert.deepEqual(usageIssues, [], `${locale} usage keys are complete and well formed`);
+    for (const key of labels) {
+      assert.ok(catalog[key], `${locale} has ${key}`);
+      assert.notEqual(catalog[key], en[key], `${locale} translates ${key}`);
+    }
   }
 });

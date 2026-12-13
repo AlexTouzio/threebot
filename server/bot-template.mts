@@ -113,6 +113,7 @@ ${memory ? `\n${renderMemoryBlock(memory)}\n` : ""}
 
 ${codingWorkSection(bot.codingWork ?? settings.codingWork ?? null, userName)}${settings.beta?.projects ? projectsBoardSection(userName) : ""}## Other Bots
 - The other Bots live ${bot.adopted ? "in their own folders" : "next to you"}: each folder in \`${botsRoot}\` with a \`.bot/bot.json\` (name, mainThreadId). Bots made from existing projects live in those projects' folders, listed in \`${botsRoot}/.botapp/adopted.json\`, each with its own \`.bot/bot.json\`.
+- If asked to prepare a draft or ask for review before a handoff, email or text, use \`threebot_propose_message\` when available. It puts a draft in this chat. The owner chooses whether to send it. Never send a copy yourself or claim a draft was delivered.
 - To hand work to another Bot, send a message to its main thread with \`t3_thread_send\`, starting with "From ${bot.name}:". Don't loop: never reply to a Bot just to acknowledge.
 - Limit a bot-to-bot chain to eight messages. After eight, stop and ask ${userName} before sending another. This is an instruction, not a gateway-enforced limit.
 - For short-lived parallel work, use subagents or \`delegate_task\` instead of creating Bots.

@@ -102,6 +102,43 @@ export async function readShare(storage: ShareStorage | null, base: string, id: 
   return { state: "ready", payload, files };
 }
 
+/** A fresh UUID v4 for a share handoff, matching the service worker's id format. */
+export function newShareId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * Store a text-only share in the same Cache API slot as the service worker's Web Share Target so
+ * ShareDialog previews, sends and discards it identically. Rejects empty or oversize text instead
+ * of silently clipping, and replaces any prior stale handoff in SHARE_CACHE.
+ */
+export async function storeTextShare(storage: ShareStorage | null, base: string, rawText: string): Promise<SharePayload | null> {
+  if (!storage || typeof rawText !== "string" || rawText.length > MAX_SHARE_TEXT) return null;
+  const text = rawText.trim();
+  if (!text) return null;
+  const id = newShareId();
+  if (!isShareId(id)) return null;
+  const cache = await storage.open(SHARE_CACHE);
+  // Only this cache holds shares, and only the newest handoff is kept (matching sw.ts).
+  for (const request of await cache.keys()) await cache.delete(request);
+  const payload: SharePayload = {
+    v: 1,
+    id,
+    receivedAt: new Date().toISOString(),
+    title: "",
+    text,
+    url: "",
+    files: [],
+  };
+  await cache.put(shareKey(base, id), new Response(JSON.stringify(payload), { headers: { "content-type": "application/json" } }));
+  return payload;
+}
+
 /** Remove this share's payload and file bytes; a missing cache is already clean. */
 export async function discardShare(storage: ShareStorage | null, base: string, id: string): Promise<void> {
   if (!storage || !isShareId(id)) return;

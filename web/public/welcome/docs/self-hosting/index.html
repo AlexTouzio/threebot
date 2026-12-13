@@ -156,6 +156,12 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#keep-a-bot-running-from-a-checkout">Keep a Bot running from a checkout</a>
     <a href="#reaching-it-from-your-phone">Reaching it from your phone</a>
     <a href="#connected-apps">Connected apps</a>
+    <a href="#optional-gateway-delivery-for-reviewed-drafts">Optional gateway delivery for reviewed drafts</a>
+    <a class="sub" href="#external-fallback-default">External fallback (default)</a>
+    <a class="sub" href="#optional-provider-environment-variables">Optional provider environment variables</a>
+    <a class="sub" href="#reviewed-revisions-and-approval-rules">Reviewed revisions and approval rules</a>
+    <a class="sub" href="#provider-acceptance-vs-actual-delivery">Provider acceptance vs actual delivery</a>
+    <a class="sub" href="#limitations">Limitations</a>
     <a href="#back-up">Back up</a>
     <a href="#updating">Updating</a>
     <a href="#keep-the-app-off-the-public-internet">Keep the app off the public internet</a>
@@ -230,6 +236,20 @@ WantedBy=default.target</code></pre>
 <h2 id="connected-apps">Connected apps</h2>
 <p>Connect apps in <strong>Settings → Apps</strong>: pick one in Browse (Notion, GitHub, Linear and more) and sign in with your own account, or <strong>Add custom MCP…</strong>. T3 Code keeps the server and the agents hold the sign-in (<a href="/docs/mcp/">mcp.md</a>). Bots can also use the browser and tokens from the Vault.</p>
 <p><a href="https://executor.sh" rel="noopener">Executor</a> is a Labs feature for people who already run it. Set the <code>EXECUTOR_*</code> values in <code>.env</code> (self-hosted or cloud), then switch on <strong>Settings → Labs → Executor connected apps</strong>. Bots then also reach your apps through Executor, which holds those credentials. An install that had Executor configured before it moved to Labs keeps it on.</p>
+<h2 id="optional-gateway-delivery-for-reviewed-drafts">Optional gateway delivery for reviewed drafts</h2>
+<p>Choose <strong>Send to…</strong> on a chat message or open a draft proposed by a Bot. Review the recipient and text, then choose <strong>Save and review</strong>. Saving sends nothing. A Bot can propose a draft only in its own main conversation. You decide whether to send, edit or decline it.</p>
+<h3 id="external-fallback-default">External fallback (default)</h3>
+<p>You don’t need a delivery service to use email or SMS. Choose <strong>Prepare draft</strong>, then <strong>Open Mail</strong> or <strong>Open Messages</strong>. Check the message in that app and send it there. Threebot uses a <code>mailto:</code> or <code>sms:</code> link and shows <strong>Ready to open</strong> because it can’t tell whether you sent the message.</p>
+<h3 id="optional-provider-environment-variables">Optional provider environment variables</h3>
+<p>To send directly from Threebot, configure one or both channels in <code>~/.threebot/.env</code> (or <code>.env</code> in a source checkout). Restart the gateway. The settings apply to all Bots on that gateway.</p>
+<div class="table-wrap"><table><thead><tr><th>Channel</th><th>Required variables</th></tr></thead><tbody><tr><td>Email via <a href="https://resend.com" rel="noopener">Resend</a></td><td><code>THREEBOT_RESEND_API_KEY</code> and <code>THREEBOT_MAIL_FROM</code></td></tr><tr><td>SMS via <a href="https://www.twilio.com" rel="noopener">Twilio</a></td><td><code>THREEBOT_TWILIO_ACCOUNT_SID</code> (<code>AC</code> followed by 32 hexadecimal characters), <code>THREEBOT_TWILIO_AUTH_TOKEN</code> and <code>THREEBOT_SMS_FROM</code></td></tr></tbody></table></div>
+<p>The gateway keeps API credentials out of the browser and drafts. The configured sender address or phone number appears under <strong>From</strong> and is saved with each draft. If a channel has incomplete settings, it uses your device’s app instead. Check the sender and delivery method before choosing <strong>Send</strong>.</p>
+<h3 id="reviewed-revisions-and-approval-rules">Reviewed revisions and approval rules</h3>
+<p>Threebot saves each revision in <code>threebot.db</code>. If another device edits the draft, choose <strong>Review latest</strong>. If the recipient Bot moves, changes its name or switches conversations, or the configured sender changes, edit and save the draft again. Approval applies only to the version you reviewed. If two devices approve it at once, the gateway sends it once.</p>
+<h3 id="provider-acceptance-vs-actual-delivery">Provider acceptance vs actual delivery</h3>
+<ul><li><strong>Accepted by provider</strong> means Resend or Twilio returned a receipt. The message could still bounce, land in spam or be blocked by a carrier.</li><li><strong>Send failed</strong> means the service refused the request. Correct the problem, then edit and save the draft to review it again.</li><li><strong>Delivery unconfirmed</strong> means Threebot couldn’t confirm the outcome, for example after a timeout or interrupted send. Check the destination first. Threebot never retries automatically. For a Bot handoff, <strong>Try again</strong> reuses the same command ID so T3 can recognize a duplicate. An unconfirmed email or SMS cannot be retried.</li></ul>
+<h3 id="limitations">Limitations</h3>
+<ul><li>Drafts support plain text up to <strong>16,000 characters</strong>. Your mail or messaging app or provider may accept less.</li><li>Email supports up to <strong>20 recipients</strong> across <strong>To</strong> and <strong>Cc</strong>, separated by commas. SMS goes to one international number (<code>+</code> followed by 7–15 digits).</li><li>Bot handoffs go to another visible Bot’s main conversation. Rooms and side chats aren’t destinations.</li><li>Each conversation can have <strong>12 open drafts</strong>. When you create a draft, Threebot keeps the 50 most recent completed entries alongside the open drafts.</li><li>Reviewing or approving a draft requires a connection. Threebot doesn’t track delivery after a provider accepts the message.</li></ul>
 <h2 id="back-up">Back up</h2>
 <p>Back up <code>THREEBOT_HOME</code>. It holds your Bots, memory and the encrypted Vault. <code>vault.enc</code> is useless without <code>.vault-key</code>, so keep the key somewhere separate and safe.</p>
 <h2 id="updating">Updating</h2>

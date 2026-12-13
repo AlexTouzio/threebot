@@ -177,6 +177,8 @@ export async function createFixture({ port = 0, scenario = 'basic', links, allow
     root, scenario, get url() { return `http://127.0.0.1:${gatewayPort}`; },
     isolation: process.platform === 'darwin' ? 'macos-sandbox' : 'node-permissions',
     get gatewayPid() { return child?.pid; },
+    // createFixture returns after the first launch. Keep the handle for exact exit checks across restarts.
+    get gatewayProcess() { return child!; },
     get t3Port() { return fake?.port; },
     get executorUrl() { return executor?.origin ?? null; },
     get logs() { return logs; },

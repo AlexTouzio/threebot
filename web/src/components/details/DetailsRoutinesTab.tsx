@@ -10,6 +10,8 @@ import "../routines.css";
 import { anyAlert, effectiveAlerts, isLocalRoutineTask, observedFailureStreak, REPEATED_FAILURE_THRESHOLD, routineOwner, routinePlace } from "../../lib/routineAlerts";
 import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, localDateTime, moveRoutineToChat, readRoutineProgress, removeRoutine, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
 import { shellWithCard } from "../../lib/t3Cards";
+import { threadKey } from "../../lib/t3";
+import { useScopedModelLabelData } from "../../lib/useModelPickerData";
 import { noteEnvironmentFeature, noteFeature, useEnvironmentFeature, useT3Features } from "../../lib/t3Extensions";
 import { RichMarkdown } from "../RichMarkdown";
 import { checkRoutineAdvanced, RoutineAdvancedFields, type RoutineAdvanced } from "../RoutineAdvancedFields";
@@ -233,11 +235,13 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const mode = threadMode(task);
   const destination = routineDestination(task, bot);
   const ownThreadId = destination === "own" ? task.threadId : null;
-  const ownThread = useApp((s) => (ownThreadId ? s.threads[ownThreadId] : undefined));
-  const chatThread = useApp((s) => (bot.mainThreadId ? s.threads[bot.mainThreadId] : undefined));
-  const project = useApp((s) => (bot.projectId ? s.projects[bot.projectId] : undefined));
+  const scoped = (threadId: string) => threadKey({ threadId, environmentId: ownerEnvId });
+  const ownThread = useApp((s) => (ownThreadId ? s.threads[scoped(ownThreadId)] : undefined));
+  const chatThread = useApp((s) => (bot.mainThreadId ? s.threads[scoped(bot.mainThreadId)] : undefined));
+  const project = useApp((s) => (bot.projectId ? s.projects[scoped(bot.projectId)] : undefined));
   const chatModel = chatModelFrom(bot, chatThread, project);
-  const providers = useApp((s) => s.providers);
+  // Watched: this screen edits the routine's fallback models, which come from its own machine.
+  const { providers } = useScopedModelLabelData({ environmentId: ownerEnvId, watch: true });
   const bots = useApp((s) => s.bots);
   const records = useApp((s) => s.routineAlerts);
   const owner = routineOwner(task, Object.values(bots), records);
@@ -594,7 +598,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
         {errorPreview(lastRunError) && <button type="button" aria-expanded={errorExpanded} onClick={() => setErrorExpanded((open) => !open)} className="mt-1 flex min-h-10 items-center text-[12px] text-fg hover:underline max-sm:min-h-11">{errorExpanded ? "Show less" : "Show full error"}</button>}
       </>}
       {showFailure && ((repeated && !ambiguous) || local || !!conversation) && <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        {repeated && !ambiguous && <ModelPicker value={model} onChange={tryAnotherModel} title="Model for this routine" note={`A different model answers the next run. ${bot.name}’s chat keeps its model.`} trigger={(open) => <Pill variant="soft" ref={cardAction} onClick={open} disabled={running || busyBlock || !!pending || savingEdit} aria-haspopup="dialog" className="max-sm:min-h-11">Try another model</Pill>} confirmStep={destination === "chat" ? {
+        {repeated && !ambiguous && <ModelPicker environmentId={ownerEnvId} value={model} onChange={tryAnotherModel} title="Model for this routine" note={`A different model answers the next run. ${bot.name}’s chat keeps its model.`} trigger={(open) => <Pill variant="soft" ref={cardAction} onClick={open} disabled={running || busyBlock || !!pending || savingEdit} aria-haspopup="dialog" className="max-sm:min-h-11">Try another model</Pill>} confirmStep={destination === "chat" ? {
           title: "Move this routine to its own conversation?",
           describe: () => <>Future runs answer in the routine’s own conversation. {bot.name}’s chat gets a one-line summary and keeps its model.</>,
           actionLabel: "Move routine",
@@ -642,9 +646,9 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     </div> : <div className="rounded-2xl bg-card px-3.5 py-3 text-[13px]">{scheduleText(task, timezone)}{!task.enabled && <p className="mt-1 text-muted">{task.schedule.type === "webhook" ? "Paused. Webhook deliveries will not dispatch work." : "Paused. Scheduled runs are off; Test still dispatches work."}</p>}{task.schedule.type === "fixed_time" && <p className="mt-1 text-[12px] text-muted">Uses the T3 server’s clock and daylight saving rules. Changing your display timezone does not change this schedule.</p>}</div>}</DetailsSection>
     <DetailsSection title="Where it runs"><div role="group" aria-label="Where it runs" className={clsx("rounded-2xl bg-card px-3.5 py-3 text-[13px]", busyBlock && "opacity-60")} aria-busy={busyBlock || undefined}>
       {destination === "chat" ? <>
-        <div className="flex min-w-0 items-center gap-2"><ModelLabel value={chatModel} wrap /></div>
+        <div className="flex min-w-0 items-center gap-2"><ModelLabel environmentId={ownerEnvId} value={chatModel} wrap /></div>
         <p id="routine-destination-note" className="mt-1 text-[12px] leading-relaxed text-muted">{destinationNote}</p>
-        <ModelPicker value={chatModel} onChange={chooseModel} trigger={(open) => <button ref={modelAction} type="button" onClick={open} disabled={running} aria-haspopup="dialog" aria-describedby={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} className="mt-1 flex min-h-10 items-center text-[13px] text-fg hover:underline disabled:text-muted disabled:hover:no-underline max-sm:min-h-11">Use its own model…</button>} title="Model for this routine" note={`A model of its own means a conversation of its own. ${bot.name}’s chat keeps its model.`} confirmStep={{
+        <ModelPicker environmentId={ownerEnvId} value={chatModel} onChange={chooseModel} trigger={(open) => <button ref={modelAction} type="button" onClick={open} disabled={running} aria-haspopup="dialog" aria-describedby={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} className="mt-1 flex min-h-10 items-center text-[13px] text-fg hover:underline disabled:text-muted disabled:hover:no-underline max-sm:min-h-11">Use its own model…</button>} title="Model for this routine" note={`A model of its own means a conversation of its own. ${bot.name}’s chat keeps its model.`} confirmStep={{
           title: "Move this routine to its own conversation?",
           describe: () => <>Future runs answer in the routine’s own conversation. {bot.name}’s chat gets a one-line summary and keeps its model.</>,
           actionLabel: "Move routine",
@@ -653,7 +657,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
           onConfirm: moveOut,
         }} />
       </> : <>
-        <ModelPicker value={model} onChange={chooseModel} triggerRef={picker} triggerClassName="min-h-11" describedBy={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} title="Model for this routine" />
+        <ModelPicker environmentId={ownerEnvId} value={model} onChange={chooseModel} triggerRef={picker} triggerClassName="min-h-11" describedBy={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} title="Model for this routine" />
         <p id="routine-destination-note" className="mt-1 text-[12px] leading-relaxed text-muted">{destinationNote}</p>
       </>}
       {destination === "own" && <div className="mt-1 flex flex-wrap items-center gap-x-4">

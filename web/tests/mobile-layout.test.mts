@@ -185,7 +185,8 @@ test("breakpoint transitions retain chat, draft, dialog nodes and desktop resizi
     assert.equal(textarea.value, "Unsent landscape draft"); assert.equal(document.querySelector('[role="dialog"]'), dialog);
     assert.equal(host.querySelectorAll('[role="separator"]').length, mobile ? 0 : 1);
     assert.equal(Boolean(chat.querySelector('[aria-label="Back"]')), mobile);
-    if (mobile) assert.notEqual(document.activeElement, textarea, "mobile transitions do not focus composer");
+    assert.notEqual(document.activeElement, textarea, "resizing while a modal stays open never steals focus into composer");
+    assert.equal(dialog.contains(document.activeElement), true, "focus remains inside the open dialog across mobile-to-wide resizes");
   }
   await act(async () => useApp.setState({ dialog: null }));
   await act(async () => viewport(844, 390, "coarse"));

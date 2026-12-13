@@ -176,7 +176,7 @@ test('overlay watching, profile-aware takeover, tab switch and return without he
   assert.deepEqual(socket.messages, [{ type: 'takeControl' }]); assert.match(host.textContent, /Requesting control/);
   await settle(() => socket.receive({ type: 'control', controller: 'you', canOperate: true }));
   assert.match(host.textContent, /You're in control/); assert.match(host.textContent, /Default profile/);
-  await settle(() => button("I'm done").click());
+  await settle(() => button('Hand back').click());
   assert.equal(socket.messages.at(-1).type, 'releaseControl'); assert.equal(socket.readyState, 3);
   assert.equal(new URL(sockets.at(-1).url).searchParams.get('interactive'), 'false');
   await settle(() => button('Take control').click()); socket = sockets.at(-1);

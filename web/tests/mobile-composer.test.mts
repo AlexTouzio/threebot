@@ -22,9 +22,34 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Element", 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
 // happy-dom does not implement comma-separated media queries; use its actual
-// width matcher for the app's mobile query in this phone-sized DOM.
+// width matcher for the app's mobile query in this phone-sized DOM and track
+// live resize listeners so breakpoint transitions reach useMobileChat().
 const matchMedia = window.matchMedia.bind(window);
-window.matchMedia = (query) => matchMedia(query === "(max-width: 760px), (pointer: coarse)" ? "(max-width: 760px)" : query);
+type MediaListener = (event: { matches: boolean; media: string }) => void;
+const mediaLists = new Set<{ media: string; matches: boolean; listeners: Set<MediaListener> }>();
+const evalQuery = (query: string) => matchMedia(query === "(max-width: 760px), (pointer: coarse)" ? "(max-width: 760px)" : query).matches;
+window.matchMedia = ((query: string) => {
+  const listeners = new Set<MediaListener>();
+  const list = {
+    media: query,
+    matches: evalQuery(query),
+    listeners,
+    addEventListener(type: string, listener: MediaListener) { if (type === "change") listeners.add(listener); },
+    removeEventListener(type: string, listener: MediaListener) { if (type === "change") listeners.delete(listener); },
+  };
+  mediaLists.add(list);
+  return list as unknown as MediaQueryList;
+}) as typeof window.matchMedia;
+function resizeWindow(width: number, height: number) {
+  window.happyDOM.setWindowSize({ width, height });
+  for (const list of mediaLists) {
+    const next = evalQuery(list.media);
+    if (next !== list.matches) {
+      list.matches = next;
+      for (const listener of list.listeners) listener({ matches: next, media: list.media });
+    }
+  }
+}
 const src = fileURLToPath(new URL("../src/", import.meta.url));
 const bundle = await buildOnce({
   configFile: false, logLevel: "silent", define: { "process.env.NODE_ENV": '"development"' },
@@ -67,7 +92,7 @@ function boundaries() {
   globalThis.fetch = (url, init) => { const result = deferred<Response>(); uploads.push({ url, init, ...result }); return result.promise; };
 }
 beforeEach(async () => {
-  window.happyDOM.setWindowSize({ width: 390, height: 844 });
+  resizeWindow(390, 844);
   localStorage.clear(); sends = []; uploads = []; createdUrls = []; revokedUrls = [];
   URL.createObjectURL = () => { const url = `blob:draft-${serial}-${createdUrls.length}`; createdUrls.push(url); return url; };
   URL.revokeObjectURL = (url) => revokedUrls.push(url);
@@ -75,7 +100,7 @@ beforeEach(async () => {
   runtime = await load(); boundaries();
   host = document.createElement("main"); document.body.append(host); root = runtime.createRoot(host);
 });
-afterEach(async () => { await runtime.act(async () => root.unmount()); document.body.replaceChildren(); delete (window as SpeechWindow).SpeechRecognition; });
+afterEach(async () => { await runtime.act(async () => root.unmount()); mediaLists.clear(); document.body.replaceChildren(); delete (window as SpeechWindow).SpeechRecognition; });
 after(async () => {
   URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke;
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
@@ -550,4 +575,43 @@ test("attachment inputs avoid hidden, click before closing the menu, and remount
   await finishUpload(2);
   assert.equal(attachments().length, 3);
   assert.notEqual(findInput("Photo library"), secondLibraryInput, "Photo library input remounts after pick following cancel");
+});
+
+test("resizing from mobile to wide or updating drafts while a modal stays open never steals focus behind the dialog", async () => {
+  await render({ threadId: "child" });
+  assert.equal(textarea().readOnly, true);
+
+  // Open a modal dialog (e.g. full-screen ComputerOverlay) and focus a control inside it.
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  const modalButton = document.createElement("button");
+  modalButton.textContent = "Back to conversation";
+  dialog.append(modalButton);
+  document.body.append(dialog);
+  modalButton.focus();
+  assert.equal(document.activeElement, modalButton);
+
+  // Resize live from mobile (390px) to wide (1280px) while the modal remains open.
+  await runtime.act(async () => { resizeWindow(1280, 900); });
+  assert.equal(textarea().readOnly, false, "desktop readOnly unlocks cleanly");
+  assert.equal(document.activeElement, modalButton, "focus.onEntry on resize does not steal focus behind the modal");
+
+  // Updating the active draft (thread switch) behind the open modal must also leave focus inside the modal.
+  await render({ threadId: bot.mainThreadId });
+  assert.equal(document.activeElement, modalButton, "draft update behind a DOM modal does not steal focus");
+
+  // Store-backed dialog (even before its lazy modal mounts in the DOM) also blocks composer focus on draft change.
+  dialog.remove();
+  const outsideButton = document.createElement("button");
+  document.body.append(outsideButton);
+  outsideButton.focus();
+  runtime.useApp.setState({ dialog: { kind: "computer", slug: bot.slug } });
+  await render({ threadId: "child" });
+  assert.equal(document.activeElement, outsideButton, "store dialog blocks focus on draft updates");
+
+  // Once the modal is closed, normal desktop thread entry focuses the composer again.
+  runtime.useApp.setState({ dialog: null });
+  await render({ threadId: bot.mainThreadId });
+  assert.equal(document.activeElement, textarea(), "desktop entry focuses the composer once no modal is open");
 });

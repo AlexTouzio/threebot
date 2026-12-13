@@ -1,0 +1,70 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.android.application' version '9.2.1'
+}
+
+def appVersion = new JsonSlurper().parse(file('../../package.json')).version
+def parts = appVersion.split('-')[0].tokenize('.').collect { it.toInteger() }
+
+android {
+    namespace = 'dev.threebot.mobile'
+    compileSdk = 36
+    defaultConfig {
+        applicationId = 'dev.threebot.mobile'
+        minSdk = 26
+        targetSdk = 36
+        versionName = appVersion
+        versionCode = parts[0] * 10000000 + parts[1] * 10000 + parts[2]
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix = '.debug'
+            manifestPlaceholders = [cleartext: "true", appName: "Threebot Dev"]
+        }
+        release {
+            manifestPlaceholders = [cleartext: "false", appName: "Threebot"]
+        }
+    }
+    buildFeatures { buildConfig = true }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    sourceSets.main.res.srcDir(layout.buildDirectory.dir('launcher').get().asFile)
+}
+
+// Reuse the same artwork as the web install. The release variant is unsigned until
+// the maintainer signs it with apksigner outside this project.
+tasks.register('launcherIcon', Copy) {
+    from('../../web/public') { include 'icon-maskable-512.png'; rename { 'threebot.png' } }
+    into(layout.buildDirectory.dir('launcher/drawable-nodpi'))
+}
+tasks.named('preBuild').configure { dependsOn 'launcherIcon' }
+
+// Rules and contract tests on the plain JDK (no device, emulator or network): navigation policy,
+// gateway origin, /api/bots, the native HTTP client and page rules. Every build runs them first.
+def coreClasses = ['Gateway', 'Policy', 'Json', 'Bots', 'GatewayHttp', 'Page', 'ShareState']
+def compileCoreTests = tasks.register('compileCoreTests', JavaCompile) {
+    source = files(coreClasses.collect { "src/main/java/dev/threebot/mobile/${it}.java" }) + fileTree('tests') { include '**/*.java' }
+    classpath = files()
+    destinationDirectory = layout.buildDirectory.dir('coreTests')
+    options.release = 17
+    options.encoding = 'UTF-8'
+    sourceCompatibility = '17'
+    targetCompatibility = '17'
+}
+def coreTestRuns = ['GatewayTest', 'CoreTest'].collect { name ->
+    tasks.register("run${name}", JavaExec) {
+        dependsOn compileCoreTests
+        classpath = files(layout.buildDirectory.dir('coreTests'))
+        mainClass = "dev.threebot.mobile.${name}"
+        jvmArgs '-ea'
+    }
+}
+tasks.register('coreTest') {
+    group = 'verification'
+    description = 'Runs the JDK-only rule and contract tests.'
+    dependsOn coreTestRuns
+}
+tasks.named('preBuild').configure { dependsOn 'coreTest' }

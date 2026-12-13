@@ -68,6 +68,8 @@ import { createClusterPeerRoutes, createMachineRoutes } from "./routes/machines.
 import { createMcpRoutes } from "./routes/mcp.mts";
 import { createOAuthProxyRoutes } from "./routes/oauth-proxy.mts";
 import { createProfileRoutes } from "./routes/profiles.mts";
+import { createReviewedActions } from "./reviewed-actions.mts";
+import { createReviewRoutes, reviewTools } from "./routes/reviewed-actions.mts";
 import { createPushRoutes } from "./routes/push.mts";
 import { createReadAloudRoutes } from "./routes/read-aloud.mts";
 import { createGatewayRooms } from "./routes/rooms.mts";
@@ -421,10 +423,14 @@ const feedbackService = createFeedbackService({
 });
 const feedbackTools = createFeedbackTools({ service: feedbackService, log: (line) => console.log(line) });
 const feedbackRoutes = createFeedbackRoutes({ service: feedbackService, send, readBody, requireJson });
+const actions = createReviewedActions({
+  db, pool: environmentPool, listBots: botWorkspace.listBots, changed: (source) => events.emit("drafts", source),
+});
+const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
   appDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
-  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, recordAudit,
+  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });
 
 const serveStatic = createStaticServer(cfg.staticDir);
@@ -787,6 +793,7 @@ const setupRoutes = createSetupRoutes({
 // ---------- HTTP server & WebSocket upgrades ----------
 const authenticatedHandlers = [
   machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
+  reviewRoutes.handle,
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle,

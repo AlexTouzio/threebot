@@ -94,17 +94,38 @@ async function tracked<T>(id: T3FeatureId, work: () => Promise<T>): Promise<T> {
 
 // ---------- shapes (as the gateway answers them) ----------
 
+/** `auto`: T3 finishes the step by itself (no "I've signed in" button). `consent`: accept before opening the page. */
 export type ProviderAuthStep =
-  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean }
-  | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null }
+  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; consent?: boolean; auto?: true }
+  | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null; auto?: true }
   | { kind: "api-key"; label: string; helpUrl: string | null }
+  | { kind: "credentials"; fields: Array<{ name: string; label: string; secret: boolean }> }
+  | { kind: "terminal"; output: string; url: string | null }
   | { kind: "progress"; message: string }
   | { kind: "done"; account: string | null }
   | { kind: "error"; message: string };
 export type ProviderAuthStatus = "starting" | "waiting" | "verifying" | "signed-in" | "failed" | "cancelled";
-export type ProviderAuthSession = { id: string; provider: string; status: ProviderAuthStatus; step: ProviderAuthStep | null; error: string | null; updatedAt: number };
+export type ProviderAuthMethod = { id: string; name: string; type: "agent" | "terminal" | "credentials" };
+export type ProviderAuthSession = {
+  id: string;
+  provider: string;
+  /** The T3 provider instance (account) being signed in. Older gateways leave it out. */
+  instanceId?: string;
+  status: ProviderAuthStatus;
+  step: ProviderAuthStep | null;
+  error: string | null;
+  methods?: ProviderAuthMethod[];
+  updatedAt: number;
+};
 export type ProviderCliFallback = { provider: string; install: string | null; signIn: string | null; note: string };
-export type AuthStart = { supported: true; session: ProviderAuthSession } | { supported: false; fallback: ProviderCliFallback };
+/** `reason: "provider"`: T3 can sign in, just not to this provider or account, so the manual steps show. */
+export type AuthStart = { supported: true; session: ProviderAuthSession } | { supported: false; fallback: ProviderCliFallback; reason?: "provider"; message?: string };
+export type AuthStartOptions = { instanceId?: string; methodId?: string; method?: string };
+/** Whether this page runs on T3's own machine, so a provider's localhost callback can reach it. */
+export function browserIsLocal(hostname: string = typeof location === "object" ? location.hostname : ""): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
 export type InstallableProvider = { provider: string; label: string; installed: boolean; signedIn: boolean; authMethods: string[] };
 export type ProviderUsageLimit = { instanceId: string; label: string; window: string; used: number | null; limit: number | null; fraction: number | null; resetsAt: string | null; resetCredits: number };
 export type GuestShareLink = { id: string; threadId: string; url: string; mode: "read-only" | "moderated"; expiresAt: string | null };
@@ -168,9 +189,24 @@ type Maybe<K extends string, T> = { supported: boolean } & { [key in K]: T | nul
 export const t3Extensions = {
   installable: () => tracked("providerInstall", () => extensionRequest<Maybe<"providers", InstallableProvider[]>>("/api/t3/providers/install")),
   install: (provider: string) => tracked("providerInstall", () => extensionRequest<{ supported: boolean; install?: { id: string; status: string; message: string | null }; fallback?: ProviderCliFallback }>("/api/t3/providers/install", json("POST", { provider }))),
-  authStart: (provider: string, method?: string) => tracked("providerAuth", () => extensionRequest<AuthStart>("/api/t3/providers/auth/start", json("POST", { provider, ...(method ? { method } : {}) }))),
+  /** A missing provider or account at T3 (`reason: "provider"`) says nothing about T3 having sign-in. */
+  authStart: async (provider: string, options: AuthStartOptions | string = {}) => {
+    const { instanceId, methodId, method } = typeof options === "string" ? { method: options } as AuthStartOptions : options;
+    const send = () => extensionRequest<AuthStart>("/api/t3/providers/auth/start", json("POST", {
+      provider, ...(instanceId ? { instanceId } : {}), ...(methodId ? { methodId } : {}), ...(method ? { method } : {}), local: browserIsLocal(),
+    }));
+    const answer = await send().catch((error: unknown) => {
+      if (error instanceof ExtensionError && error.unsupported) noteFeature("providerAuth", "unsupported");
+      throw error;
+    });
+    if (!("reason" in answer) || answer.reason !== "provider") noteFeature("providerAuth", answer.supported ? "supported" : "unsupported");
+    return answer;
+  },
   authGet: (id: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}`),
-  authRespond: (id: string, value: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/respond`, json("POST", { value })),
+  /** A key, code or terminal line (`string`), or named credential values. */
+  authRespond: (id: string, answer: string | Record<string, string>) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/respond`, json("POST", typeof answer === "string" ? { value: answer } : { values: answer })),
+  /** Accept (or decline) T3's browser step before the sign-in page opens. */
+  authConsent: (id: string, action: "accept" | "decline" = "accept") => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/respond`, json("POST", { action })),
   authComplete: (id: string, callbackUrl?: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/complete`, json("POST", callbackUrl ? { callbackUrl } : {})),
   authCancel: (id: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/cancel`, json("POST", {})),
   mcpGateway: () => tracked("mcpGateway", () => extensionRequest<{ supported: boolean; enabled: boolean }>("/api/t3/mcp-gateway")),

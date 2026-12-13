@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setup_title">Connect to Threebot</string>
+    <string name="setup_message">Enter your Threebot gateway address, like bot.example.com.</string>
+    <string name="setup_hint" translatable="false">bot.example.com</string>
+    <string name="setup_connect">Connect</string>
+    <string name="setup_checking">Checking…</string>
+    <string name="setup_anyway">Use this address anyway</string>
+    <string name="error_invalid">Enter an https:// address, like bot.example.com.</string>
+    <string name="error_not_threebot">That address answered, but it isn’t a Threebot gateway.</string>
+    <string name="error_unreachable">Couldn’t reach %1$s right now. Check the address and your connection, or use it anyway.</string>
+    <string name="failure_offline_title">You’re offline</string>
+    <string name="failure_offline">Threebot will reload when you’re back online.</string>
+    <string name="failure_title">Can’t reach Threebot</string>
+    <string name="failure_unreachable">%1$s isn’t answering. Check your connection, VPN or Tailscale, then try again.</string>
+    <string name="failure_ssl">The security certificate of %1$s isn’t trusted, so the page wasn’t loaded.</string>
+    <string name="failure_other">%1$s couldn’t be loaded.</string>
+    <string name="retry">Try again</string>
+    <string name="change_server">Change server</string>
+    <string name="forget_server">Forget server</string>
+    <string name="forget_title">Forget %1$s?</string>
+    <string name="forget_message">This removes the address and signs this app out. Your Bots stay on the gateway.</string>
+    <string name="forget_confirm">Forget</string>
+    <string name="open_browser">Open in browser</string>
+    <string name="reload">Reload</string>
+    <string name="more">More</string>
+    <string name="bots_title">Bots</string>
+    <string name="bots_search">Search Bots</string>
+    <string name="bots_loading">Loading Bots…</string>
+    <string name="bots_signed_out">Sign in on the Threebot page, then open this list again.</string>
+    <string name="bots_failed">Couldn’t load your Bots.</string>
+    <string name="bots_empty">No Bots yet.</string>
+    <string name="bots_no_match">No Bots match “%1$s”.</string>
+    <string name="bots_hidden">Hidden</string>
+    <string name="bots_current">Open</string>
+    <string name="bots_handle">Bots and settings</string>
+    <string name="share_link">Share link</string>
+    <string name="notifications">Notifications</string>
+    <string name="notifications_note">Android shows Threebot notifications through its web app, not through this app. To get them, open Threebot in Chrome, install it to your Home screen, sign in and turn on notifications. Both show the same Bots.</string>
+    <string name="about_version">Threebot %1$s</string>
+    <string name="share_title">Share to Threebot</string>
+    <string name="share_message">Send this text to %1$s?</string>
+    <string name="share_send">Share</string>
+    <string name="share_sign_in">Sign in to Threebot. The text will be shared once you’re signed in.</string>
+    <string name="share_done">Shared to Threebot.</string>
+    <string name="share_failed">Threebot couldn’t take the shared text.</string>
+    <string name="share_no_answer">Threebot didn’t answer. The gateway may need an update.</string>
+    <string name="share_empty">There’s no text to share.</string>
+    <string name="copy_text">Copy text</string>
+    <string name="copied">Copied.</string>
+    <string name="download_started">Downloading %1$s</string>
+    <string name="download_failed">The download couldn’t start.</string>
+    <string name="download_unsupported">This file can’t be saved from the app. Open Threebot in your browser to save it.</string>
+    <string name="no_app">No app on this device can open this link.</string>
+    <string name="mic_denied">Microphone access is off for Threebot. Turn it on in Android Settings to use voice.</string>
+    <string name="picker_failed">No app on this device can pick files.</string>
+</resources>

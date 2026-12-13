@@ -1,6 +1,6 @@
 # Mobile Setup — Android
 
-Install Threebot as a Chrome WebAPK on Android for native app-drawer integration, rich push notifications with Bot avatars, camera/photo/file attachments, and direct Android Share Sheet support.
+Install Threebot as a Chrome WebAPK on Android for native app-drawer integration, rich push notifications with Bot avatars, camera/photo/file attachments, and direct Android Share Sheet support. A native Android app is also in early beta for testers (see [Section 6](#6-native-android-app-beta)). For everyday use, start with the WebAPK below.
 
 New to using T3 Code from your phone? Start with [Use T3 Code from your phone](phone-access.md) for the short version and how to pick a link.
 
@@ -58,3 +58,57 @@ Supported shared file types include images, videos, audio, plain text, PDFs, JSO
 - **Tailscale (`*.ts.net`):** Install the Tailscale Android app, sign in to your tailnet, and enable the VPN toggle. Open `https://<machine>.<tailnet>.ts.net` (or your `svc:threebot` failover address) in Chrome and install the WebAPK. Tailscale Serve authenticates your account automatically.
 - **Cloudflare Access:** Sign in with Google inside Chrome or the WebAPK. Set a long session duration (e.g., 1 month) in Cloudflare Zero Trust to avoid frequent re-authentication.
 - **MCP OAuth PKCE on Android:** When signing in to an OAuth MCP server (Claude/Codex) from Android, approving in Chrome redirects to `http://127.0.0.1:<port>/...` and shows **This site can't be reached** (expected, since the callback server lives on your T3 Code host). Copy the full failed URL from Chrome's address bar, switch back to Threebot's sign-in dialog, paste it, and submit to finish the PKCE exchange securely on the host.
+
+## 6. Native Android App (Beta)
+
+The beta app opens your Threebot gateway in its own window, with the same Bots and web app you use in Chrome plus a few native touches. It needs Android 8.0 or newer. Most people should stay with the Chrome WebAPK from Section 1 and try the beta only to help test it.
+
+> **Beta status:** There is no Google Play release and no ready-to-install public APK. You can install a debug build from CI or build the app yourself. Release builds come out unsigned, and Android will not install them until a maintainer signs them.
+
+### What the Native App Covers
+
+- **Connect once.** Enter your gateway address. The app checks that it is a Threebot gateway before saving it and accepts only `https://` addresses. If the gateway is offline or Tailscale is off, tap **Use this address anyway**.
+- **Switch Bots.** Tap or swipe the slim handle on the right edge to open the Bot list. It uses your existing sign-in. Your main and pinned Bots come first, and search also finds hidden Bots. Long-press a Bot to share its link.
+- **Menu.** The **⋮** menu in the Bot list has **Share link**, **Reload**, **Open in browser**, **Notifications**, **Change server** and **Forget server**. Forget server signs the app out and removes the saved address. Your Bots stay on the gateway.
+- **App links.** `threebot://open` opens your gateway and `threebot://open?bot=<slug>` opens a Bot's chat. A link never switches you to a different gateway.
+- **Share text from other apps.** Share text or a link to **Threebot**, confirm the gateway, then pick a Bot in the usual share dialog. Nothing is sent until you tap **Send**. If the hand-off fails, the app offers **Copy text**.
+- **Attachments, voice and downloads.** **`+`** opens Android's file picker and camera, and photos taken this way stay out of your gallery. Voice input asks for microphone access the first time. Downloads from your gateway go to Android's Downloads.
+- **Stays inside Threebot.** Only your gateway and its sign-in pages open in the app. Other links open in their usual Android apps, and pages with an untrusted certificate are not loaded. The app reloads by itself when you are back online.
+
+### What the Chrome WebAPK Still Covers (and Fallback)
+
+Keep the Chrome WebAPK installed next to the beta app. Both use the same gateway and Bots, and the WebAPK still handles the following.
+
+- **Push notifications.** The beta app cannot receive background notifications. **⋮ → Notifications** explains this and opens Chrome.
+- **Sharing photos, videos and files.** The beta app accepts shared text and links only. Use the WebAPK share target from [Section 4](#4-android-share-target-share-to-a-bot) for files.
+- **Files created in the page.** Some files the web app builds on the fly cannot be saved from the beta app, which asks you to open Threebot in your browser instead.
+- **Google sign-in.** Google and some other providers block sign-in inside apps like this one, for example behind Cloudflare Access. Use Tailscale, a Cloudflare Access one-time PIN or GitHub login, or switch to Chrome.
+- **Quick switch.** Tap **⋮ → Open in browser**, or **Open in browser** on the connection error screen, to open the same page in Chrome.
+
+### Build, Test, and Install from Source
+
+#### Install a Debug Build from CI
+
+1. Open the [Mobile workflow](https://github.com/swk-tools/threebot/actions/workflows/mobile.yml) and pick a recent successful run. Downloading requires a GitHub sign-in, and files are kept for 14 days.
+2. Download the `android-debug-apk` artifact and unzip it to get `Threebot-debug.apk`.
+3. Open the APK on your phone. When Android asks, allow **Install unknown apps** for the app you opened it from.
+4. Open **Threebot Dev** and enter your gateway's `https://` address.
+
+The debug build installs as **Threebot Dev**, separate from any other Threebot app. It is meant for testing and lets a connected computer inspect its pages. If Android refuses to install a newer debug build over an older one, uninstall Threebot Dev first.
+
+The same run also has an `android-release-unsigned-apk` artifact containing `Threebot-release-unsigned.apk`. Android will not install it unsigned.
+
+#### Build Locally
+
+You need JDK 21, Android SDK 36 (`platforms;android-36`, `build-tools;36.0.0`, `platform-tools`) and Gradle 9.4.1. Run these from `mobile/android/`.
+
+```sh
+# Rule tests on the plain JDK (no device or network needed)
+gradle coreTest
+
+# Debug APK, unsigned Release APK and Android Lint
+gradle assembleDebug assembleRelease lintDebug
+```
+
+- **Debug APK** at `build/outputs/apk/debug/Threebot-debug.apk`. Install it on a USB-connected phone or an emulator with `adb install -r build/outputs/apk/debug/Threebot-debug.apk`. Debug builds also accept `http://127.0.0.1`, so after `adb reverse tcp:3780 tcp:3780` the app can reach a gateway running on your computer at `http://127.0.0.1:3780`.
+- **Unsigned Release APK** at `build/outputs/apk/release/Threebot-release-unsigned.apk`. It accepts only `https://` gateways and has to be signed before Android will install it.

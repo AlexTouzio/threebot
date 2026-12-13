@@ -1,5 +1,8 @@
 import type { ComponentPropsWithoutRef } from "react";
 import { Avatar } from "./Avatar";
+import { HandoffState } from "./HandoffState";
+import { botMainThreadKey } from "../lib/botThreads";
+import { threadTarget } from "../lib/t3";
 import { ChevronRight } from "lucide-react";
 import { botTextColor } from "../lib/character";
 import { botReferenceKey, openExchange, select, useApp } from "../store";
@@ -31,13 +34,16 @@ export function BotLink({ href, children, node, ...rest }: ComponentPropsWithout
  * A grouped Bot-to-Bot exchange in the transcript. One peer reads as a single button; several peers
  * keep one mention each, so no Bot is dropped from the summary.
  */
-export function BotEvent({ bots, count }: { bots: Bot[]; count: number }) {
+export function BotEvent({ bots, count, last }: { bots: Bot[]; count: number; last?: { threadId: string; id: string; direction: "sent" | "received" } }) {
   const first = bots[0];
   if (!first) return null;
   const messages = `${count} ${count === 1 ? "message" : "messages"}`;
   if (bots.length === 1) {
+    const peer = botMainThreadKey(first);
     return <div className="flex justify-center py-2"><button type="button" onClick={() => openExchange(botReferenceKey(first))} aria-label={`Open ${messages} with ${first.name}`} className={`flex min-h-11 items-center gap-2 rounded-full px-3 text-[12.5px] text-muted hover:bg-hover ${MENTION_FOCUS}`}>
-      <Avatar shape={first.shape} color={first.color} picture={first.avatarImage} petdex={first.avatarPetdex} size={20} /><span>{messages} with {first.name}</span><ChevronRight size={15} aria-hidden="true" />
+      <Avatar shape={first.shape} color={first.color} picture={first.avatarImage} petdex={first.avatarPetdex} size={20} /><span>{messages} with {first.name}</span>
+      {peer && last && <HandoffState compact id={last.id} recipient={last.direction === "sent" ? peer : last.threadId} sender={last.direction === "sent" ? threadTarget(last.threadId).threadId : first.mainThreadId!} />}
+      <ChevronRight size={15} aria-hidden="true" />
     </button></div>;
   }
   return <div className="bot-event fade-up flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 px-2 py-2 text-center text-[12.5px] text-muted">

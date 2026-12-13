@@ -19,7 +19,7 @@ When T3 Code supports project-scoped MCP settings (`projectSettingsOverrides[pro
 | Pi | `.pi/mcp.json` (project), after project trust | Automatic, written by the gateway |
 | Antigravity | T3's Antigravity profile `mcp_config.json` (host), through the stdio bridge | Automatic, written by the gateway |
 
-All harnesses receive the `bot` server — Vault (`vault_*`), Memory (`memory_search`), Routine Progress (`routine_progress_*`), Local Docs (`threebot_docs`), and Projects (`projects_*` when enabled) — plus `executor` when configured. Memory editing itself needs no MCP tools: the Bot edits its Markdown files, and the snapshot in `AGENTS.md` works in every harness.
+All harnesses receive the `bot` server — Vault (`vault_*`), Memory (`memory_search`), Routine Progress (`routine_progress_*`), Local Docs (`threebot_docs`), Reviewed Drafts (`threebot_propose_message`), and Projects (`projects_*` when enabled) — plus `executor` when configured. Memory editing itself needs no MCP tools: the Bot edits its Markdown files, and the snapshot in `AGENTS.md` works in every harness.
 
 Global provider files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.codex/config.toml`) are not mutated by default; see [SANDBOX.md](SANDBOX.md) for workspace-scoped defaults and `THREEBOT_ALLOW_GLOBAL_CONFIG=1`.
 
@@ -74,9 +74,9 @@ load (`.pi/…`, `.gemini/…`, Antigravity's own), a name Threebot also manages
 switch), a skill whose declared name differs from its folder, a Bot whose project is shared with
 another Bot, adopted from an existing project or placed on another machine, and older T3 Code. If a
 setting was saved before a name's copies changed and its row became read only, the row offers only
-**Inherit**, which clears the setting. Threebot writes the project entry one change at a time,
-together with the Bot's own MCP servers and your per-Bot MCP switches, so one change never undoes
-another. This builds on the per-Bot effective list and **Managed** switches from #342 by @warhammered.
+**Inherit**, which clears the setting. Threebot saves skill and MCP changes one at a time for each
+project. If you also edit the same project in T3 Code at the same moment, one save can overwrite
+the other. This builds on the per-Bot effective list and **Managed** switches from #342 by @warhammered.
 
 The shared library is validated exactly like a Bot's own canonical folder (no links, size and depth
 limits, valid slugs). A Bot's own `.bot/skills/<slug>/` always wins over a shared copy of the same

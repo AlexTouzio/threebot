@@ -36,13 +36,47 @@ export function safeUrl(value: unknown): string | null {
 
 // ---------- provider auth ----------
 
+/**
+ * One thing the sign-in asks of the user. `auto` marks a step T3 finishes by itself (current T3 Code polls
+ * the provider), so the app shows no "I've signed in" button; `consent` asks the app to accept the browser
+ * interaction before it opens the page.
+ */
 export type ProviderAuthStep =
-  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean }
-  | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null }
+  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; consent?: boolean; auto?: true }
+  | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null; auto?: true }
   | { kind: "api-key"; label: string; helpUrl: string | null }
+  | { kind: "credentials"; fields: Array<{ name: string; label: string; secret: boolean }> }
+  | { kind: "terminal"; output: string; url: string | null }
   | { kind: "progress"; message: string }
   | { kind: "done"; account: string | null }
   | { kind: "error"; message: string };
+
+/**
+ * Text from T3 or a provider that is about to reach the app or a log: links, long token-like runs and
+ * control characters are taken out, so a failure can never echo a code, callback URL or key.
+ */
+export function safeAuthMessage(value: unknown, max = 300): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/https?:\/\/\S+/gi, "[link]")
+    .replace(/[A-Za-z0-9._~+/=-]{32,}/g, "[hidden]")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+/** A sign-in terminal's transcript as plain text: escape sequences out, the last few thousand characters kept. */
+export function cleanTerminalOutput(value: unknown, max = 4000): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b[@-Z\\-_]/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+    .slice(-max);
+}
 
 /** One step as T3 sends it, checked. Unknown kinds and unsafe links read as null. */
 export function readAuthStep(raw: unknown): ProviderAuthStep | null {
@@ -60,7 +94,145 @@ export function readAuthStep(raw: unknown): ProviderAuthStep | null {
   if (kind === "api-key" || kind === "apikey") return { kind: "api-key", label: str(raw.label, 120) || "API key", helpUrl: safeUrl(raw.helpUrl) };
   if (kind === "progress" || kind === "pending") return { kind: "progress", message: str(raw.message, 300) || "Checking…" };
   if (kind === "done" || kind === "completed" || kind === "signed-in") return { kind: "done", account: optStr(raw.account, 200) };
-  if (kind === "error" || kind === "failed") return { kind: "error", message: str(raw.message, 300) || "The sign-in didn't finish." };
+  if (kind === "error" || kind === "failed") return { kind: "error", message: safeAuthMessage(raw.message) || "The sign-in didn't finish." };
+  return null;
+}
+
+// T3 Code 0.1.15+ (`packages/contracts/src/providerSetup.ts`): sign-in is per provider *instance*. `start`
+// answers a `ProviderAuthState` with a `phase` and a `flowId`; what the user must do arrives as an
+// `interaction` (usually over `provider.auth.subscribe`), and `respond`/`complete`/`cancel` name the
+// instance, flow and interaction. The older shape (`sessionId` + `step`) is still read for earlier builds.
+
+export type T3AuthPhase = "idle" | "starting" | "waiting" | "verifying" | "succeeded" | "failed" | "cancelled";
+const T3_AUTH_PHASES = new Set<string>(["idle", "starting", "waiting", "verifying", "succeeded", "failed", "cancelled"]);
+export type ProviderAuthMethodView = { id: string; name: string; type: "agent" | "terminal" | "credentials" };
+/** What Threebot keeps of T3's current interaction: enough to answer it, nothing the user typed. */
+export type ProviderAuthInteractionRef = { id: string; type: "browser" | "deviceCode" | "terminal" | "credentials"; fields: string[]; acceptsCallback: boolean };
+export type T3AuthStateView = {
+  instanceId: string;
+  flowId: string | null;
+  phase: T3AuthPhase;
+  step: ProviderAuthStep | null;
+  interaction: ProviderAuthInteractionRef | null;
+  methods: ProviderAuthMethodView[];
+};
+export type ProviderAuthReply =
+  | { shape: "legacy"; sessionId: string | null; step: ProviderAuthStep | null }
+  | { shape: "instance"; state: T3AuthStateView };
+export type ProviderAuthStartInput = { provider: string; instanceId?: string; method?: string; methodId?: string; callbackMode?: "server" | "client" };
+/** Which sign-in at T3 a call is about. */
+export type ProviderAuthTarget =
+  | { shape: "legacy"; sessionId: string }
+  | { shape: "instance"; instanceId: string; flowId: string; interactionId?: string };
+/** An answer to T3's current interaction, in `ProviderAuthResponse` form. */
+export type ProviderAuthAnswer =
+  | { type: "browser"; action: "accept" | "decline" }
+  | { type: "terminal"; data: string }
+  | { type: "credentials"; values: Record<string, string> };
+
+/** Whether an answer is T3's instance-based `ProviderAuthState` rather than the older step shape. */
+export const isT3AuthState = (raw: unknown): raw is Record<string, unknown> =>
+  isRecord(raw) && typeof raw.phase === "string" && T3_AUTH_PHASES.has(raw.phase) && ("flowId" in raw || "instanceId" in raw);
+
+const setupId = (value: unknown) => {
+  const id = typeof value === "string" ? value.trim() : "";
+  return id && id.length <= 128 ? id : null;
+};
+
+function readInteraction(raw: unknown, expiresAt: string | null): { ref: ProviderAuthInteractionRef; step: ProviderAuthStep } | null {
+  if (!isRecord(raw)) return null;
+  const id = setupId(raw.id);
+  if (!id) return null;
+  if (raw.type === "browser") {
+    const authorizationUrl = safeUrl(raw.url);
+    if (!authorizationUrl) return null;
+    const acceptsCallback = raw.acceptsCallback === true;
+    return {
+      ref: { id, type: "browser", fields: [], acceptsCallback },
+      step: { kind: "oauth", authorizationUrl, pasteCallback: acceptsCallback, consent: raw.requiresConsent === true, auto: true },
+    };
+  }
+  if (raw.type === "deviceCode") {
+    const verificationUri = safeUrl(raw.url);
+    const userCode = str(raw.userCode, 256).trim();
+    if (!verificationUri || !userCode) return null;
+    return { ref: { id, type: "deviceCode", fields: [], acceptsCallback: false }, step: { kind: "device-code", userCode, verificationUri, expiresAt, auto: true } };
+  }
+  if (raw.type === "terminal") {
+    const text = typeof raw.output === "string" ? raw.output : "";
+    const output = cleanTerminalOutput(text);
+    const url = safeUrl(output.match(/https?:\/\/[^\s"'<>]+/i)?.[0]);
+    return { ref: { id, type: "terminal", fields: [], acceptsCallback: false }, step: { kind: "terminal", output, url } };
+  }
+  if (raw.type === "credentials") {
+    const fields = list(raw.fields, "fields").flatMap((field) => {
+      if (!isRecord(field)) return [];
+      const name = setupId(field.name);
+      return name ? [{ name, label: str(field.label, 120).trim() || name, secret: field.secret !== false }] : [];
+    }).slice(0, 16);
+    if (!fields.length) return null;
+    return { ref: { id, type: "credentials", fields: fields.map((field) => field.name), acceptsCallback: false }, step: { kind: "credentials", fields } };
+  }
+  return null;
+}
+
+/** T3's `ProviderAuthState`, checked and turned into the step the app renders. Null when it isn't one. */
+export function readT3AuthState(raw: unknown, instanceId = ""): T3AuthStateView | null {
+  if (!isT3AuthState(raw)) return null;
+  const phase = raw.phase as T3AuthPhase;
+  const methods = list(raw.methods, "methods").flatMap((method): ProviderAuthMethodView[] => {
+    if (!isRecord(method)) return [];
+    const id = setupId(method.id);
+    const type = method.type === "agent" || method.type === "terminal" || method.type === "credentials" ? method.type : null;
+    return id && type ? [{ id, name: str(method.name, 120).trim() || id, type }] : [];
+  }).slice(0, 32);
+  const expiresAt = optStr(raw.expiresAt, 64);
+  const interaction = phase === "waiting" ? readInteraction(raw.interaction, expiresAt) : null;
+  const message = safeAuthMessage(raw.message);
+  let step: ProviderAuthStep | null = null;
+  if (phase === "succeeded") {
+    // Name the account only when T3 lists exactly one: with several, the newest isn't marked.
+    const emails = list(raw.methods, "methods").flatMap((method) => isRecord(method) && typeof method.accountEmail === "string" && method.accountEmail ? [method.accountEmail.slice(0, 200)] : []);
+    step = { kind: "done", account: emails.length === 1 ? emails[0] : null };
+  } else if (phase === "failed") step = { kind: "error", message: message || "The sign-in didn't finish." };
+  else if (phase === "starting") step = { kind: "progress", message: message || "Starting sign-in…" };
+  else if (phase === "verifying") step = { kind: "progress", message: message || "Checking the sign-in…" };
+  else if (phase === "waiting") {
+    const url = safeUrl(raw.authorizationUrl);
+    step = interaction?.step
+      ?? (url ? { kind: "oauth", authorizationUrl: url, pasteCallback: false, auto: true } : { kind: "progress", message: message || "Waiting for the provider…" });
+  }
+  return {
+    instanceId: setupId(raw.instanceId) ?? instanceId,
+    flowId: setupId(raw.flowId),
+    phase,
+    step,
+    interaction: interaction?.ref ?? null,
+    methods,
+  };
+}
+
+/**
+ * The text of T3's `ProviderSetupError` inside an RPC failure (its `detail` is safe by contract, and
+ * cleaned again here), or null for any other failure.
+ */
+export function providerSetupErrorDetail(error: unknown, depth = 0): string | null {
+  if (depth > 6 || !error || typeof error !== "object") return null;
+  if (Array.isArray(error)) {
+    for (const item of error) { const found = providerSetupErrorDetail(item, depth + 1); if (found) return found; }
+    return null;
+  }
+  const record = error as Record<string, unknown>;
+  if (record._tag === "ProviderSetupError" && typeof record.detail === "string") return safeAuthMessage(record.detail) || null;
+  for (const key of ["cause", "error", "defect"] as const) {
+    const found = providerSetupErrorDetail(record[key], depth + 1);
+    if (found) return found;
+  }
+  if (depth === 0 && error instanceof Error) {
+    // server/t3rpc.mts puts a failed cause in the message as JSON.
+    const match = /"_tag":"ProviderSetupError"[^}]*"detail":"((?:[^"\\]|\\.)*)"/.exec(error.message) ?? /"detail":"((?:[^"\\]|\\.)*)"[^}]*"_tag":"ProviderSetupError"/.exec(error.message);
+    if (match) { try { return safeAuthMessage(JSON.parse(`"${match[1]}"`)) || null; } catch { return null; } }
+  }
   return null;
 }
 
@@ -68,14 +240,19 @@ export type ProviderAuthStatus = "starting" | "waiting" | "verifying" | "signed-
 export type ProviderAuthSession = {
   id: string;
   provider: string;
+  /** The T3 provider instance (account) this sign-in is for. Equals `provider` on an older T3. */
+  instanceId: string;
   status: ProviderAuthStatus;
   step: ProviderAuthStep | null;
   error: string | null;
+  /** Sign-in methods T3 offers for this instance, so the app can retry with another one. */
+  methods: ProviderAuthMethodView[];
   updatedAt: number;
 };
 export type ProviderAuthEvent =
   | { type: "step"; step: ProviderAuthStep }
-  | { type: "respond" }
+  /** `keepWaiting`: the answer doesn't end the step (terminal input, browser consent). */
+  | { type: "respond"; keepWaiting?: boolean }
   | { type: "complete" }
   | { type: "fail"; message: string }
   | { type: "cancel" };
@@ -98,8 +275,11 @@ export function providerAuthTransition(session: ProviderAuthSession, event: Prov
       if (step.kind === "progress") return next({ status: "verifying", step });
       return next({ status: "waiting", step, error: null });
     }
-    case "respond":
-      return session.status === "waiting" && (session.step?.kind === "api-key" || session.step?.kind === "oauth") ? next({ status: "verifying" }) : session;
+    case "respond": {
+      const kind = session.step?.kind;
+      if (session.status !== "waiting" || !(kind === "api-key" || kind === "oauth" || kind === "credentials" || kind === "terminal")) return session;
+      return next({ status: event.keepWaiting ? "waiting" : "verifying" });
+    }
     case "complete":
       return session.status === "waiting" || session.status === "verifying" ? next({ status: "verifying" }) : session;
     case "fail":
@@ -291,29 +471,55 @@ export function createT3ExtendedRpc(options: T3ExtendedRpcOptions) {
     },
   };
 
+  /** Either answer shape, read: T3's instance state when it has a phase, else the older step. */
+  const readReply = (value: unknown, instanceId: string): ProviderAuthReply => {
+    const state = readT3AuthState(value, instanceId);
+    if (state) return { shape: "instance", state };
+    const record = isRecord(value) ? value : {};
+    return { shape: "legacy", sessionId: optStr(record.sessionId ?? record.id, 200), step: readAuthStep(record.step ?? record) };
+  };
+  const targetPayload = (target: ProviderAuthTarget) =>
+    target.shape === "instance" ? { instanceId: target.instanceId, flowId: target.flowId } : { sessionId: target.sessionId };
+
   const providerAuth = {
-    async start(provider: string, method?: string): Promise<{ sessionId: string | null; step: ProviderAuthStep | null }> {
-      const value = await guarded<unknown>("providerAuth", "provider.auth.start", { provider, ...(method ? { method } : {}) }, 30_000);
-      const record = isRecord(value) ? value : {};
-      return { sessionId: optStr(record.sessionId ?? record.id, 200), step: readAuthStep(record.step ?? record) };
+    /**
+     * Starts a sign-in. Sends both the current fields (`instanceId`, `methodId`, `callbackMode`) and the
+     * older ones (`provider`, `method`); each T3 build reads its own and ignores the rest.
+     */
+    async start(input: ProviderAuthStartInput): Promise<ProviderAuthReply> {
+      const instanceId = input.instanceId || input.provider;
+      const value = await guarded<unknown>("providerAuth", "provider.auth.start", {
+        instanceId,
+        provider: input.provider,
+        ...(input.methodId ? { methodId: input.methodId } : {}),
+        ...(input.method ? { method: input.method } : {}),
+        ...(input.callbackMode ? { callbackMode: input.callbackMode } : {}),
+      }, 30_000);
+      return readReply(value, instanceId);
     },
-    async respond(sessionId: string, value: string): Promise<ProviderAuthStep | null> {
-      const answer = await guarded<unknown>("providerAuth", "provider.auth.respond", { sessionId, value }, 30_000);
-      return readAuthStep(isRecord(answer) ? answer.step ?? answer : null);
+    async respond(target: ProviderAuthTarget, answer: ProviderAuthAnswer): Promise<ProviderAuthReply> {
+      const payload = target.shape === "instance"
+        ? { instanceId: target.instanceId, flowId: target.flowId, interactionId: target.interactionId ?? "", response: answer }
+        : { sessionId: target.sessionId, value: answer.type === "credentials" ? Object.values(answer.values)[0] ?? "" : answer.type === "terminal" ? answer.data : "" };
+      return readReply(await guarded<unknown>("providerAuth", "provider.auth.respond", payload, 30_000), target.shape === "instance" ? target.instanceId : "");
     },
-    async complete(sessionId: string, callbackUrl?: string): Promise<ProviderAuthStep | null> {
-      const answer = await guarded<unknown>("providerAuth", "provider.auth.complete", { sessionId, ...(callbackUrl ? { callbackUrl } : {}) }, 30_000);
-      return readAuthStep(isRecord(answer) ? answer.step ?? answer : null);
+    async complete(target: ProviderAuthTarget, callbackUrl?: string): Promise<ProviderAuthReply> {
+      const answer = await guarded<unknown>("providerAuth", "provider.auth.complete", { ...targetPayload(target), ...(callbackUrl ? { callbackUrl } : {}) }, 30_000);
+      return readReply(answer, target.shape === "instance" ? target.instanceId : "");
     },
-    async cancel(sessionId: string): Promise<void> {
-      await guarded("providerAuth", "provider.auth.cancel", { sessionId });
+    async cancel(target: ProviderAuthTarget): Promise<void> {
+      await guarded("providerAuth", "provider.auth.cancel", targetPayload(target));
     },
-    /** T3's live step updates, or null when this transport can't stream (the app polls instead). */
-    async subscribe(sessionId: string, onStep: (step: ProviderAuthStep) => void): Promise<T3StreamHandle | null> {
+    /**
+     * T3's live updates, or null when this transport can't stream. Current T3 streams every state of the
+     * instance; the caller keeps only its own flow.
+     */
+    async subscribe(target: ProviderAuthTarget, onReply: (reply: ProviderAuthReply) => void): Promise<T3StreamHandle | null> {
       if (!stream || cache.get("providerAuth") === "unsupported") return null;
-      return stream("provider.auth.subscribe", { sessionId }, (item) => {
-        const step = readAuthStep(isRecord(item) ? item.step ?? item : null);
-        if (step) onStep(step);
+      const payload = target.shape === "instance" ? { instanceId: target.instanceId } : { sessionId: target.sessionId };
+      return stream("provider.auth.subscribe", payload, (item) => {
+        const reply = readReply(item, target.shape === "instance" ? target.instanceId : "");
+        if (reply.shape === "instance" || reply.step) onReply(reply);
       }).catch(() => null);
     },
   };
@@ -476,14 +682,25 @@ export function cleanTags(tags: unknown): string[] {
   return [...out];
 }
 
+
 // ---------- provider auth sessions (server side) ----------
 
 export type ProviderAuthListener = (session: ProviderAuthSession) => void;
+/** What the app sends to answer a step: a typed value, named credential values, or a browser decision. */
+export type ProviderAuthUserAnswer = string | { value?: unknown; values?: unknown; action?: unknown };
+
+const INSTANCE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const METHOD_ID = /^[\w.:@-]{1,128}$/;
+const MANUAL_SETUP = /does not support sign-in|no longer available/i;
 
 /**
  * In-browser provider sign-ins the gateway is relaying. Each session follows `providerAuthTransition`;
  * listeners (the SSE relay) hear every change. A secret the user types (an API key) goes to T3 and is
  * never stored here, logged or sent back.
+ *
+ * Isolation: each session keeps its own T3 handle (an instance and flow on current T3, a session id on
+ * older builds). T3 streams every state of an instance, so updates for another flow are dropped, and a
+ * new sign-in for the same instance replaces the old session here instead of sharing it.
  */
 export function createProviderAuthSessions(input: {
   rpc: Pick<T3ExtendedRpc, "providerAuth">;
@@ -496,24 +713,13 @@ export function createProviderAuthSessions(input: {
   const now = input.now ?? Date.now;
   const ttlMs = input.ttlMs ?? 15 * 60_000;
   const maxSessions = input.maxSessions ?? 20;
-  const sessions = new Map<string, { session: ProviderAuthSession; t3Id: string | null; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null }>();
+  type Entry = { session: ProviderAuthSession; target: ProviderAuthTarget | null; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null };
+  const sessions = new Map<string, Entry>();
 
   function sweep() {
     for (const [id, entry] of sessions) {
       if (now() - entry.session.updatedAt > ttlMs) { entry.stream?.cancel(); sessions.delete(id); }
     }
-  }
-
-  function apply(id: string, event: ProviderAuthEvent): ProviderAuthSession {
-    const entry = sessions.get(id);
-    if (!entry) throw failure("That sign-in has ended. Start again.", 404);
-    const next = providerAuthTransition(entry.session, event, now());
-    if (next !== entry.session) {
-      entry.session = next;
-      for (const listener of entry.listeners) { try { listener(next); } catch { /* a closed stream */ } }
-      if (isAuthFinished(next.status)) { entry.stream?.cancel(); entry.stream = null; }
-    }
-    return next;
   }
 
   function entryOf(id: string) {
@@ -522,58 +728,182 @@ export function createProviderAuthSessions(input: {
     return entry;
   }
 
-  async function start(provider: string, method?: string): Promise<ProviderAuthSession> {
+  function publish(entry: Entry, next: ProviderAuthSession) {
+    entry.session = next;
+    for (const listener of entry.listeners) { try { listener(next); } catch { /* a closed stream */ } }
+    if (isAuthFinished(next.status)) { entry.stream?.cancel(); entry.stream = null; }
+  }
+
+  function apply(id: string, event: ProviderAuthEvent): ProviderAuthSession {
+    const entry = entryOf(id);
+    const before = entry.session;
+    const next = providerAuthTransition(before, event, now());
+    if (next === before) return before;
+    // T3 repeats its state (a subscription opens with it): an identical step is no change.
+    if (event.type === "step" && next.status === before.status && next.error === before.error && JSON.stringify(event.step) === JSON.stringify(before.step)) return before;
+    publish(entry, next);
+    return next;
+  }
+
+  /** One answer from T3, either shape, applied to the session it belongs to. */
+  function applyReply(id: string, reply: ProviderAuthReply): ProviderAuthSession {
+    const entry = entryOf(id);
+    if (reply.shape === "legacy") return reply.step ? apply(id, { type: "step", step: reply.step }) : entry.session;
+    const { state } = reply;
+    const target = entry.target;
+    if (target?.shape !== "instance" || state.flowId !== target.flowId) return entry.session;
+    entry.target = { ...target, interactionId: state.interaction?.id };
+    if (state.methods.length && JSON.stringify(state.methods) !== JSON.stringify(entry.session.methods) && !isAuthFinished(entry.session.status)) {
+      entry.session = { ...entry.session, methods: state.methods };
+    }
+    if (state.phase === "cancelled") return apply(id, { type: "cancel" });
+    return state.step ? apply(id, { type: "step", step: state.step }) : entry.session;
+  }
+
+  /** Text for a failed call: T3's setup detail when it is safe to show, else `fallback`. */
+  const failText = (error: unknown, fallback: string) =>
+    error instanceof T3FeatureUnsupportedError ? error.message : providerSetupErrorDetail(error) ?? fallback;
+
+  async function start(request: string | ProviderAuthStartInput, legacyMethod?: string): Promise<ProviderAuthSession> {
     sweep();
-    if (!/^[A-Za-z][\w.-]{0,59}$/.test(provider)) throw failure("Choose a provider.");
-    if (sessions.size >= maxSessions) throw failure("Too many sign-ins are open. Finish or cancel one first.", 429);
-    const { sessionId, step } = await rpc.providerAuth.start(provider, method);
+    const ask: ProviderAuthStartInput = typeof request === "string" ? { provider: request, ...(legacyMethod ? { method: legacyMethod } : {}) } : request;
+    const provider = ask.provider;
+    if (typeof provider !== "string" || !/^[A-Za-z][\w.-]{0,59}$/.test(provider)) throw failure("Choose a provider.");
+    const instanceId = ask.instanceId || provider;
+    if (!INSTANCE_ID.test(instanceId)) throw failure("Choose a provider account.");
+    if (ask.methodId !== undefined && !METHOD_ID.test(ask.methodId)) throw failure("Choose a sign-in method.");
+    const open = [...sessions.values()].filter((entry) => !isAuthFinished(entry.session.status) && entry.session.instanceId !== instanceId).length;
+    if (open >= maxSessions || sessions.size >= maxSessions * 2) throw failure("Too many sign-ins are open. Finish or cancel one first.", 429);
+
+    let reply: ProviderAuthReply;
+    try {
+      reply = await rpc.providerAuth.start({ ...ask, instanceId });
+    } catch (error) {
+      if (error instanceof T3FeatureUnsupportedError) throw error;
+      const detail = providerSetupErrorDetail(error);
+      if (detail) throw Object.assign(failure(detail, 409), { manualSetup: MANUAL_SETUP.test(detail) });
+      throw error;
+    }
+    let target: ProviderAuthTarget | null = null;
+    if (reply.shape === "instance") {
+      const flowId = reply.state.flowId;
+      if (!flowId) {
+        const message = reply.state.step?.kind === "error" ? reply.state.step.message : "T3 Code didn't start the sign-in. Try again.";
+        throw failure(message, 502);
+      }
+      target = { shape: "instance", instanceId: reply.state.instanceId || instanceId, flowId, interactionId: reply.state.interaction?.id };
+    } else if (reply.sessionId) target = { shape: "legacy", sessionId: reply.sessionId };
+
+    // One sign-in per account here: an older one for the same instance is replaced, not shared.
+    for (const [otherId, other] of sessions) {
+      if (other.session.instanceId === instanceId && !isAuthFinished(other.session.status)) apply(otherId, { type: "cancel" });
+    }
+
     const id = randomUUID();
-    sessions.set(id, { session: { id, provider, status: "starting", step: null, error: null, updatedAt: now() }, t3Id: sessionId, listeners: new Set(), stream: null });
-    if (step) apply(id, { type: "step", step });
-    if (sessionId) {
-      const handle = await rpc.providerAuth.subscribe(sessionId, (next) => { if (sessions.has(id)) apply(id, { type: "step", step: next }); });
+    sessions.set(id, {
+      session: { id, provider, instanceId, status: "starting", step: null, error: null, methods: [], updatedAt: now() },
+      target, listeners: new Set(), stream: null,
+    });
+    applyReply(id, reply);
+    if (target) {
+      const handle = await rpc.providerAuth.subscribe(target, (next) => { if (sessions.has(id)) applyReply(id, next); });
       const entry = sessions.get(id);
-      if (entry && handle) {
-        if (isAuthFinished(entry.session.status)) handle.cancel();
-        else entry.stream = handle;
+      if (handle) {
+        if (!entry || isAuthFinished(entry.session.status)) handle.cancel();
+        else {
+          entry.stream = handle;
+          // On current T3 the stream is the only way updates arrive: losing it ends the sign-in.
+          if (target.shape === "instance") {
+            void Promise.resolve(handle.done).catch(() => {
+              const live = sessions.get(id);
+              if (live && live.stream === handle && !isAuthFinished(live.session.status)) apply(id, { type: "fail", message: "Lost contact with T3 Code. Start again." });
+            });
+          }
+        }
       }
     }
     return entryOf(id).session;
   }
 
-  async function respond(id: string, value: string): Promise<ProviderAuthSession> {
+  async function respond(id: string, given: ProviderAuthUserAnswer): Promise<ProviderAuthSession> {
     const entry = entryOf(id);
-    if (!entry.t3Id) throw failure("This sign-in doesn't take an answer.");
-    if (typeof value !== "string" || !value.trim() || value.length > 8192) throw failure("Paste the key or code.");
+    const target = entry.target;
+    if (!target) throw failure("This sign-in doesn't take an answer.");
+    const raw = typeof given === "string" ? { value: given } : given ?? {};
+    const step = entry.session.step;
+    if (entry.session.status !== "waiting" || !step) throw failure("This sign-in isn't waiting for an answer.", 409);
+    // T3 answers name an interaction (a non-empty id); a page with none just finishes by itself.
+    if (target.shape === "instance" && !target.interactionId) throw failure("This sign-in continues on the provider's page.", 409);
+
+    let answer: ProviderAuthAnswer;
+    let keepWaiting = false;
+    let quiet = true; // T3's words could echo what was typed
+    if (step.kind === "oauth" && target.shape === "instance") {
+      if (raw.action !== "accept" && raw.action !== "decline") throw failure("This sign-in continues on the provider's page.", 409);
+      answer = { type: "browser", action: raw.action };
+      keepWaiting = raw.action === "accept";
+      quiet = false;
+    } else if (step.kind === "terminal") {
+      if (typeof raw.value !== "string" || raw.value.length > 4000) throw failure("Type a shorter reply.");
+      answer = { type: "terminal", data: `${raw.value}\r` };
+      keepWaiting = true;
+    } else if (step.kind === "credentials") {
+      const values: Record<string, string> = {};
+      const fields = step.fields.map((field) => field.name);
+      if (raw.values && typeof raw.values === "object" && !Array.isArray(raw.values)) {
+        for (const [name, value] of Object.entries(raw.values as Record<string, unknown>)) {
+          if (!fields.includes(name)) continue;
+          if (typeof value !== "string" || value.length > 16_384) throw failure("Check what you entered.");
+          values[name] = value;
+        }
+      } else if (typeof raw.value === "string" && fields.length === 1 && raw.value.length <= 16_384) {
+        values[fields[0]] = raw.value;
+      }
+      if (!Object.values(values).some((value) => value.trim())) throw failure("Fill in the details to continue.");
+      answer = { type: "credentials", values };
+    } else {
+      // The older api-key (and oauth) step: one pasted value.
+      if (typeof raw.value !== "string" || !raw.value.trim() || raw.value.length > 8192) throw failure("Paste the key or code.");
+      answer = { type: "credentials", values: { value: raw.value.trim() } };
+    }
+
     const before = entry.session;
-    const after = apply(id, { type: "respond" });
+    const after = apply(id, { type: "respond", keepWaiting });
     if (after === before) throw failure("This sign-in isn't waiting for an answer.", 409);
     try {
-      const step = await rpc.providerAuth.respond(entry.t3Id, value.trim());
-      return step ? apply(id, { type: "step", step }) : entryOf(id).session;
+      return applyReply(id, await rpc.providerAuth.respond(entry.target ?? target, answer));
     } catch (error) {
-      // T3's words can echo the key: say only that it failed.
-      return apply(id, { type: "fail", message: error instanceof T3FeatureUnsupportedError ? error.message : "T3 Code didn't accept that. Check it and try again." });
+      return apply(id, {
+        type: "fail",
+        message: error instanceof T3FeatureUnsupportedError ? error.message
+          : quiet ? "T3 Code didn't accept that. Check it and try again." : failText(error, "The sign-in didn't finish. Try again."),
+      });
     }
   }
 
   async function complete(id: string, callbackUrl?: string): Promise<ProviderAuthSession> {
     const entry = entryOf(id);
     if (isAuthFinished(entry.session.status)) return entry.session;
-    if (!entry.t3Id) throw failure("This sign-in can't be completed from here.");
+    const target = entry.target;
+    if (!target) throw failure("This sign-in can't be completed from here.");
+    if (callbackUrl !== undefined && (typeof callbackUrl !== "string" || callbackUrl.length > 16_384)) throw failure("Paste the address the sign-in page ended on.");
+    if (target.shape === "instance") {
+      const step = entry.session.step;
+      if (entry.session.status !== "waiting" || step?.kind !== "oauth" || !step.pasteCallback) throw failure("This sign-in finishes on its own once you're done on the provider's page.", 409);
+      if (!callbackUrl?.trim()) throw failure("Paste the address the sign-in page ended on.");
+    }
     const before = entry.session;
     if (apply(id, { type: "complete" }) === before) throw failure("This sign-in isn't waiting.", 409);
     try {
-      const step = await rpc.providerAuth.complete(entry.t3Id, callbackUrl);
-      return step ? apply(id, { type: "step", step }) : entryOf(id).session;
+      return applyReply(id, await rpc.providerAuth.complete(entry.target ?? target, callbackUrl?.trim() || undefined));
     } catch (error) {
-      return apply(id, { type: "fail", message: error instanceof T3FeatureUnsupportedError ? error.message : "The sign-in didn't finish. Try again." });
+      return apply(id, { type: "fail", message: failText(error, "The sign-in didn't finish. Try again.") });
     }
   }
 
   async function cancel(id: string): Promise<ProviderAuthSession> {
     const entry = entryOf(id);
-    if (!isAuthFinished(entry.session.status) && entry.t3Id) await rpc.providerAuth.cancel(entry.t3Id).catch(() => undefined);
+    if (!isAuthFinished(entry.session.status) && entry.target) await rpc.providerAuth.cancel(entry.target).catch(() => undefined);
     return apply(id, { type: "cancel" });
   }
 

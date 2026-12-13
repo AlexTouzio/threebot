@@ -28,6 +28,7 @@ async function writeFakeT3Script(dir: string, {
   exitWithStdout,
   recordEnv = false,
   ignoreSigterm = false,
+  maxLifetimeMs = 0,
 }: {
   environmentId?: string;
   token?: string;
@@ -37,6 +38,8 @@ async function writeFakeT3Script(dir: string, {
   exitWithStdout?: string;
   recordEnv?: boolean;
   ignoreSigterm?: boolean;
+  /** Self-expiry for orphan-prone fakes, so cleanup never needs to signal a possibly reused PID. */
+  maxLifetimeMs?: number;
 } = {}) {
   const scriptPath = path.join(dir, "fake-t3.mjs");
   const source = `#!/usr/bin/env node
@@ -67,6 +70,7 @@ if (args[0] === "serve") {
     process.exit(1);
   }
   mkdirSync(baseDir, { recursive: true });
+  if (${JSON.stringify(maxLifetimeMs)} > 0) setTimeout(() => process.exit(0), ${JSON.stringify(maxLifetimeMs)}).unref();
   if (${JSON.stringify(recordEnv)}) {
     writeFileSync(path.join(baseDir, "env-serve.json"), JSON.stringify({
       T3_TOKEN: process.env.T3_TOKEN ?? null,
@@ -594,12 +598,12 @@ test("synchronous process.on(exit) cleanup kills SIGTERM-ignoring managed T3 chi
   t.after(() => rm(root, { recursive: true, force: true }));
 
   const managerUrl = new URL("./profile-t3-manager.mts", import.meta.url).href;
-  const fakeProvT3 = await writeFakeT3Script(root, { neverReady: true, ignoreSigterm: true });
+  const fakeProvT3 = await writeFakeT3Script(root, { neverReady: true, ignoreSigterm: true, maxLifetimeMs: 60_000 });
   const fakeSupDir = path.join(root, "sup-bin");
   await chmod(fakeProvT3, 0o755);
   const { mkdir } = await import("node:fs/promises");
   await mkdir(fakeSupDir, { recursive: true });
-  const fakeSupT3 = await writeFakeT3Script(fakeSupDir, { environmentId: "env-trap", token: "tok-trap", ignoreSigterm: true });
+  const fakeSupT3 = await writeFakeT3Script(fakeSupDir, { environmentId: "env-trap", token: "tok-trap", ignoreSigterm: true, maxLifetimeMs: 60_000 });
 
   const runParentAndVerifyDead = async (mode: "provision" | "supervisor", profileDir: string, t3Bin: string) => {
     const port = await pickManagedT3Port();
@@ -644,7 +648,7 @@ process.exit(2);
     const match = /CHILD_PID=(\d+)/.exec(stdout);
     assert.ok(match, `parent-${mode} did not report CHILD_PID: ${stdout}`);
     const childPid = Number(match[1]);
-    t.after(() => { try { process.kill(childPid, "SIGKILL"); } catch { /* already gone */ } });
+    // No PID-based cleanup: the fake self-expires after 60s, so a stale (possibly reused) PID is never signalled.
 
     // The SIGTERM-ignoring child must be dead immediately after parent exit (not waiting on any timer).
     await waitFor(() => {

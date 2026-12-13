@@ -131,6 +131,14 @@ test("desktop entry and focus restoration stay editable", () => {
   assert.equal(target.readOnly, false);
 });
 
+test("desktop entry behind an open modal clears readOnly without stealing focus", () => {
+  const target = textarea(true);
+  const behavior = composerFocusBehavior(false);
+  behavior.onEntry(target, { blocked: true });
+  assert.equal(target.readOnly, false, "wide entry still unlocks the composer for after the modal closes");
+  assert.equal(target.focusCalls, 0, "blocked entry never steals focus behind a modal");
+});
+
 const bot = { slug: "example", name: "Example", mainThreadId: "main", color: "teal", shape: "blob" };
 test("the real composer renders mobile tap protection while retaining each thread's draft", () => {
   drafts.set("bot.draft.example", "A saved main draft");

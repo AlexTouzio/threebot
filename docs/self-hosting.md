@@ -83,6 +83,43 @@ Connect apps in **Settings → Apps**: pick one in Browse (Notion, GitHub, Linea
 
 [Executor](https://executor.sh) is a Labs feature for people who already run it. Set the `EXECUTOR_*` values in `.env` (self-hosted or cloud), then switch on **Settings → Labs → Executor connected apps**. Bots then also reach your apps through Executor, which holds those credentials. An install that had Executor configured before it moved to Labs keeps it on.
 
+## Optional gateway delivery for reviewed drafts
+
+Choose **Send to…** on a chat message or open a draft proposed by a Bot. Review the recipient and text, then choose **Save and review**. Saving sends nothing. A Bot can propose a draft only in its own main conversation. You decide whether to send, edit or decline it.
+
+### External fallback (default)
+
+You don’t need a delivery service to use email or SMS. Choose **Prepare draft**, then **Open Mail** or **Open Messages**. Check the message in that app and send it there. Threebot uses a `mailto:` or `sms:` link and shows **Ready to open** because it can’t tell whether you sent the message.
+
+### Optional provider environment variables
+
+To send directly from Threebot, configure one or both channels in `~/.threebot/.env` (or `.env` in a source checkout). Restart the gateway. The settings apply to all Bots on that gateway.
+
+| Channel | Required variables |
+|---|---|
+| Email via [Resend](https://resend.com) | `THREEBOT_RESEND_API_KEY` and `THREEBOT_MAIL_FROM` |
+| SMS via [Twilio](https://www.twilio.com) | `THREEBOT_TWILIO_ACCOUNT_SID` (`AC` followed by 32 hexadecimal characters), `THREEBOT_TWILIO_AUTH_TOKEN` and `THREEBOT_SMS_FROM` |
+
+The gateway keeps API credentials out of the browser and drafts. The configured sender address or phone number appears under **From** and is saved with each draft. If a channel has incomplete settings, it uses your device’s app instead. Check the sender and delivery method before choosing **Send**.
+
+### Reviewed revisions and approval rules
+
+Threebot saves each revision in `threebot.db`. If another device edits the draft, choose **Review latest**. If the recipient Bot moves, changes its name or switches conversations, or the configured sender changes, edit and save the draft again. Approval applies only to the version you reviewed. If two devices approve it at once, the gateway sends it once.
+
+### Provider acceptance vs actual delivery
+
+- **Accepted by provider** means Resend or Twilio returned a receipt. The message could still bounce, land in spam or be blocked by a carrier.
+- **Send failed** means the service refused the request. Correct the problem, then edit and save the draft to review it again.
+- **Delivery unconfirmed** means Threebot couldn’t confirm the outcome, for example after a timeout or interrupted send. Check the destination first. Threebot never retries automatically. For a Bot handoff, **Try again** reuses the same command ID so T3 can recognize a duplicate. An unconfirmed email or SMS cannot be retried.
+
+### Limitations
+
+- Drafts support plain text up to **16,000 characters**. Your mail or messaging app or provider may accept less.
+- Email supports up to **20 recipients** across **To** and **Cc**, separated by commas. SMS goes to one international number (`+` followed by 7–15 digits).
+- Bot handoffs go to another visible Bot’s main conversation. Rooms and side chats aren’t destinations.
+- Each conversation can have **12 open drafts**. When you create a draft, Threebot keeps the 50 most recent completed entries alongside the open drafts.
+- Reviewing or approving a draft requires a connection. Threebot doesn’t track delivery after a provider accepts the message.
+
 ## Back up
 
 Back up `THREEBOT_HOME`. It holds your Bots, memory and the encrypted Vault. `vault.enc` is useless without `.vault-key`, so keep the key somewhere separate and safe.

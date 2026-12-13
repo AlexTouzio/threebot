@@ -37,6 +37,7 @@ More detail, including a shared failover address for several computers: [Self-ho
 
 - **Chat with your Bots and Rooms.** Every message goes to the Bot's T3 Code thread on your computer, with the same model, files and memory as on the desktop.
 - **Approve and answer.** Tool approvals, questions and secret requests show up as cards. **Work** in the sidebar counts everything waiting on you, across all Bots.
+- **Watch the Bot browse.** Choose **Open computer** from the conversation menu or a browser screenshot. Tap the image itself for the original picture. The live view starts in watch mode. Use **Take control** to interact, then **Hand back** when you’re done. Close the view to return to your draft.
 - **Get notified.** Push notifications open the exact Bot, routine run or request. Mute a noisy Bot in **Bot Details → Notifications**.
 - **Send things in.** Attach photos, camera shots and files with **+** in the composer, or share from other apps ("Share to a Bot"; on iPhone through a Shortcut).
 - **Check routines.** Scheduled work, such as a [daily GitHub digest](github-daily-digest.md), reports in its own conversation and can ping you only when there is news.

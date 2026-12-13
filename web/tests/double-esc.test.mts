@@ -149,6 +149,25 @@ test("Esc used by an IME, a held key, or another handler never arms Stop", async
   assert.equal(stops().length, 0);
 });
 
+test("Escape in the docked browser address bar never stops chat, even after an armed Escape", async () => {
+  await render();
+  const dock = document.createElement("div");
+  dock.className = "computer-dock";
+  const address = document.createElement("input");
+  dock.append(address);
+  document.body.append(dock);
+  try {
+    await press();
+    assert.ok(hint(), "the dock does not take Escape away from chat");
+    address.focus();
+    for (let i = 0; i < 2; i++) await act(async () => {
+      address.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    assert.equal(hint() === null, true);
+    assert.equal(stops().length, 0);
+  } finally { dock.remove(); }
+});
+
 test("an overlay opened between two Escs disarms and closes first", async () => {
   await render();
   await press();

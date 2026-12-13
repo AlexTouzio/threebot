@@ -11,40 +11,45 @@ import {
   type UsageDashboardResponse,
   type UsageLabFilter,
 } from "../lib/usageApi";
-import { useT } from "../i18n";
+import { useFormat, useT } from "../i18n";
 import { ProviderUsageLimits } from "./ProviderUsageLimits";
-import { formatShortDay, UsageDashboardCard } from "./UsageDashboardCard";
+import { usageDay } from "../lib/usageLabels";
+import { UsageDashboardCard } from "./UsageDashboardCard";
 import { Spinner } from "./ui";
 
 /** T3's totals for every transcript on the computer, per account, so Bot use can be read against all use. */
 function AccountTotals({ accounts }: { accounts: UsageAccountsSummary }) {
+  const t = useT();
+  const { locale } = useFormat();
   if (!accounts.available) {
     return (
       <p role="status" data-usage-accounts="unavailable" className="usage-empty">
-        Totals for all use aren&apos;t available on this connection.
+        {t("settings.usage.totalsUnavailable")}
       </p>
     );
   }
   const rows = [...accounts.accounts].sort((a: UsageAccount, b: UsageAccount) => totalUsageTokens(b) - totalUsageTokens(a));
   const all = accounts.totalTokens;
   const unpriced = accounts.unpricedRecords;
-  const rangeLabel = accounts.since && accounts.until ? ` (${formatShortDay(accounts.since)} – ${formatShortDay(accounts.until)})` : "";
+  const rangeLabel = accounts.since && accounts.until
+    ? ` (${t("settings.usage.dateRange", { from: usageDay(accounts.since, locale), to: usageDay(accounts.until, locale) })})`
+    : "";
   return (
     <section className="usage-card" data-usage-accounts="ready">
       {!rows.length ? (
-        <p className="usage-empty">No usage records in this period.</p>
+        <p className="usage-empty">{t("settings.usage.noRecords")}</p>
       ) : (
         <>
           {rows.map((a) => (
             <div className="usage-acct" key={a.account} data-usage-account={a.account}>
               <span className="usage-name">{a.account}</span>
-              <span className="usage-vals">{formatTokens(totalUsageTokens(a))} tokens</span>
+              <span className="usage-vals">{t("settings.usage.tokens", { tokens: formatTokens(totalUsageTokens(a)) })}</span>
               <span className="usage-vals">≈ ${a.costUsd.toFixed(2)}</span>
             </div>
           ))}
           <p className="usage-accounts">
-            Bots used {formatTokens(accounts.botTokens)} of {formatTokens(all)} tokens{rangeLabel}. Cost is T3&apos;s estimate
-            {unpriced ? `; ${unpriced} record${unpriced === 1 ? " has" : "s have"} no price` : ""}. Limits and cost are measured separately.
+            {t("settings.usage.botShare", { bots: formatTokens(accounts.botTokens), all: formatTokens(all), range: rangeLabel })}{" "}
+            {t("settings.usage.costNote", { unpriced })}
           </p>
         </>
       )}
@@ -100,7 +105,7 @@ export function UsagePanel({
       .catch(() => {
         if (!live) return;
         setDashboard(null);
-        setError("Couldn't load usage data.");
+        setError("failed");
         setLoading(false);
       });
 
@@ -141,7 +146,7 @@ export function UsagePanel({
       <UsageDashboardCard
         data={dashboard}
         loading={loading && !dashboard}
-        error={error}
+        error={error ? t("settings.usage.loadFailed") : ""}
         onRetry={retry}
         lab={lab}
         onLabChange={setLab}

@@ -144,9 +144,11 @@
   .composer-reply { font-size: 15px; }
 }
 
+.chat-header .computer-return { border: 0; background: transparent; }
+
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
-  .chat-header .chat-back, .chat-title, .chat-header .chat-actions { height: 44px; }
-  .chat-header .chat-back, .chat-header .chat-actions { width: 44px; }
+  .chat-header .chat-back, .chat-title, .chat-header .chat-actions, .chat-header .computer-return { height: 44px; }
+  .chat-header .chat-back, .chat-header .chat-actions, .chat-header .computer-return { width: 44px; }
   .chat-title { padding-left: 10px; }
   .chat-view .bubble { font-size: 18px; line-height: 24px; }
   .composer-controls { padding: 5px; }
