@@ -14,9 +14,6 @@ export type ComposerAction = {
 
 type PickerKind = "file" | "camera" | "library";
 
-/** Distinguishes one composer's inputs from another's, so their rows label the right element. */
-let pickerCount = 0;
-
 /**
  * The composer's `+`: attach files (and, on a phone, take a photo or pick one), plus the screen's
  * own actions. The file inputs stay mounted while the menu closes so a picker's result still
@@ -52,9 +49,8 @@ export function ComposerActions({ mobile, onFiles, actions = [], triggerRef, res
   const cameraInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const selectionOwners = useRef(new WeakMap<HTMLInputElement, typeof onFiles>());
-  const [ids] = useState(() => `p${++pickerCount}`);
-  /** The id a row labels; it changes with the mount, so the pair is always new together. */
-  const pickerId = (kind: PickerKind) => `${ids}-${kind}-${inputKeys[kind]}`;
+  /** The id a row labels: its conversation, kind and mount, so the pair is always new together. */
+  const pickerId = (kind: PickerKind) => `${resetKey}-${kind}-${inputKeys[kind]}`;
   const remount = (kind: PickerKind) => setInputKeys((current) => ({ ...current, [kind]: current[kind] + 1 }));
   const pickerInputs = (): Array<[PickerKind, HTMLInputElement | null]> => [
     ["file", fileInput.current],
@@ -115,9 +111,8 @@ export function ComposerActions({ mobile, onFiles, actions = [], triggerRef, res
     const list = items();
     if (list.length === 0) return;
     const at = list.indexOf(document.activeElement as HTMLElement);
-    // Rows are rendered in pickerInputs() order; an action row past them keeps its own Enter.
-    const picker = pickerInputs()[at]?.[1];
-    if (picker && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); picker.click(); return; }
+    // A label row forwards its own click to its input; an action row runs its button as usual.
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); (event.target as HTMLElement).click(); return; }
     const last = list.length - 1;
     const next = event.key === "ArrowDown" ? (at < 0 ? 0 : (at + 1) % list.length)
       : event.key === "ArrowUp" ? (at < 0 ? last : (at - 1 + list.length) % list.length)

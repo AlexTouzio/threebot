@@ -585,7 +585,7 @@ test("attachment rows label their own input, and pickers remount after every pic
   assert.notEqual(findInput("Photo library"), secondLibraryInput, "Photo library input remounts after pick following cancel");
 });
 
-test("a focused picker row opens its picker from the keyboard, and action rows keep their own activation", async () => {
+test("a focused picker row opens its picker from the keyboard, and action rows run their own button", async () => {
   await render();
   const row = (label: string) => [...host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === label);
   const press = async (element, key: string) => runtime.act(async () => {
@@ -610,7 +610,7 @@ test("a focused picker row opens its picker from the keyboard, and action rows k
   await click(actions());
   await press(row("Teach a task"), "Enter");
   assert.equal(activated, 2, "a screen action row is not a picker");
-  assert.ok(host.querySelector('[role="menu"]'), "and it keeps the menu open for its own click");
+  assert.equal(host.querySelector('[role="menu"]'), null, "and it runs its own button instead");
 });
 
 test("resizing from mobile to wide or updating drafts while a modal stays open never steals focus behind the dialog", async () => {
