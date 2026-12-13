@@ -15,7 +15,7 @@ import { listRetainTools, McpRetainError, suggestRetainMapping } from "../mcp-re
 import { createRouter, type RouteContext, type SendFn } from "./router.mts";
 
 /** What the routes need from the worker: settings or a Bot's switch changed, re-read them. */
-export type ExternalMemoryWorkerLink = { refresh: () => Promise<unknown>; recordEnabled: (slug: string) => Promise<void> };
+export type ExternalMemoryWorkerLink = { refresh: () => Promise<unknown>; recordEnabled: (slug: string) => Promise<string> };
 
 const bad = (message: string, status = 400) => Object.assign(new Error(message), { status });
 
@@ -177,10 +177,15 @@ export function createExternalMemoryRoutes({
     // Confirm covers the destination the preview showed. Without it, a namespace edit keeps the Bot
     // on, but drops an approval that no longer matches, so it waits instead of writing somewhere new.
     const approval = body.confirm === true ? fingerprint : existing.approval === fingerprint ? existing.approval : undefined;
-    const next: ExternalMemoryBotConfig = { enabled: true, autoRetain: body.autoRetain !== false, namespace, ...(approval ? { approval } : {}) };
     // The cutoff is persisted before the approval is published: if the write fails, the Bot must not be
-    // able to pick up a turn from before it opted in.
-    if (approval && (!retainEnabled(existing) || existing.approval !== approval)) await worker.recordEnabled(slug);
+    // able to pick up a turn from before it opted in. Its timestamp travels with the approval, so it
+    // survives an older copy of the worker's own state file being restored.
+    let approvedAt = existing.approvedAt;
+    if (approval && (!retainEnabled(existing) || existing.approval !== approval)) approvedAt = await worker.recordEnabled(slug);
+    const next: ExternalMemoryBotConfig = {
+      enabled: true, autoRetain: body.autoRetain !== false, namespace,
+      ...(approval ? { approval } : {}), ...(approvedAt ? { approvedAt } : {}),
+    };
     await saveBot(slug, { externalMemory: next });
     await worker.refresh();
     return { bot: { slug, enabled: true, autoRetain: next.autoRetain, namespace, approved: approval === fingerprint } };

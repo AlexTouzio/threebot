@@ -276,11 +276,16 @@ export function createExternalMemoryWorker({
     } catch { return null; }
   }
 
-  /** Remember when this Bot opted in: a turn that ended before that is history, not a new memory. */
-  async function recordEnabled(slug: string): Promise<void> {
-    await serial(async () => {
-      state!.notBefore[slug] = now();
+  /**
+   * Remember when this Bot opted in: a turn that ended before that is history, not a new memory.
+   * Returns the timestamp it persisted, so the caller can keep it with the approval itself.
+   */
+  async function recordEnabled(slug: string): Promise<string> {
+    return await serial(async () => {
+      const stamped = now();
+      state!.notBefore[slug] = stamped;
       await persist();
+      return stamped;
     });
   }
 
@@ -303,8 +308,16 @@ export function createExternalMemoryWorker({
     const projection = await bounded(readProjection ? readProjection(active, thread.id, timeoutMs) : active.call("orchestration.getThreadProjection", { threadId: thread.id }, timeoutMs)) as RetainProjection | null;
     const config = externalMemoryBotConfig(bot.externalMemory);
     const namespace = botNamespace(bot.slug, config);
-    // A Bot that opted in goes no further back than its own enable time, across restarts.
-    const lowerBound = [state!.notBefore[bot.slug], state!.since].filter((value): value is string => typeof value === "string").sort().at(-1)!;
+    // A restored or truncated state file may have lost this Bot's cutoff; it is recorded now, which
+    // deliberately skips history that can no longer be verified.
+    if (!Object.hasOwn(state!.notBefore, bot.slug)) {
+      await serial(async () => { state!.notBefore[bot.slug] ??= now(); await persist(); });
+    }
+    // Latest of: the approval kept with the Bot (survives a restored state file), the worker's own
+    // stamp, and when the worker started — a turn older than any of them is history.
+    const lowerBound = [config.approvedAt, state!.notBefore[bot.slug], state!.since]
+      .filter((value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)))
+      .sort().at(-1)!;
     const watermark = state!.watermarks[bot.slug] ?? lowerBound;
     // The destination changed since this Bot's owner last looked? Then it waits for a fresh preview.
     if (config.approval !== retainDestinationFingerprint(settings_, namespace)) {

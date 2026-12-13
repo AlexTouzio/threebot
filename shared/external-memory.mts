@@ -42,6 +42,11 @@ export type ExternalMemoryBotConfig = {
   namespace?: string;
   /** The destination this Bot's owner last previewed and confirmed while it was on. */
   approval?: string;
+  /**
+   * When that approval was recorded. It outlives the worker's own state file, so restoring an older
+   * copy of that file cannot re-open turns from before the Bot last opted in.
+   */
+  approvedAt?: string;
 };
 
 export const RETAIN_NAMESPACE = /^[\w.:@+-]{1,120}$/;
@@ -133,6 +138,7 @@ export function externalMemoryBotConfig(raw: unknown): ExternalMemoryBotConfig {
   if (typeof value.autoRetain === "boolean") out.autoRetain = value.autoRetain;
   if (typeof value.namespace === "string" && RETAIN_NAMESPACE.test(value.namespace.trim())) out.namespace = value.namespace.trim();
   if (typeof value.approval === "string" && value.approval.length <= 600) out.approval = value.approval;
+  if (typeof value.approvedAt === "string" && Number.isFinite(Date.parse(value.approvedAt))) out.approvedAt = value.approvedAt;
   return out;
 }
 

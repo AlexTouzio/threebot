@@ -517,7 +517,7 @@ test('the routes refuse to enable retain before a preview, and keep two Bots apa
       { id: 'vault-1', type: 'login', title: 'Memory token', hasPassword: true, botCanRead: true },
       { id: 'vault-2', type: 'login', title: 'Bank password', hasPassword: true, botCanRead: false },
     ] },
-    worker: { refresh: async () => true, recordEnabled: async () => {} },
+    worker: { refresh: async () => true, recordEnabled: async () => "2026-12-12T09:00:00.000Z" },
     send: (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); },
     readBody: async (req: any) => JSON.parse(await new Promise<string>((resolve, reject) => { let data = ''; req.on('data', (chunk: Buffer) => { data += chunk; }); req.on('end', () => resolve(data || '{}')); req.on('error', reject); })),
     requireJson: () => {},
@@ -599,7 +599,7 @@ test('the destination matrix: what keeps a Bot approved and what pauses it', asy
     getBot: async (slug: string) => bots.find((entry) => entry.slug === slug) ?? null,
     saveBot: async (slug: string, patch: Record<string, unknown>) => { const target = bots.find((entry) => entry.slug === slug)!; Object.assign(target, patch); return target; },
     vault: { get: async () => ({ password: 'token' }), list: async () => [{ id: 'vault-1', type: 'login', title: 'Token', hasPassword: true, botCanRead: true }] },
-    worker: { refresh: async () => true, recordEnabled: async () => {} },
+    worker: { refresh: async () => true, recordEnabled: async () => "2026-12-12T09:00:00.000Z" },
     send: (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); },
     readBody: async (req: any) => JSON.parse(await new Promise<string>((resolve, reject) => { let data = ''; req.on('data', (chunk: Buffer) => { data += chunk; }); req.on('end', () => resolve(data || '{}')); req.on('error', reject); })),
     requireJson: () => {},
@@ -656,7 +656,7 @@ test('saving a namespace never confirms, and machine-wide off -> on retires appr
     getBot: async (slug: string) => bots.find((entry) => entry.slug === slug) ?? null,
     saveBot: async (slug: string, patch: Record<string, unknown>) => { const target = bots.find((entry) => entry.slug === slug)!; Object.assign(target, patch); return target; },
     vault: { get: async () => ({ password: 'token' }), list: async () => [] },
-    worker: { refresh: async () => true, recordEnabled: async () => {} },
+    worker: { refresh: async () => true, recordEnabled: async () => "2026-12-12T09:00:00.000Z" },
     send: (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); },
     readBody: async (req: any) => JSON.parse(await new Promise<string>((resolve, reject) => { let data = ''; req.on('data', (chunk: Buffer) => { data += chunk; }); req.on('end', () => resolve(data || '{}')); req.on('error', reject); })),
     requireJson: () => {},
@@ -691,4 +691,77 @@ test('saving a namespace never confirms, and machine-wide off -> on retires appr
 
   await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm: true, confirmation: await confirmation(), namespace: 'work' }) });
   assert.equal(await approved(), true);
+});
+
+/** A worker over one Bot, so a restore case can seed the state file and the Bot's own approval. */
+async function restoreWorker({ root, state, botConfig, nowIso, runAt, runId, sent }: {
+  root: string; state: Record<string, unknown>; botConfig: Record<string, unknown>; nowIso: () => string; runAt: string; runId: string; sent: RetainPayload[];
+}) {
+  await writeFile(join(root, 'state.json'), JSON.stringify(state));
+  let listener: ((event: unknown) => void) | null = null;
+  const settings = webhook();
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listener = onItem;
+      queueMicrotask(() => onItem({ kind: 'snapshot', snapshot: { threads: [] } }));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call() {
+      return { runs: [{ id: runId, status: 'completed', startedAt: runAt, requestedAt: runAt }], turnItems: [{ type: 'user_message', runId, text: 'hi' }] };
+    },
+  };
+  const worker = createExternalMemoryWorker({
+    rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
+    getSettings: async () => ({ externalMemory: settings }),
+    listBots: async () => [{ ...approvedBot('beta', settings), mainThreadId: 'thread-beta', externalMemory: botConfig }],
+    now: nowIso, retryMs: 5, logger: () => {},
+    fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch,
+  });
+  await worker.refresh();
+  return { worker, update: (at: string) => listener!({ kind: 'thread.updated', thread: { id: 'thread-beta', projectId: 'project-beta', updatedAt: at } }) };
+}
+
+test('a worker state file that lost this Bot’s cutoff does not send its older turn', async (t) => {
+  const root = await dir(t);
+  const settings = webhook();
+  const namespace = 'bot:beta';
+  const botConfig = { enabled: true, namespace, approval: retainDestinationFingerprint(settings, namespace), approvedAt: '2026-12-12T11:00:00.000Z' };
+  const sent: RetainPayload[] = [];
+  // The file predates Beta (only Alpha is in it): the missing key must not fall back to Alpha's start.
+  const h = await restoreWorker({ root, sent, botConfig, runAt: '2026-12-12T10:00:00.000Z', runId: 'run-lost', nowIso: () => '2026-12-12T11:00:00.000Z',
+    state: { version: 3, since: '2026-12-12T09:00:00.000Z', watermarks: {}, notBefore: { alpha: '2026-12-12T09:00:00.000Z' }, retained: [] } });
+  t.after(() => h.worker.stop());
+  h.update('b1');
+  await sleep(200);
+  assert.equal(sent.length, 0, 'a turn from before Beta opted in stays private even without its worker key');
+});
+
+test('an older backup of the state file cannot re-open turns from before a re-enable', async (t) => {
+  const root = await dir(t);
+  const settings = webhook();
+  const namespace = 'bot:beta';
+  // Beta opted in again at 11:00 (the Bot keeps that), but the restored worker file still says 09:00.
+  const botConfig = { enabled: true, namespace, approval: retainDestinationFingerprint(settings, namespace), approvedAt: '2026-12-12T11:00:00.000Z' };
+  const sent: RetainPayload[] = [];
+  const h = await restoreWorker({ root, sent, botConfig, runAt: '2026-12-12T10:00:00.000Z', runId: 'run-stale', nowIso: () => '2026-12-12T12:00:00.000Z',
+    state: { version: 3, since: '2026-12-12T09:00:00.000Z', watermarks: {}, notBefore: { beta: '2026-12-12T09:00:00.000Z' }, retained: [] } });
+  t.after(() => h.worker.stop());
+  h.update('b1');
+  await sleep(200);
+  assert.equal(sent.length, 0, 'the approval time wins over the stale worker key');
+});
+
+test('an unchanged approval is not re-gated when the worker restarts', async (t) => {
+  const root = await dir(t);
+  const settings = webhook();
+  const namespace = 'bot:beta';
+  const botConfig = { enabled: true, namespace, approval: retainDestinationFingerprint(settings, namespace), approvedAt: '2026-12-12T09:00:00.000Z' };
+  const sent: RetainPayload[] = [];
+  const h = await restoreWorker({ root, sent, botConfig, runAt: '2026-12-12T10:00:00.000Z', runId: 'run-ok', nowIso: () => '2026-12-12T12:00:00.000Z',
+    state: { version: 3, since: '2026-12-12T09:00:00.000Z', watermarks: {}, notBefore: { beta: '2026-12-12T09:00:00.000Z' }, retained: [] } });
+  t.after(() => h.worker.stop());
+  h.update('b1');
+  for (let i = 0; i < 60 && sent.length === 0; i++) await sleep(10);
+  assert.equal(sent.length, 1, 'a Bot that was already on keeps delivering after a restart');
+  assert.equal(sent[0].runId, 'run-ok');
 });
