@@ -276,6 +276,16 @@ const toggleRow = (selection: PickState, row: { key: string; keys?: string[] }, 
 const selectedCount = (selection: PickState, rows: Array<{ key: string; keys?: string[] }>) => rows.filter((row) => rowSelected(selection, row)).length;
 const isCustom = (content: BotContent) =>
   (content.skills.mode === "all" ? content.skills.exclude.length > 0 : true) || (content.memory.mode === "all" ? content.memory.exclude.length > 0 : true);
+const botHasNothingSelected = (bot: ImportedBotDraft, chosen: BotContent) => {
+  if (bot.instructions) return false;
+  if (selectedCount(chosen.skills, bot.skills) > 0 || selectedCount(chosen.memory, bot.memory) > 0) return false;
+  // A Bot emptied by the shared preview limit still brings its full content unless both categories were cleared.
+  if (bot.incomplete) {
+    return chosen.skills.mode === "only" && chosen.skills.include.length === 0
+      && chosen.memory.mode === "only" && chosen.memory.include.length === 0;
+  }
+  return true;
+};
 const sizeLabel = (bytes: number) => bytes < 1024 ? `${Math.max(1, Math.round(bytes))} B` : `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
 
 /**
@@ -297,7 +307,7 @@ function BotCard(props: {
   const custom = isCustom(content);
   const selectedSkills = selectedCount(content.skills, bot.skills);
   const selectedMemory = selectedCount(content.memory, bot.memory);
-  const nothingSelected = !bot.instructions && selectedSkills === 0 && selectedMemory === 0;
+  const nothingSelected = botHasNothingSelected(bot, content);
   const instructionsOnly = Boolean(bot.instructions) && selectedSkills === 0 && selectedMemory === 0;
   const incomplete = bot.incomplete;
   const panelId = `${id}-panel`;
@@ -492,9 +502,7 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   /** A Bot with no instructions and nothing selected would be an empty Bot: Import waits until that changes. */
   const blocked = picked.some((botKey) => {
     const bot = bots.find((entry) => entry.key === botKey);
-    if (!bot || bot.instructions) return false;
-    const chosen = contentFor(botKey);
-    return selectedCount(chosen.skills, bot.skills) === 0 && selectedCount(chosen.memory, bot.memory) === 0;
+    return bot ? botHasNothingSelected(bot, contentFor(botKey)) : false;
   });
   const payload = (): ImportBotSelection[] => picked.flatMap((botKey) => {
     const chosen = content[botKey];

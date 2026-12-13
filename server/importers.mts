@@ -404,18 +404,21 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
    * disk is caught before anything is written. A key left out of the selection costs no read, no support-file
    * walk, no slot of the file or byte budget and no skip: it is a decision, not something that went wrong.
    */
-  async function wants(kind: "skill" | "memory", target: string, botDir: string): Promise<{ key: string; wanted: boolean }> {
+  async function wants(kind: "skill" | "memory", target: string, botDir: string): Promise<{ key: string; wanted: boolean; exists: boolean }> {
     const key = keyOfPath(kind, path.relative(botDir, target).split(path.sep).join("/"));
     const selection = kind === "skill" ? picks.skills : picks.memory;
     const wanted = keepsKey(selection, key);
     const named = namesKey(selection, key);
-    // A left-out entry costs no read, only a check that it is really there: the count of what was left out is
-    // then the count of what exists, and a key whose file went away is caught before anything is imported.
-    if ((named || !wanted) && !(await lstat(target).catch(() => null))) return { key, wanted: false };
+    // A left-out entry costs no read, only a check that a regular file is really there: symlinks and folders
+    // are never counted as discovered entries, and a key whose file went away is caught before anything is imported.
+    if (named || !wanted) {
+      const info = await lstat(target).catch(() => null);
+      if (!info?.isFile()) return { key, wanted: false, exists: false };
+    }
     const seen = discoveredFor(owner ?? "");
     (kind === "skill" ? seen.skills : seen.memory).add(key);
     if (!wanted) excludedFor(owner ?? "")[kind === "skill" ? "skills" : "memory"] += 1;
-    return { key, wanted };
+    return { key, wanted, exists: true };
   }
 
   /** Every Markdown file in a folder (one level), as memory or skill files. */
@@ -482,6 +485,7 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
     for (const name of dirs) {
       const own = path.join(dir, name, "SKILL.md");
       const direct = await wants("skill", own, botDir);
+      if (!direct.wanted && direct.exists) continue;
       if (direct.wanted) {
         const value = await text(own, read);
         if (value !== null) { add(name, { key: direct.key, name, text: value, sourceDir: path.join(dir, name) }); continue; }

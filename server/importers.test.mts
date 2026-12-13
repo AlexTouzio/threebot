@@ -1301,3 +1301,44 @@ test("PR C: the import route takes a 192 KiB body and refuses choices it can't t
   assert.equal((await routes.post("/api/import/workspace", { source: "hermes", root: `/${"x".repeat(4096)}`, keys: ["."] })).status, 400, "a folder path past 4096 characters is refused");
   assert.equal((await send({ selections: [{ botKey: ".", skills: { mode: "only", include: Array.from({ length: 400 }, (_, n) => `s_${String(n).padStart(43, "a")}`) } }] })).status, 409, "400 keys pass validation and only then turn out not to match the disk");
 });
+
+test("PR C: an excluded direct skill is never descended into as a category folder, and symlinked SKILL.md is never treated as discovered", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  const outside = await folder(t);
+  await put(path.join(outside, "secret.md"), "Outside.");
+  await put(path.join(root, "SOUL.md"), "You are Hermes.");
+  await put(path.join(root, "skills/kept/SKILL.md"), "# Kept");
+  await put(path.join(root, "skills/heavy/SKILL.md"), "# Heavy");
+  await put(path.join(root, "skills/heavy/references/SKILL.md"), "# Nested inside excluded skill");
+  try { await symlink(outside, path.join(root, "skills/heavy/linked-dir"), process.platform === "win32" ? "junction" : "dir"); }
+  catch { /* skip symlink assertion if platform forbids symlinks */ }
+
+  const before = await previewHermes(root, [home]);
+  const heavyKey = before.bots[0].skills.find((skill) => skill.name === "heavy")!.key;
+  const written: string[] = [];
+  const target: WorkspaceImportTarget = {
+    createBot: async () => ({ slug: "hermes" }),
+    writeMemory: async () => {},
+    writeSkill: async (_slug, skill) => { written.push(skill.name); },
+  };
+  const result = await importWorkspace(
+    { source: "hermes", root, keys: ["."], allowedRoots: [home], selections: [{ botKey: ".", skills: { mode: "all", exclude: [heavyKey] } }] },
+    target,
+  );
+  assert.deepEqual(written, ["kept"], "excluded direct skill's subfolders are never scanned as category skills");
+  assert.equal(result.imported[0].skipped.length, 0, "excluded skill's symlinked subfolder produces zero skips");
+  assert.equal(result.imported[0].excludedSkills, 1);
+
+  // Replacing heavy/SKILL.md with a symlink makes the old key fail with 409 instead of passing lstat as a regular file.
+  await rm(path.join(root, "skills/heavy/SKILL.md"));
+  try { await symlink(path.join(outside, "secret.md"), path.join(root, "skills/heavy/SKILL.md")); }
+  catch { return t.skip("links need extra privileges here"); }
+  await assert.rejects(
+    importWorkspace(
+      { source: "hermes", root, keys: ["."], allowedRoots: [home], selections: [{ botKey: ".", skills: { mode: "all", exclude: [heavyKey] } }] },
+      target,
+    ),
+    (error: Error & { status?: number }) => error.status === 409,
+  );
+});

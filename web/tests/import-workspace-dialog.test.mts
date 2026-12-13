@@ -553,3 +553,21 @@ test("a11y: no control inside a label, aria-expanded and aria-controls, one live
   await clickCheckbox(rowCheckbox("skill-1"));
   assert.match(document.querySelector('[role="status"]')?.textContent ?? "", /Custom selection for sena\./, "no second announcement");
 });
+
+test("a Bot emptied by the shared preview limit stays importable directly in All content mode", async () => {
+  preview = {
+    source: "hermes",
+    root: "/home/me/.hermes",
+    bots: [
+      bot({ key: "profiles/first", name: "first", instructions: "First.", skills: [skillRow("alpha")] }),
+      bot({ key: "profiles/second", name: "second", instructions: "", memory: [], skills: [], incomplete: { bot: true }, skipped: [{ path: "profiles/second/SOUL.md", reason: "limit" }] }),
+    ],
+    skipped: [{ path: "profiles/second/SOUL.md", reason: "limit" }],
+  };
+  await mount();
+  const botCheckboxes = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  await clickCheckbox(botCheckboxes[0]); // uncheck "first", leaving only the limit-emptied "second"
+  assert.doesNotMatch(document.body.textContent ?? "", /Nothing selected to import for this Bot\./);
+  const submit = button("Import 1 Bot");
+  assert.equal(submit.disabled, false, "a limit-emptied Bot in All content mode can still be imported directly");
+});
