@@ -354,7 +354,19 @@ const botHasNothingSelected = (bot: ImportedBotDraft, chosen: BotContent) => {
   }
   return true;
 };
-const sizeLabel = (bytes: number) => bytes < 1024 ? `${Math.max(1, Math.round(bytes))} B` : `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+const sizeLabel = (bytes: number) => bytes <= 0 ? "0 B" : bytes < 1024 ? `${Math.max(1, Math.round(bytes))} B` : `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+/** After reloading a Bot, expand any grouped Hermes memory row whose partial key was already chosen. */
+function syncGroupedRows(selection: PickState, rows: Array<{ key: string; keys?: string[] }>): PickState {
+  const list = selection.mode === "all" ? selection.exclude : selection.include;
+  if (!list.length) return selection;
+  const expanded = new Set(list);
+  for (const row of rows) {
+    const keys = rowKeys(row);
+    if (keys.length > 1 && keys.some((key) => expanded.has(key))) for (const key of keys) expanded.add(key);
+  }
+  if (expanded.size === list.length) return selection;
+  return selection.mode === "all" ? { mode: "all", exclude: [...expanded] } : { mode: "only", include: [...expanded] };
+}
 
 /** A section's header: icon, name, how much is picked, and the action that flips the whole section. */
 function SectionHeader(props: { icon: ReactNode; id: string; title: string; count: string; action?: ReactNode }) {
@@ -375,7 +387,7 @@ function SectionHeader(props: { icon: ReactNode; id: string; title: string; coun
  */
 function BotCard(props: {
   bot: ImportedBotDraft; checked: boolean; expanded: boolean; content: BotContent; search: string;
-  loading: boolean; loadError: string | null; loaded: boolean; memoryOpen: string | null; showInstructions: boolean;
+  loading: boolean; loadError: string | null; loaded: boolean; canReload: boolean; memoryOpen: string | null; showInstructions: boolean;
   onToggleBot: (on: boolean) => void; onTogglePanel: () => void; onRetryLoad: () => void;
   onContent: (kind: "skills" | "memory", selection: PickState) => void;
   onSection: (kind: "skills" | "memory", selection: PickState) => void;
@@ -434,7 +446,7 @@ function BotCard(props: {
         </div>
         <button type="button" aria-expanded={expanded} aria-controls={panelId} onClick={props.onTogglePanel}
           className="flex min-h-11 min-w-11 w-full shrink-0 items-center justify-between gap-1.5 rounded-xl bg-active/50 px-3 text-[12.5px] font-medium text-fg transition-colors hover:bg-active sm:w-auto sm:justify-start sm:rounded-full sm:bg-transparent">
-          {incomplete && !props.loaded ? t("apps.importLoadBotContent") : t("apps.importChooseContent")}
+          {props.canReload ? t("apps.importLoadBotContent") : t("apps.importChooseContent")}
           <ChevronDown size={14} className={clsx("shrink-0 transition-transform", expanded && "rotate-180")} aria-hidden="true" />
         </button>
       </div>
@@ -603,7 +615,8 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   const previewSeq = useRef(0);
   const [root, setRoot] = useState("");
   const [asked, setAsked] = useState("");
-  const { value, error, loading } = useLoad(() => t3Extensions.previewWorkspace(source, asked || undefined), [source, asked]);
+  const [look, setLook] = useState(0);
+  const { value, error, loading } = useLoad(() => t3Extensions.previewWorkspace(source, asked || undefined), [source, asked, look]);
   const [picked, setPicked] = useState<string[]>([]);
   const [botQuery, setBotQuery] = useState("");
   const [content, setContent] = useState<Record<string, BotContent>>({});
@@ -613,8 +626,8 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   const [search, setSearch] = useState<Record<string, string>>({});
   const [memoryOpen, setMemoryOpen] = useState<{ bot: string; key: string } | null>(null);
   const [showInstructions, setShowInstructions] = useState<string[]>([]);
-  const [loadingBot, setLoadingBot] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<{ bot: string; message: string } | null>(null);
+  const [loadingBots, setLoadingBots] = useState<string[]>([]);
+  const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
   const [live, setLive] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -631,8 +644,10 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
     setOpen([]);
     setSearch({});
     setMemoryOpen(null);
-    setLoadingBot(null);
-    setLoadError(null);
+    setShowInstructions([]);
+    setLoadingBots([]);
+    setLoadErrors({});
+    setFailure(null);
   }, [preview]);
   const contentFor = (botKey: string) => content[botKey] ?? ALL_CONTENT;
   const customize = (botKey: string, kind: "skills" | "memory", selection: PickState) => setContent((previous) => {
@@ -658,8 +673,13 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   const loadBot = async (botKey: string) => {
     const seq = previewSeq.current;
     const name = bots.find((bot) => bot.key === botKey)?.name ?? botKey;
-    setLoadingBot(botKey);
-    setLoadError(null);
+    setLoadingBots((previous) => toggle(previous, botKey, true));
+    setLoadErrors((previous) => {
+      if (!(botKey in previous)) return previous;
+      const next = { ...previous };
+      delete next[botKey];
+      return next;
+    });
     setLive(t("apps.importAnnounceLoading", { name }));
     try {
       const answer = await t3Extensions.previewWorkspace(source, asked || undefined, [botKey]);
@@ -667,17 +687,24 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
       const found = answer.preview.bots.find((bot) => bot.key === botKey);
       if (!found) throw new Error("That Bot isn't there any more.");
       setExtra((previous) => ({ ...previous, [botKey]: found }));
+      setContent((previous) => {
+        const current = previous[botKey];
+        if (!current) return previous;
+        const memory = syncGroupedRows(current.memory, found.memory);
+        return memory === current.memory ? previous : { ...previous, [botKey]: { ...current, memory } };
+      });
       setLive(t("apps.importAnnounceLoaded", { name: found.name }));
     } catch (problem) {
       if (previewSeq.current !== seq) return;
-      setLoadError({ bot: botKey, message: problem instanceof Error ? problem.message : "Couldn't load this Bot." });
+      const message = problem instanceof Error ? problem.message : "Couldn't load this Bot.";
+      setLoadErrors((previous) => ({ ...previous, [botKey]: message }));
     } finally {
-      if (previewSeq.current === seq) setLoadingBot(null);
+      if (previewSeq.current === seq) setLoadingBots((previous) => toggle(previous, botKey, false));
     }
   };
   const togglePanel = (bot: ImportedBotDraft) => {
     const isOpen = open.includes(bot.key);
-    if (!isOpen && bot.incomplete && !extra[bot.key]) {
+    if (!isOpen && bot.incomplete && bots.length > 1 && !extra[bot.key]) {
       setOpen((previous) => [...previous, bot.key]);
       void loadBot(bot.key);
       return;
@@ -687,13 +714,14 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   // Narrowing a multi-Bot selection down to a single incomplete Bot automatically re-reads it with the full budget so
   // stale shared-preview warnings clear without an extra tap.
   useEffect(() => {
-    if (bots.length <= 1 || picked.length !== 1 || loadingBot) return;
+    if (bots.length <= 1 || picked.length !== 1) return;
     const onlyKey = picked[0]!;
+    if (loadingBots.includes(onlyKey)) return;
     const onlyBot = bots.find((entry) => entry.key === onlyKey);
     if (!onlyBot?.incomplete || extra[onlyKey] || autoTried.current.has(onlyKey)) return;
     autoTried.current.add(onlyKey);
     void loadBot(onlyKey);
-  }, [picked, bots, extra, loadingBot]);
+  }, [picked, bots, extra, loadingBots]);
   const pickedBots = useMemo(() => bots.filter((bot) => picked.includes(bot.key)), [bots, picked]);
   const allBotsPicked = bots.length > 0 && picked.length === bots.length;
   const botNeedle = botQuery.trim().toLowerCase();
@@ -727,7 +755,7 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
       </>
     ) : undefined}>
       {source === "hermes" && <p className="text-[12.5px] leading-relaxed text-muted">{t("apps.importHermesHint")}</p>}
-      <form className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap" onSubmit={(event) => { event.preventDefault(); setAsked(root.trim()); }}>
+      <form className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap" onSubmit={(event) => { event.preventDefault(); setFailure(null); setAsked(root.trim()); setLook((count) => count + 1); }}>
         <div className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-elevated px-3">
           <Folder size={14} className="shrink-0 text-muted" aria-hidden="true" />
           <input aria-label="Folder" value={root} onChange={(event) => setRoot(event.target.value)} placeholder={PLACEHOLDERS[source]}
@@ -783,8 +811,8 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
           {bots.length > 0 && visibleBots.length === 0 && <p className="text-[12.5px] text-muted">{t("apps.importNoBotMatches")}</p>}
           {visibleBots.map((bot) => (
             <BotCard key={bot.key} bot={bot} checked={picked.includes(bot.key)} expanded={open.includes(bot.key)}
-              content={contentFor(bot.key)} search={search[bot.key] ?? ""} loading={loadingBot === bot.key}
-              loadError={loadError?.bot === bot.key ? loadError.message : null} loaded={Boolean(extra[bot.key])}
+              content={contentFor(bot.key)} search={search[bot.key] ?? ""} loading={loadingBots.includes(bot.key)}
+              loadError={loadErrors[bot.key] ?? null} loaded={Boolean(extra[bot.key])} canReload={Boolean(bot.incomplete && bots.length > 1 && !extra[bot.key])}
               memoryOpen={memoryOpen?.bot === bot.key ? memoryOpen.key : null} showInstructions={showInstructions.includes(bot.key)}
               onToggleBot={(on) => setPicked((previous) => toggle(previous, bot.key, on))}
               onTogglePanel={() => togglePanel(bot)}
@@ -807,10 +835,10 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
             </details>
           )}
           {failure && <InlineAlert>{failure}</InlineAlert>}
-          {/* One live region for the actions that change a whole section: checkboxes stay silent as they're read by their label. */}
-          <p role="status" aria-live="polite" className="sr-only">{live}</p>
         </>
       )}
+      {/* One live region for the actions that change a whole section: checkboxes stay silent as they're read by their label. */}
+      <p role="status" aria-live="polite" className="sr-only">{live}</p>
     </TabFrame>
   );
 }

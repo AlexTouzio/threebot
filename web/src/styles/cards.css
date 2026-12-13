@@ -118,6 +118,7 @@
 /* ---------- Import from your existing agents ---------- */
 /* One scroll: the panel itself never scrolls (the Modal's own overflow-y would add a second, empty one),
  * the body does, and the tab strip and the footer stay put above and below it on desktop and on a phone. */
+.bot-modal-backdrop:has(.import-workspace-modal) { overflow: clip; }
 .import-workspace-modal { overflow: hidden; min-height: 0; }
 .import-workspace-tabs { scrollbar-width: none; }
 .import-workspace-tabs::-webkit-scrollbar { display: none; }

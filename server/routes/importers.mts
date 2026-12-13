@@ -52,7 +52,8 @@ export function safePreviewText(text: string): string {
     .replace(/\r\n?/g, "\n")
     .replace(/[\u2028\u2029]/g, "\n")
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "·")
-    .replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "");
+    .replace(/[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, "")
+    .replace(/[\u{e0000}-\u{e007f}]/gu, "");
 }
 
 /** The first `max` Unicode code points of `text` (never half a surrogate pair), and whether anything was cut. */
@@ -71,7 +72,7 @@ function forBrowser(preview: WorkspacePreview) {
   let memoryBudget = PREVIEW_LIMITS.memoryBytes;
   let previewCapReached = false;
   const bots = preview.bots.map((bot: ImportedBotDraft) => {
-    const instructions = firstChars(bot.instructions, PREVIEW_LIMITS.instructionsChars);
+    const instructions = firstChars(safePreviewText(bot.instructions), PREVIEW_LIMITS.instructionsChars);
     const memory: PreviewMemoryItem[] = bot.memory.map((file) => {
       const visible = firstChars(safePreviewText(file.text), PREVIEW_LIMITS.memoryChars);
       let preview = visible.text;
@@ -91,15 +92,15 @@ function forBrowser(preview: WorkspacePreview) {
     });
     const skills: PreviewSkillItem[] = bot.skills.map((skill) => {
       const frontmatter = parseSkillFrontmatter(skill.text);
-      const name = firstChars(frontmatter.name?.trim() || skill.name, PREVIEW_LIMITS.skillNameChars).text;
-      const description = firstChars(frontmatter.description?.trim() ?? "", PREVIEW_LIMITS.skillDescriptionChars).text;
+      const name = firstChars(safePreviewText(frontmatter.name?.trim() || skill.name), PREVIEW_LIMITS.skillNameChars).text;
+      const description = firstChars(safePreviewText(frontmatter.description?.trim() ?? ""), PREVIEW_LIMITS.skillDescriptionChars).text;
       return {
         key: skill.key, name, description, supportFileCount: skill.files?.length ?? 0,
         ...(skill.files?.length ? { files: skill.files.map((file) => ({ path: file.path })) } : {}),
       };
     });
     return {
-      key: bot.key, name: bot.name, instructions: instructions.text,
+      key: bot.key, name: safePreviewText(bot.name), instructions: instructions.text,
       ...(instructions.truncated ? { instructionsTruncated: true } : {}),
       memory, skills, skillFiles: bot.skillFiles, color: bot.color,
       skipped: bot.skipped, skippedMemory: bot.skippedMemory, skippedSkills: bot.skippedSkills,

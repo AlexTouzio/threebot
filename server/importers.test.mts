@@ -1342,3 +1342,52 @@ test("workspace selection: an excluded direct skill is never descended into as a
     (error: Error & { status?: number }) => error.status === 409,
   );
 });
+
+test("workspace selection: preview sanitizes instructions, bot names, skill metadata and zero-width characters", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "SOUL.md"), "Safe \u202eoverride\u200b and\x07 bell\u{e0001} text");
+  await put(path.join(root, "IDENTITY.md"), "Name: \u202eBot\u200cName");
+  await put(path.join(root, "skills/clean/SKILL.md"), "---\nname: Clean\u202eSkill\u200b\ndescription: Desc\u2060\u202e\x07text\n---\n# Body");
+  const { post } = testRoutes(home);
+  const answer = await post("/api/import/workspace/preview", { source: "hermes", root });
+  assert.equal(answer.status, 200);
+  const bot = (answer.body.preview as { bots: Array<{ name: string; instructions: string; skills: Array<{ name: string; description: string }> }> }).bots[0];
+  assert.equal(bot.name, "BotName");
+  assert.equal(bot.instructions.includes("\u202e"), false);
+  assert.equal(bot.instructions.includes("\u200b"), false);
+  assert.equal(bot.instructions.includes("\u{e0001}"), false);
+  assert.equal(bot.instructions.includes("\x07"), false);
+  assert.equal(bot.skills[0].name, "CleanSkill");
+  assert.equal(bot.skills[0].description, "Desc·text");
+});
+
+test("workspace selection: secret loose skill files stay secret and skipped kept entries do not report nothing-selected", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "skills/credentials.md"), "API_KEY=secret");
+  await put(path.join(root, "skills/kept/SKILL.md"), "# Kept");
+  await put(path.join(root, "skills/left-out/SKILL.md"), "# Left out");
+  const before = await previewHermes(root, [home]);
+  const keptKey = before.bots[0].skills.find((skill) => skill.name === "kept")!.key;
+  const target: WorkspaceImportTarget = {
+    createBot: async () => ({ slug: "hermes" }),
+    writeMemory: async () => {},
+    writeSkill: async () => {},
+  };
+  const imported = await importWorkspace(
+    { source: "hermes", root, keys: ["."], allowedRoots: [home], selections: [{ botKey: ".", skills: { mode: "only", include: [keptKey] } }] },
+    target,
+  );
+  assert.equal(imported.imported[0].excludedSkills, 1, "credentials.md is reported as secret, not counted as excluded");
+  assert.equal(imported.imported[0].skipped.some((skip) => skip.path === "skills/credentials.md" && skip.reason === "secret"), true);
+
+  // If the only kept skill grew too large after preview, report empty instead of nothing-selected.
+  await put(path.join(root, "skills/kept/SKILL.md"), "x".repeat(IMPORT_LIMITS.fileBytes + 64));
+  const emptyResult = await importWorkspace(
+    { source: "hermes", root, keys: ["."], allowedRoots: [home], selections: [{ botKey: ".", skills: { mode: "only", include: [keptKey] } }] },
+    target,
+  );
+  assert.equal(emptyResult.imported.length, 0);
+  assert.equal(emptyResult.notImported[0].reason, "empty");
+});

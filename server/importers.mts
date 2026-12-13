@@ -459,6 +459,7 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
     }
     for (const name of loose.filter((n) => /\.md$/i.test(n))) {
       const target = path.join(dir, name);
+      if (isSecretFileName(name)) { note(target, "secret"); continue; }
       const { key, wanted } = await wants("skill", target, botDir);
       if (!wanted) continue;
       const value = await text(target, read);
@@ -502,6 +503,7 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
     }
     for (const name of loose.filter((n) => /\.md$/i.test(n))) {
       const target = path.join(dir, name);
+      if (isSecretFileName(name)) { note(target, "secret"); continue; }
       const { key, wanted } = await wants("skill", target, botDir);
       if (!wanted) continue;
       const value = await text(target, read);
@@ -920,9 +922,10 @@ export async function importWorkspace(
         : (skip.path === key || skip.path.startsWith(`${key}/`));
       const skipped = draft?.skipped ?? preview.skipped.filter(ownsSkip);
       const left = (draft?.excludedSkills ?? 0) + (draft?.excludedMemory ?? 0);
-      const reason: NotImportedBotResult["reason"] = left ? "nothing-selected"
+      const skippedKept = (draft?.skippedMemory ?? 0) + (draft?.skippedSkills ?? 0);
+      const reason: NotImportedBotResult["reason"] = left && !skippedKept ? "nothing-selected"
         : skipped.some((skip) => skip.path === key && skip.reason === "link") ? "link"
-          : (draft || skipped.some((skip) => skip.reason === "limit")) ? "limit"
+          : (skipped.some((skip) => skip.reason === "limit") || (draft && !left)) ? "limit"
             : skipped.length ? "empty" : "not-found";
       notImported.push({
         key, name: draft?.name ?? (key === "." ? (input.source === "hermes" ? "Hermes" : "OpenClaw") : path.basename(key)), reason, skipped,

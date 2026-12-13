@@ -802,6 +802,75 @@ test("single incomplete Bot in the initial preview does not trigger a duplicate 
     skipped: [{ path: "profiles/sena/skills/beta/SKILL.md", reason: "limit" }],
   };
   await mount();
+  assert.equal(dialogText().includes("Load this Bot's content"), false, "a single-Bot preview already used the full budget");
+  await click(button("Choose content"));
   const previewCalls = calls.filter((call) => call.path === "/api/import/workspace/preview");
-  assert.equal(previewCalls.length, 1, "a single-Bot preview already used the full budget");
+  assert.equal(previewCalls.length, 1, "unfolding a single-Bot incomplete preview does not re-fetch");
+});
+
+test("409 recovery: clicking Look on the same folder refreshes the preview and clears the error", async () => {
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ name: "sena", instructions: "You are Sena." })], skipped: [] };
+  importStatus = 409;
+  await mount();
+  await click(importButton());
+  assert.match(dialogText(), /Couldn't import\./);
+  const before = calls.filter((call) => call.path === "/api/import/workspace/preview").length;
+  await click(button("Look"));
+  const after = calls.filter((call) => call.path === "/api/import/workspace/preview").length;
+  assert.equal(after, before + 1, "Look re-reads the same folder after a stale-preview 409");
+  assert.equal(dialogText().includes("Couldn't import."), false, "the stale failure clears on refresh");
+});
+
+test("reloading an incomplete Bot expands grouped Hermes memory keys for rows already unchecked", async () => {
+  const root = "/home/me/.hermes";
+  const shared = {
+    source: "hermes" as const,
+    root,
+    bots: [
+      bot({ key: "profiles/other", name: "other", instructions: "Other." }),
+      bot({
+        key: "profiles/sena",
+        name: "sena",
+        instructions: "You are Sena.",
+        incomplete: { memory: true },
+        memory: [memoryRow("MEMORY.md", "Same notes.", { key: "m_copy1" })],
+      }),
+    ],
+    skipped: [],
+  };
+  preview = shared;
+  let callsForBot = 0;
+  previewAnswer = (body) => {
+    if (!body.keys) return { status: 200, body: { preview: shared } };
+    callsForBot += 1;
+    if (callsForBot === 1) return { status: 500, body: { error: "Temporary error." } };
+    return {
+      status: 200,
+      body: {
+        preview: {
+          source: "hermes",
+          root,
+          bots: [bot({
+            key: "profiles/sena",
+            name: "sena",
+            instructions: "You are Sena.",
+            memory: [memoryRow("MEMORY.md", "Same notes.", { key: "m_copy1", keys: ["m_copy1", "m_copy2"] })],
+          })],
+          skipped: [],
+        },
+      },
+    };
+  };
+  result = { imported: [imported({ memory: 0, skills: 0 })], notImported: [], failed: [], skipped: [] };
+  await mount();
+  const senaCard = botSection("sena");
+  await click([...senaCard.querySelectorAll("button")].find((el) => el.textContent?.includes("Load this Bot's content")) as HTMLButtonElement);
+  // Panel is open with initial partial MEMORY.md (key: m_copy1); uncheck it, then retry the reload.
+  await clickCheckbox(rowCheckbox("MEMORY.md"));
+  await click([...senaCard.querySelectorAll("button")].find((el) => el.textContent?.trim() === "Try again") as HTMLButtonElement);
+  assert.equal(rowCheckbox("MEMORY.md").checked, false, "the grouped row stays unchecked after reload");
+  await click(importButton());
+  assert.deepEqual(importBody()?.selections, [
+    { botKey: "profiles/sena", memory: { mode: "all", exclude: ["m_copy1", "m_copy2"] } },
+  ], "both backing keys of the grouped Hermes copy are excluded");
 });
