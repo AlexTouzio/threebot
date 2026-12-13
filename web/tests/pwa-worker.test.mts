@@ -244,7 +244,6 @@ test("actual app build precaches core shell on install and caches optional asset
   // Count each static dependency once, compressed as its own response.
   const js = core.filter(entry => entry.url.endsWith(".js"));
   const bytes = js.reduce((sum, entry) => sum + gzipSync(app.files.get(decodeURIComponent(entry.url.slice(1)))).length, 0);
-  console.error("CORE_BYTES", bytes);
   assert.ok(bytes <= 512 * 1024, `Core JavaScript is ${bytes} gzip bytes. Keep it within 512 KiB.`);
   // Views most sessions never open stay out of the core shell and load on first use.
   for (const view of ["Details", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog"]) {
