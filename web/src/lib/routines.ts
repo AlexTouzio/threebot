@@ -3,7 +3,6 @@ import { botScopedKey } from "./botThreads";
 import { tagTask } from "./remoteTasks";
 import { validFailureCount } from "./routineAlerts";
 import { useApp } from "../store";
-import { deleteGatewayRoutineChain, gatewayRoutineChains } from "./modelFailover";
 import type { Bot, ModelSelection, ProjectShell, ScheduledTask, ThreadShell } from "./types";
 
 export type WorkspaceStrategy = { type: "root"; branch?: string } | { type: "existing_worktree"; worktreePath: string; branch?: string } | { type: "worktree"; baseRef: string; branch?: string; startFromOrigin?: boolean };
@@ -287,11 +286,11 @@ export async function removeRoutine(task: ScheduledTask) {
 }
 /** Reads the chains this gateway keeps into the store. A failed read keeps what was there. */
 export async function loadRoutineChains() {
-  try { useApp.setState({ routineChains: await gatewayRoutineChains() }); } catch { /* The editor keeps the last known chains. */ }
+  try { useApp.setState({ routineChains: await (await import("./routineChains")).gatewayRoutineChains() }); } catch { /* The editor keeps the last known chains. */ }
 }
 /** Drops a deleted routine's chain from the gateway and the store. */
 export async function forgetRoutineChain(taskId: string) {
-  await deleteGatewayRoutineChain(taskId);
+  await (await import("./routineChains")).deleteGatewayRoutineChain(taskId);
   useApp.setState((s) => {
     if (!(taskId in s.routineChains)) return {};
     const { [taskId]: _gone, ...rest } = s.routineChains;

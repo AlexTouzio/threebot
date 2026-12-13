@@ -16,7 +16,7 @@ import { noteEnvironmentFeature, noteFeature, useEnvironmentFeature, useT3Featur
 import { RichMarkdown } from "../RichMarkdown";
 import { checkRoutineAdvanced, RoutineAdvancedFields, type RoutineAdvanced } from "../RoutineAdvancedFields";
 import type { RoutineModelRef } from "../../../../shared/routine-advanced.mts";
-import { saveGatewayRoutineChain } from "../../lib/modelFailover";
+import { saveGatewayRoutineChain } from "../../lib/routineChains";
 import { RoutineFailoverLine } from "../ModelFailoverNotice";
 
 export function DetailsSection({ title, children, action, headingRef, headingTabIndex }: { title: string; children: React.ReactNode; action?: React.ReactNode; headingRef?: React.Ref<HTMLDivElement>; headingTabIndex?: number }) {

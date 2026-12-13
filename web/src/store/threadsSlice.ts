@@ -20,13 +20,11 @@ import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
 import { setLiveThreads, shellWithCard } from "../lib/t3Cards";
 import { createTurnItemBatcher } from "../lib/turnItemBatch";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, RuntimeRequest, Subagent, ThreadShell, TurnItem } from "../lib/types";
+import { parseProviderUsageLimits } from "../../../shared/usage.mts";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botMainThreadKey, botReferenceKey, schedulePreviews } from "./botsSlice";
 import { linkedOnly } from "./authSlice";
 import { toast } from "./uiSlice";
-import { exhaustedInstances } from "../../../shared/model-failover.mts";
-import { parseProviderUsageLimits } from "../../../shared/usage.mts";
-import { failoverModelLabel, proactiveBackup } from "../lib/modelFailover";
 import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItems, scopedShell } from "./threadHelpers";
 import { closeAnsweredNotifications, closeThreadNotices, completionNotification, notifyIfNeeded, requestNotificationPermission, watchedView } from "./threadNotifications";
 import {
@@ -619,7 +617,7 @@ export async function sendMessage(slug: string, text: string, attachments: Attac
     if (!offline()) void flushPendingOutbox(threadId);
     return;
   }
-  const backup = backupBeforeSend(threadId);
+  const backup = await backupBeforeSend(threadId);
   await dispatchMessage(backup ? { ...entry, modelSelection: backup } : entry, replace);
 }
 
@@ -627,12 +625,18 @@ export async function sendMessage(slug: string, text: string, attachments: Attac
  * Settings → Models → Backup model, before the send fails: a local conversation whose account T3 reports
  * as used up goes out on the backup instead (the gateway still moves a turn that fails anyway).
  */
-function backupBeforeSend(threadId: string) {
+async function backupBeforeSend(threadId: string) {
   const state = get();
   const thread = state.threads[threadId];
   if (threadTarget(threadId).environmentId || !thread?.modelSelection || !state.fallbackModel) return null;
+  // Only with a backup chosen: the rules load then, and stay out of the core shell.
   let exhausted: Set<string>;
-  try { exhausted = exhaustedInstances(parseProviderUsageLimits({ providers: state.allProviders }), Date.now()); } catch { return null; }
+  let rules: typeof import("../lib/modelFailover");
+  try {
+    rules = await import("../lib/modelFailover");
+    exhausted = rules.exhaustedInstances(parseProviderUsageLimits({ providers: state.allProviders }), Date.now());
+  } catch { return null; }
+  const { failoverModelLabel, proactiveBackup } = rules;
   const backup = proactiveBackup(thread.modelSelection, state.fallbackModel, exhausted);
   if (backup) toast(`Sent on the backup model: ${failoverModelLabel(thread.modelSelection, state.providers)} is out of usage.`);
   return backup as ModelSelection | null;

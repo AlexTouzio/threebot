@@ -8,7 +8,6 @@ import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
 import { isLocalRoutineTask, loadRoutineAlerts, loadRoutineRuns, saveRoutineAlerts, type RoutineRecord, type RoutineRunRef } from "../lib/routineAlerts";
 import { keepTasksOf, mergeTasks } from "../lib/remoteTasks";
-import { deleteGatewayRoutineChain } from "../lib/modelFailover";
 import { dispatchThread, environmentT3, t3, threadClient, threadTarget, uuid, type StreamHandle } from "../lib/t3";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, ScheduledTask, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
 import { deadline, GATEWAY_PATIENCE_MS, get, keepBoot, PREVIEWS_KEY, set, storeShared, useApp, type BotStatus, type State } from "./context";
@@ -199,7 +198,7 @@ export async function deleteTask(id: string) {
   await taskClient(id).call("scheduledTasks.delete", { id });
   // This machine's routine may have a fallback chain on the gateway; it goes with the routine.
   if (local) {
-    await deleteGatewayRoutineChain(id);
+    await import("../lib/routineChains").then((chains) => chains.deleteGatewayRoutineChain(id), () => undefined);
     set((s) => { const { [id]: _gone, ...rest } = s.routineChains; return { routineChains: rest }; });
   }
 }

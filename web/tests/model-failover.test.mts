@@ -36,6 +36,7 @@ const bundle = await buildOnce({
       export { ModelFailoverNotice, RoutineFailoverLine, noticeFor } from ${JSON.stringify(`${src}components/ModelFailoverNotice.tsx`)};
       export { RoutineAdvancedFields } from ${JSON.stringify(`${src}components/RoutineAdvancedFields.tsx`)};
       export * from ${JSON.stringify(`${src}lib/modelFailover.ts`)};
+      export * from ${JSON.stringify(`${src}lib/routineChains.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
   }],
