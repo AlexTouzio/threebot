@@ -8,13 +8,16 @@ import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import "../routines.css";
 import { anyAlert, effectiveAlerts, isLocalRoutineTask, observedFailureStreak, REPEATED_FAILURE_THRESHOLD, routineOwner, routinePlace } from "../../lib/routineAlerts";
-import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, localDateTime, moveRoutineToChat, readRoutineProgress, removeRoutine, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
+import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
 import { shellWithCard } from "../../lib/t3Cards";
 import { threadKey } from "../../lib/t3";
 import { useScopedModelLabelData } from "../../lib/useModelPickerData";
 import { noteEnvironmentFeature, noteFeature, useEnvironmentFeature, useT3Features } from "../../lib/t3Extensions";
 import { RichMarkdown } from "../RichMarkdown";
 import { checkRoutineAdvanced, RoutineAdvancedFields, type RoutineAdvanced } from "../RoutineAdvancedFields";
+import type { RoutineModelRef } from "../../../../shared/routine-advanced.mts";
+import { saveGatewayRoutineChain } from "../../lib/routineChains";
+import { RoutineFailoverLine } from "../ModelFailoverNotice";
 
 export function DetailsSection({ title, children, action, headingRef, headingTabIndex }: { title: string; children: React.ReactNode; action?: React.ReactNode; headingRef?: React.Ref<HTMLDivElement>; headingTabIndex?: number }) {
   return (
@@ -122,9 +125,14 @@ export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () =
 
 type RoutineEditor = "title" | "instruction" | "schedule" | "advanced" | null;
 
-function routineAdvancedOf(task: ScheduledTask): RoutineAdvanced {
+/**
+ * A routine's advanced options. Its fallback chain is T3's when T3 keeps one on the task, else the one the
+ * gateway keeps for this machine's routines (`gatewayChain`) while T3 Code doesn't store chains itself.
+ */
+function routineAdvancedOf(task: ScheduledTask, gatewayChain?: readonly RoutineModelRef[]): RoutineAdvanced {
+  const native = Array.isArray(task.fallbackModels) ? task.fallbackModels : [];
   return {
-    fallbackModels: Array.isArray(task.fallbackModels) ? task.fallbackModels : [],
+    fallbackModels: native.length ? native : [...(gatewayChain ?? [])],
     gateScript: typeof task.gateScript === "string" && task.gateScript.trim() ? task.gateScript.trim() : null,
   };
 }
@@ -202,6 +210,8 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const refocusEditor = useRef(false);
   // Snapshot of the routine when an editor opened, so an external edit to the same field is detected even after React re-renders.
   const openedTask = useRef<ScheduledTask | null>(null);
+  // The advanced options as the editor opened them: the baseline a save compares against.
+  const openedAdvanced = useRef<RoutineAdvanced | null>(null);
   const editIds = useId();
   const titleField = useRef<HTMLInputElement>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
@@ -221,9 +231,28 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const ownerEnvId = local ? undefined : task.environmentId;
   const ownerMachine = local ? localMachine : machines?.find((machine) => machine.environmentId === task.environmentId);
   const remoteGateState = useEnvironmentFeature(ownerEnvId, "routineGateScript");
-  const existingAdvanced = routineAdvancedOf(task);
+  // T3 Code keeps fallback chains itself once it says so; until then this gateway keeps them for its own
+  // machine's routines and runs them (server/model-failover.mts). Another machine's routine needs its T3.
+  // A chain the gateway kept before T3 could is still shown and still runs while T3's own is empty;
+  // the next save moves it to T3.
+  const nativeFallbacks = t3Features.routineFallbackModels === "supported";
+  const gatewayFallbacks = local && !nativeFallbacks;
+  const gatewayChain = useApp((s) => (local ? s.routineChains[task.id] : undefined));
+  const advancedOf = (value: ScheduledTask) => routineAdvancedOf(value, local ? gatewayChain : undefined);
+  useEffect(() => { if (local) void loadRoutineChains(); }, [local, task.id]);
+  // Chains that arrive after the editor opened fill a draft nobody has touched yet, so a save never
+  // mistakes "not loaded" for "removed".
+  useEffect(() => {
+    if (editor !== "advanced" || !openedAdvanced.current || !sameRoutineAdvanced(advancedDraft, openedAdvanced.current)) return;
+    const next = routineAdvancedOf(openedTask.current ?? task, local ? gatewayChain : undefined);
+    if (sameRoutineAdvanced(next, openedAdvanced.current)) return;
+    openedAdvanced.current = next;
+    setAdvancedDraft(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a newly loaded chain re-seeds the draft
+  }, [gatewayChain]);
+  const existingAdvanced = advancedOf(task);
   const isWebhook = task.schedule.type === "webhook";
-  const showFallbacks = t3Features.routineFallbackModels === "supported" || existingAdvanced.fallbackModels.length > 0;
+  const showFallbacks = nativeFallbacks || gatewayFallbacks || existingAdvanced.fallbackModels.length > 0;
   const gateSupported = local
     ? (t3Features.routineGateScript === "supported" || (t3Features.routineGateScript !== "unsupported" && (runtimeGateScripts || localMachine?.scheduledTaskGateScripts === true)))
     : (remoteGateState === "supported" || (remoteGateState !== "unsupported" && ownerMachine?.scheduledTaskGateScripts === true));
@@ -318,7 +347,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   // The draft the form holds right now, as T3 would store it; a draft that is not a schedule yet counts as changed.
   const draftSchedule = editor === "schedule" && scheduleDraft && task.schedule.type !== "webhook" ? asSchedule(scheduleDraft, task.schedule) : null;
   const scheduleDirty = !!draftSchedule && (!("schedule" in draftSchedule) || !routineScheduleSame(draftSchedule.schedule, task.schedule));
-  const advancedDirty = editor === "advanced" && !sameRoutineAdvanced(advancedDraft, routineAdvancedOf(task));
+  const advancedDirty = editor === "advanced" && !sameRoutineAdvanced(advancedDraft, openedAdvanced.current ?? advancedOf(task));
   const dirty = editor === "title" ? titleDraft.trim() !== task.title : editor === "instruction" ? promptDraft.trim() !== task.prompt : editor === "advanced" ? advancedDirty : scheduleDirty;
   const focusEditor = (which: RoutineEditor) => {
     if (which === "title") { titleField.current?.focus(); titleField.current?.select(); }
@@ -332,7 +361,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     if (next === "title") setTitleDraft(task.title);
     if (next === "instruction") setPromptDraft(task.prompt);
     if (next === "schedule" && task.schedule.type !== "webhook") setScheduleDraft(routineScheduleDraft(task.schedule));
-    if (next === "advanced") setAdvancedDraft(routineAdvancedOf(task));
+    if (next === "advanced") { const opened = advancedOf(task); openedAdvanced.current = opened; setAdvancedDraft(opened); }
     setEditor(next);
   };
   // Opening another field goes through the same question as leaving: nothing typed is thrown away.
@@ -374,7 +403,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     if (editor === "advanced") {
       const checked = checkRoutineAdvanced(advancedDraft, providers, model ? { instanceId: model.instanceId, model: model.model } : null);
       if (checked.errors.length > 0) { setEditError(checked.errors[0]); focusEditor("advanced"); return; }
-      const baselineAdvanced = routineAdvancedOf(openedTask.current ?? task);
+      const baselineAdvanced = openedAdvanced.current ?? advancedOf(openedTask.current ?? task);
       const fallbacksChanged = checked.value.fallbackModels.length !== baselineAdvanced.fallbackModels.length
         || checked.value.fallbackModels.some((item, idx) => item.instanceId !== baselineAdvanced.fallbackModels[idx]?.instanceId || item.model !== baselineAdvanced.fallbackModels[idx]?.model);
       const gateChanged = showGate && checked.value.gateScript !== baselineAdvanced.gateScript;
@@ -396,9 +425,24 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     busy.current = true; setSavingEdit(true);
     try {
       const baseline = openedTask.current ?? task;
-      const saved = await updateRoutineDetails(baseline, { ...(title === undefined ? {} : { title }), ...(prompt === undefined ? {} : { prompt }), ...(schedule === undefined ? {} : { schedule }), ...(advancedPatch ?? {}) });
-      if (advancedPatch) {
+      // This gateway keeps the chain while T3 doesn't: it is saved there, and only the rest goes to T3.
+      const { fallbackModels: chainPatch, ...t3Advanced } = advancedPatch ?? {};
+      const chainOnGateway = gatewayFallbacks && chainPatch !== undefined;
+      let storedChain = local ? gatewayChain : undefined;
+      if (chainOnGateway) {
+        storedChain = await saveGatewayRoutineChain(task.id, chainPatch);
+        const chain = storedChain;
+        useApp.setState((s) => ({ routineChains: { ...s.routineChains, [task.id]: chain } }));
+      }
+      const t3Patch = { ...(title === undefined ? {} : { title }), ...(prompt === undefined ? {} : { prompt }), ...(schedule === undefined ? {} : { schedule }), ...(chainOnGateway ? t3Advanced : advancedPatch ?? {}) };
+      // Only the chain changed: T3's task is untouched, so it stays as shown.
+      const saved = Object.keys(t3Patch).length > 0 ? await updateRoutineDetails(baseline, t3Patch) : task;
+      if (advancedPatch && !chainOnGateway) {
         const persisted = routineAdvancedOf(saved);
+        // T3 has the chain now: the gateway's older copy would otherwise run next to it.
+        if (local && chainPatch !== undefined && gatewayChain?.length && (chainPatch.length === 0 || persisted.fallbackModels.length > 0)) {
+          await forgetRoutineChain(task.id).then(() => { storedChain = undefined; }, () => {});
+        }
         const droppedFallbacks = (advancedPatch.fallbackModels?.length ?? 0) > 0 && persisted.fallbackModels.length === 0;
         const droppedGate = Boolean(advancedPatch.gateScript) && !persisted.gateScript;
         if (droppedFallbacks || droppedGate) {
@@ -414,8 +458,8 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
       }
       setTitleDraft(saved.title); setPromptDraft(saved.prompt);
       if (saved.schedule.type !== "webhook") setScheduleDraft(routineScheduleDraft(saved.schedule));
-      setAdvancedDraft(routineAdvancedOf(saved));
-      openedTask.current = null;
+      setAdvancedDraft(routineAdvancedOf(saved, storedChain));
+      openedTask.current = null; openedAdvanced.current = null;
       setDiscarding(false); afterDiscard.current = null;
       focusAfter.current = editor;
       setEditor(null);
@@ -423,6 +467,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     } catch (cause) {
       // Advance the baseline to the latest version in the store so a second Save after reviewing a conflict goes through.
       openedTask.current = useApp.getState().tasks.find((t) => t.id === task.id && (t.environmentId ?? "") === (task.environmentId ?? "")) ?? task;
+      if (editor === "advanced") openedAdvanced.current = routineAdvancedOf(openedTask.current, local ? useApp.getState().routineChains[task.id] : undefined);
       setEditError(cause instanceof Error ? cause.message : "Couldn't save this change.");
       refocusEditor.current = true;
     } finally { busy.current = false; setSavingEdit(false); }
@@ -704,13 +749,14 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
               primary={model ? { instanceId: model.instanceId, model: model.model } : null}
               isWebhook={isWebhook}
               gateSupported={gateSupported}
+              fallbacksSupported={nativeFallbacks || gatewayFallbacks}
             />
             {editorFooter()}
           </div>
         ) : (
           <div className="rounded-2xl bg-card px-3.5 py-3 text-[13px] text-muted">
             {(() => {
-              const currentAdvanced = routineAdvancedOf(task);
+              const currentAdvanced = advancedOf(task);
               const parts: string[] = [];
               if (currentAdvanced.fallbackModels.length > 0) {
                 parts.push(`${currentAdvanced.fallbackModels.length} fallback model${currentAdvanced.fallbackModels.length === 1 ? "" : "s"}`);
@@ -722,6 +768,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
               if (showFallbacks && showGate) return "No fallback models or gate script configured.";
               return showGate ? "No gate script configured." : "No fallback models configured.";
             })()}
+            {local && <RoutineFailoverLine taskId={task.id} />}
           </div>
         )}
       </DetailsSection>

@@ -1,6 +1,8 @@
-// A routine's advanced options: fallback models (tried in order when the routine's model is out of quota)
-// and a zero-token gate script (exit 0 runs; any non-zero exit skips at 0 tokens). Checked with the same
-// rules the gateway uses (shared/routine-advanced.mts). Each part hides when T3 says it doesn't have it.
+// A routine's advanced options: fallback models (tried in order when the routine's model is out of usage,
+// rate limited or down) and a zero-token gate script (exit 0 runs; any non-zero exit skips at 0 tokens).
+// Checked with the same rules the gateway uses (shared/routine-advanced.mts). Fallback models work on any
+// T3 for this machine's routines, since the gateway keeps and runs them (server/model-failover.mts); the
+// gate script hides when T3 says it doesn't have it.
 import { useId } from "react";
 import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import {
@@ -9,6 +11,7 @@ import {
 } from "../../../shared/routine-advanced.mts";
 import type { Provider } from "../lib/types";
 import { useT3Features } from "../lib/t3Extensions";
+import { useT } from "../i18n";
 
 export type { RoutineAdvanced } from "../../../shared/routine-advanced.mts";
 export const EMPTY_ROUTINE_ADVANCED: RoutineAdvanced = { fallbackModels: [], gateScript: null };
@@ -18,18 +21,21 @@ export function checkRoutineAdvanced(value: RoutineAdvanced, providers: readonly
   return normalizeRoutineAdvanced(value, { primary, providers: providers.map((provider) => ({ instanceId: provider.instanceId, driver: provider.driver })) });
 }
 
-export function RoutineAdvancedFields({ value, onChange, providers, primary, isWebhook = false, gateSupported }: {
+export function RoutineAdvancedFields({ value, onChange, providers, primary, isWebhook = false, gateSupported, fallbacksSupported }: {
   value: RoutineAdvanced;
   onChange: (next: RoutineAdvanced) => void;
   providers: readonly Provider[];
   primary: RoutineModelRef | null;
   isWebhook?: boolean;
   gateSupported?: boolean;
+  /** Whether a chain can be kept for this routine: T3 stores it, or this gateway does for its own machine. */
+  fallbacksSupported?: boolean;
 }) {
+  const t = useT();
   const { features } = useT3Features();
   const id = useId();
   const { errors } = checkRoutineAdvanced(value, providers, primary);
-  const showFallbacks = features.routineFallbackModels === "supported" || value.fallbackModels.length > 0;
+  const showFallbacks = (fallbacksSupported ?? features.routineFallbackModels === "supported") || value.fallbackModels.length > 0;
   const canGate = gateSupported ?? features.routineGateScript === "supported";
   const showGate = !isWebhook && (canGate || Boolean(value.gateScript));
   const usable = providers.filter((provider) => provider.enabled && provider.models.length);
@@ -47,11 +53,11 @@ export function RoutineAdvancedFields({ value, onChange, providers, primary, isW
     <div className="space-y-4" data-routine-advanced>
       {showFallbacks && (
         <fieldset className="space-y-2">
-          <legend className="text-[13px] font-medium">Fallback models</legend>
-          <p className="text-[12px] text-muted">If the routine's model is out of quota or down, these are tried in order. Up to {MAX_FALLBACK_MODELS} models from up to {MAX_FALLBACK_FAMILIES} providers.</p>
+          <legend className="text-[13px] font-medium">{t("routine.fallback.title")}</legend>
+          <p className="text-[12px] text-muted">{t("routine.fallback.desc", { models: MAX_FALLBACK_MODELS, providers: MAX_FALLBACK_FAMILIES })}</p>
           {value.fallbackModels.map((ref, index) => (
             <div key={`${keyOf(ref)}-${index}`} className="flex items-center gap-1">
-              <select aria-label={`Fallback ${index + 1}`} value={keyOf(ref)} className="min-w-0 flex-1 rounded-lg border border-line bg-transparent px-2 py-1 text-[13px]"
+              <select aria-label={`Fallback ${index + 1}`} value={keyOf(ref)} className="min-w-0 flex-1 truncate rounded-lg border border-line bg-transparent px-2 py-1 text-[13px]"
                 onChange={(event) => {
                   const [instanceId, model] = event.target.value.split("\u0000");
                   setModels(value.fallbackModels.map((item, i) => i === index ? { instanceId, model } : item));
@@ -75,7 +81,7 @@ export function RoutineAdvancedFields({ value, onChange, providers, primary, isW
                 const free = usable.flatMap((provider) => provider.models.map((model) => ({ instanceId: provider.instanceId, model: model.slug }))).find((ref) => !taken.has(keyOf(ref)));
                 if (free) setModels([...value.fallbackModels, free]);
               }}>
-              <Plus size={13} aria-hidden="true" />Add a fallback model
+              <Plus size={13} aria-hidden="true" />{t("routine.fallback.add")}
             </button>
           )}
         </fieldset>

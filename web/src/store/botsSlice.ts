@@ -194,7 +194,13 @@ export async function runTaskNow(id: string) {
 }
 
 export async function deleteTask(id: string) {
+  const local = !get().tasks.find((task: ScheduledTask) => task.id === id)?.environmentId;
   await taskClient(id).call("scheduledTasks.delete", { id });
+  // This machine's routine may have a fallback chain on the gateway; it goes with the routine.
+  if (local) {
+    await import("../lib/routineChains").then((chains) => chains.deleteGatewayRoutineChain(id), () => undefined);
+    set((s) => { const { [id]: _gone, ...rest } = s.routineChains; return { routineChains: rest }; });
+  }
 }
 
 // ---------- selectors ----------

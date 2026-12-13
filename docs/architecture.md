@@ -251,7 +251,9 @@ the scheduler and the source of each run; the note is only the memory a fresh ru
 lack.
 
 Routines also support ordered **Fallback Model Chains** (up to 6 models across up to 3 provider
-families) and **Zero-Token Gate Scripts** (local shell commands run before timed ticks with a fixed
+families; kept by the gateway in `.botapp/routine-fallbacks.json` until T3 Code stores them, and run by
+`server/model-failover.mts`, which also applies Settings → Models → Backup model to Bot turns that fail
+on usage limits, rate limits, overload or provider outages) and **Zero-Token Gate Scripts** (local shell commands run before timed ticks with a fixed
 60-second timeout — exit 0 runs, any non-zero exit skips at zero tokens, and timeout or spawn errors
 fail closed). See [Routines](routines.md).
 

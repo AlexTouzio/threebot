@@ -105,6 +105,8 @@ export type State = {
   tasks: ScheduledTask[];
   /** Per-routine ownership and alert choices, shared by every device through the gateway. */
   routineAlerts: Record<string, RoutineRecord>;
+  /** Fallback chains this gateway keeps for its own machine's routines while T3 Code doesn't, by task id. */
+  routineChains: Record<string, { instanceId: string; model: string }[]>;
   /** The newest observed conversation per task, from the gateway's persisted refs. */
   routineRuns: Record<string, RoutineRunRef>;
   /** A run-ref read failed for this task; the list must not present the old ref as current. */
@@ -179,6 +181,7 @@ export const useApp = create<State>(() => ({
   providerModelPreferences: {},
   tasks: [],
   routineAlerts: {},
+  routineChains: {},
   routineRuns: {},
   routineRunsStale: {},
   quietRuns: {},

@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { findOnlinePeerNode, switchToNodeUrl, type KnownNode } from "../lib/nodeFailover";
 import { refreshBots, toast, useApp, type ThreadData } from "../store";
 import type { Bot } from "../lib/types";
 import { Spinner } from "./ui";
+// Loads on first use: most chats never had a failover, so it stays out of the core shell.
+const ModelFailoverNotice = lazy(() => import("./ModelFailoverNotice").then((module) => ({ default: module.ModelFailoverNotice })));
 
 export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bot; threadId: string | null; data: ThreadData | undefined; isChild: boolean; offline: boolean }) {
   const machines = useApp((s) => s.machines);
@@ -34,6 +36,7 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
     }
   };
   return <>
+    {!offline && <Suspense fallback={null}><ModelFailoverNotice bot={bot} threadId={threadId} /></Suspense>}
     {offline && peerNode && (
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
         <span className="text-muted">This Threebot host isn't answering, but <strong className="text-fg">{peerNode.label}</strong> is online.</span>

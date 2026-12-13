@@ -54,6 +54,8 @@ import { sameOriginRequest } from "./request-origin.mts";
 import { createRooms } from "./rooms.mts";
 import { createRoutineAlertRoutes, createRoutinePrefs } from "./routine-alerts.mts";
 import { createRoutineHistoryRoutes } from "./routine-history.mts";
+import { createRoutineFallbackRoutes, createRoutineFallbacks } from "./routine-fallbacks.mts";
+import { createFailoverStore, createModelFailover, createModelFailoverRoutes } from "./model-failover.mts";
 import { createExternalMemoryWorker } from "./external-memory.mts";
 import { createExternalMemoryRoutes } from "./routes/external-memory.mts";
 import { createAuthRoutes } from "./routes/auth.mts";
@@ -340,6 +342,9 @@ const rooms = createRooms({ file: path.join(appDir, "rooms.json"), onChange: () 
 const siteIcons = createSiteIcons({ dir: path.join(appDir, "site-icons") });
 const threadMeta = createThreadMeta({ file: path.join(appDir, "thread-meta.json") });
 const routinePrefs = createRoutinePrefs({ file: path.join(appDir, "routine-alerts.json") });
+// Fallback chains T3 Code doesn't store yet, and the record of every failover (see model-failover.mts).
+const routineFallbacks = createRoutineFallbacks({ file: path.join(appDir, "routine-fallbacks.json") });
+const failoverStore = createFailoverStore({ file: path.join(appDir, "model-failover.json") });
 const pushStore = createPushStore({ file: path.join(appDir, "push.json"), maskText: secretMasker.maskText, locale: () => settingsStore.resolveLocale() });
 
 // ---------- executor, bot workspaces, environments & cluster ----------
@@ -662,6 +667,8 @@ const externalMemoryRoutes = createExternalMemoryRoutes({
   settingsStore, listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, saveBot: botWorkspace.saveBot, vault,
   worker: externalMemory, send, readBody, requireJson,
 });
+const routineFallbackRoutes = createRoutineFallbackRoutes({ store: routineFallbacks, readBody });
+const modelFailoverRoutes = createModelFailoverRoutes({ store: failoverStore });
 const routineAlertRoutes = createRoutineAlertRoutes({ store: routinePrefs, botExists: async (slug) => (await botWorkspace.getBot(slug)) !== null, readBody });
 const routineProgressRoutes = createRoutineProgressRoutes({
   getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
@@ -780,6 +787,13 @@ const pushNotifier = createPushNotifier({
   routines: { alerts: (taskId) => routinePrefs.get(taskId) },
   maskText: secretMasker.maskText, locale: () => settingsStore.resolveLocale(),
 });
+// Moves a Bot turn or routine run that failed on capacity to its backup model (Settings → Models, or the routine's chain).
+const modelFailover = createModelFailover({
+  streams: localStreams, rpc: t3rpc, bots: botWorkspace.listBots, store: failoverStore,
+  routineChain: (taskId) => routineFallbacks.get(taskId), maskText: secretMasker.maskText,
+  onEvent: (event) => events.emit("failover", { threadId: event.threadId, taskId: event.taskId }),
+  onTasksDeleted: (taskIds) => { void routineFallbacks.prune(taskIds).catch((error) => console.error("routine fallbacks:", (error as Error).message)); },
+});
 let pushNotifierStarted = false;
 function activateLocalT3(nextToken: string) {
   const trimmed = nextToken.trim();
@@ -791,11 +805,11 @@ function activateLocalT3(nextToken: string) {
   usageDashboardRoutes.clearCache();
   secretMasker.addSecret(trimmed);
   if (!remoteOnly) { provisioner?.stop(); provisioner = createLocalProvisioner(); }
-  if (!remoteOnly && !pushNotifierStarted) { pushNotifierStarted = true; pushNotifier.start(); }
+  if (!remoteOnly && !pushNotifierStarted) { pushNotifierStarted = true; pushNotifier.start(); modelFailover.start(); }
   events.emit("machines", { action: "connected" });
   void monitors.scanWatchdog();
 }
-if (!remoteOnly && localToken) { pushNotifierStarted = true; pushNotifier.start(); }
+if (!remoteOnly && localToken) { pushNotifierStarted = true; pushNotifier.start(); modelFailover.start(); }
 const setupRoutes = createSetupRoutes({
   t3Url: cfg.t3Url, tokenFile: setupTokenFile, hasLocalToken: () => Boolean(localToken),
   remoteOnly, secondaryProfile, isLocalRequest: (req) => isLocalProfileRequest(req, profileId, cfg.port),
@@ -809,7 +823,7 @@ const authenticatedHandlers = [
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,
-  routineAlertRoutes.handle, routineProgressRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
+  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
   memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle,
 ];
@@ -934,6 +948,7 @@ function stopGateway() {
   server.closeAllConnections();
   for (const socket of auth.upgraded) socket.destroy();
   pushNotifier.stop();
+  modelFailover.stop();
   routineHistoryRoutes.close();
   localStreams.close();
   monitors.stopTimers();
