@@ -465,7 +465,7 @@ test('the task guides answer "daily GitHub digest" and "T3 Code from your phone"
   }
   // The digest guide is a working recipe: read-only prompt, example output, quiet days, and honest limits.
   const digest = readFileSync(repo + 'docs/github-daily-digest.md', 'utf8');
-  has(digest, /Read only\..*\nNever comment, review, label, assign, merge, close, push, re-run jobs or edit anything\./, 'digest prompt is read-only');
+  has(digest, /Read only\..*\r?\nNever comment, review, label, assign, merge, close, push, re-run jobs or edit anything\./, 'digest prompt is read-only');
   has(digest, /ends with \(pass\)/, 'digest prompt passes quietly');
   has(digest, /routine_progress_read[\s\S]*routine_progress_save/, 'digest prompt keeps its place');
   has(digest, /## What a digest looks like/, 'digest shows an example');
