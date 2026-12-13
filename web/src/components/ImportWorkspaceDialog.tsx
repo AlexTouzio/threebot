@@ -5,9 +5,12 @@
 // A workspace preview can run into the import limit, and then the limit is charged to whichever Bot was read
 // first. So the preview says so, and the import re-reads only the Bots that were picked: what one of them
 // spends is never taken from another. Nothing is created for a Bot with nothing to bring.
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+//
+// The dialog has one scroll: the tab strip and the footer (the action of each tab) never move, and only the
+// body scrolls, on a phone and on the desktop alike.
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import { AlertTriangle, ChevronDown } from "lucide-react";
+import { AlertTriangle, Bot, Brain, Check, CheckCircle2, ChevronDown, Eye, FileText, Folder, Info, Search, Sparkles, X } from "lucide-react";
 import { Modal, Pill, Spinner } from "./ui";
 import { useT, type MessageKey, type TranslateFn } from "../i18n";
 import {
@@ -38,16 +41,63 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
   return state;
 }
 
-/** A pickable row. Only text goes in here: a control inside the label would be opened by the same click. */
-function Check({ checked, onChange, children }: { checked: boolean; onChange: (checked: boolean) => void; children: ReactNode }) {
+/** The dialog's one scrolling region, with the tab's action kept out of it in a footer that never scrolls. */
+function TabFrame({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
   return (
-    <label className="flex items-start gap-2 rounded-xl border border-line p-2.5 hover:bg-hover">
-      <input type="checkbox" className="mt-1" checked={checked} onChange={(event) => onChange(event.target.checked)} />
-      <span className="min-w-0 flex-1">{children}</span>
-    </label>
+    <>
+      <div className="import-workspace-body min-h-0 flex-1 overflow-y-auto px-5 py-3.5">
+        <div className="space-y-2.5">{children}</div>
+      </div>
+      {footer && <div className="import-workspace-footer flex shrink-0 flex-wrap items-center justify-end gap-3 px-5 py-3">{footer}</div>}
+    </>
+  );
+}
+
+/**
+ * A real checkbox, restyled: the native input keeps its semantics, its label and the keyboard, and the box
+ * beside it is decoration. Never a switch: this is a list of things being picked, not a setting being flipped.
+ */
+function CheckboxControl({ id, checked, disabled, label, onChange }: {
+  id?: string; checked: boolean; disabled?: boolean; label?: string; onChange: (checked: boolean) => void;
+}) {
+  return (
+    <span className="relative mt-0.5 grid shrink-0 place-items-center">
+      <input id={id} type="checkbox" checked={checked} disabled={disabled} aria-label={label}
+        className="peer sr-only" onChange={(event) => onChange(event.target.checked)} />
+      <span aria-hidden="true" className={clsx(
+        "grid size-5 place-items-center rounded-[7px] border border-[var(--border-strong)] text-transparent transition-[background-color,border-color,color]",
+        "peer-checked:border-pill peer-checked:bg-pill peer-checked:text-pill-fg",
+        "peer-disabled:opacity-40",
+        "peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent",
+      )}>
+        <Check size={13} strokeWidth={3} />
+      </span>
+    </span>
+  );
+}
+
+/** A pickable row. Only text goes in the label: a control inside it would be opened by the same click. */
+function PickRow({ checked, onChange, children, extra }: { checked: boolean; onChange: (checked: boolean) => void; children: ReactNode; extra?: ReactNode }) {
+  return (
+    <div className="min-w-0 overflow-hidden rounded-2xl border border-line bg-elevated">
+      <label className="flex min-h-11 min-w-0 cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover">
+        <CheckboxControl checked={checked} onChange={onChange} />
+        <span className="min-w-0 flex-1">{children}</span>
+      </label>
+      {extra}
+    </div>
   );
 }
 const toggle = (list: string[], key: string, on: boolean) => on ? [...new Set([...list, key])] : list.filter((item) => item !== key);
+/** An inline failure: the icon and the edge carry the alarm, the text stays readable in every theme. */
+function InlineAlert({ tone = "attention", children }: { tone?: "attention" | "danger"; children: ReactNode }) {
+  return (
+    <div role="alert" className={clsx("flex min-w-0 flex-wrap items-start gap-2 rounded-xl border px-3 py-2 text-[12.5px] text-fg", tone === "danger" ? "border-danger/40" : "border-attention/40")}>
+      <AlertTriangle size={14} className={clsx("mt-0.5 shrink-0", tone === "danger" ? "text-danger" : "text-attention")} aria-hidden="true" />
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{children}</span>
+    </div>
+  );
+}
 
 function McpTab({ onDone }: { onDone: (message: string) => void }) {
   const { value, error, loading } = useLoad(() => t3Extensions.agentMcpServers(), []);
@@ -55,10 +105,10 @@ function McpTab({ onDone }: { onDone: (message: string) => void }) {
   const [values, setValues] = useState<Record<string, Record<string, string>>>({});
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  if (loading) return <Spinner />;
-  if (error) return <p className="text-[13px] text-danger" role="alert">{error}</p>;
+  if (loading) return <TabFrame><p className="flex items-center gap-2 text-[13px] text-muted"><Spinner />Looking for MCP servers…</p></TabFrame>;
+  if (error) return <TabFrame><InlineAlert>{error}</InlineAlert></TabFrame>;
   const servers: AgentMcpImportPlan[] = value?.servers ?? [];
-  if (!servers.length) return <p className="text-[13px] text-muted">None of your agents has an MCP server T3 Code can bring over.</p>;
+  if (!servers.length) return <TabFrame><p className="text-[13px] text-muted">None of your agents has an MCP server T3 Code can bring over.</p></TabFrame>;
   const ready = picked.length > 0 && picked.every((key) => servers.find((plan) => plan.key === key)?.valuesToEnter.every((name) => values[key]?.[name]?.trim()));
   const run = async () => {
     setBusy(true); setFailure(null);
@@ -73,22 +123,25 @@ function McpTab({ onDone }: { onDone: (message: string) => void }) {
     finally { setBusy(false); }
   };
   return (
-    <div className="space-y-2">
+    <TabFrame footer={<Pill className="min-h-11 shrink-0" disabled={!ready || busy} onClick={() => void run()}>{busy && <Spinner />}{busy ? "Importing…" : "Import servers"}</Pill>}>
       {servers.map((plan) => (
-        <Check key={plan.key} checked={picked.includes(plan.key)} onChange={(on) => setPicked(toggle(picked, plan.key, on))}>
+        <PickRow key={plan.key} checked={picked.includes(plan.key)} onChange={(on) => setPicked(toggle(picked, plan.key, on))}
+          extra={picked.includes(plan.key) && plan.valuesToEnter.length > 0 ? (
+            <div className="space-y-1.5 px-3.5 pb-3">
+              {plan.valuesToEnter.map((name) => (
+                <input key={name} type="password" autoComplete="off" aria-label={`${name} for ${plan.name}`} placeholder={name} value={values[plan.key]?.[name] ?? ""}
+                  onChange={(event) => setValues({ ...values, [plan.key]: { ...values[plan.key], [name]: event.target.value } })}
+                  className="min-h-11 w-full rounded-xl border border-line bg-active px-3 text-[13px] text-fg outline-none placeholder:text-faint" />
+              ))}
+            </div>
+          ) : undefined}>
           <span className="block text-[13.5px] font-medium">{plan.name}<span className="ms-2 text-[12px] font-normal text-muted">from {agentName(plan.agent)}</span></span>
           <span className="block truncate font-mono text-[11.5px] text-muted">{plan.transport === "stdio" ? [plan.command, ...(plan.args ?? [])].join(" ") : plan.url}</span>
-          {plan.warnings.map((warning) => <span key={warning} className="mt-1 flex items-start gap-1 text-[12px] text-muted"><AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />{warning}</span>)}
-          {picked.includes(plan.key) && plan.valuesToEnter.map((name) => (
-            <input key={name} type="password" autoComplete="off" aria-label={`${name} for ${plan.name}`} placeholder={name} value={values[plan.key]?.[name] ?? ""}
-              onChange={(event) => setValues({ ...values, [plan.key]: { ...values[plan.key], [name]: event.target.value } })}
-              className="mt-1 w-full rounded-lg border border-line bg-transparent px-2 py-1 text-[13px]" />
-          ))}
-        </Check>
+          {plan.warnings.map((warning) => <span key={warning} className="mt-1 flex items-start gap-1 text-[12px] text-muted"><AlertTriangle size={12} className="mt-0.5 shrink-0 text-attention" aria-hidden="true" />{warning}</span>)}
+        </PickRow>
       ))}
-      {failure && <p className="text-[13px] text-danger" role="alert">{failure}</p>}
-      <div className="flex justify-end"><Pill disabled={!ready || busy} onClick={() => void run()}>{busy ? "Importing…" : "Import servers"}</Pill></div>
-    </div>
+      {failure && <InlineAlert>{failure}</InlineAlert>}
+    </TabFrame>
   );
 }
 
@@ -97,10 +150,10 @@ function SessionsTab({ onDone }: { onDone: (message: string) => void }) {
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  if (loading) return <p className="flex items-center gap-2 text-[13px] text-muted"><Spinner />Looking for sessions…</p>;
-  if (error) return <p className="text-[13px] text-danger" role="alert">{error}</p>;
+  if (loading) return <TabFrame><p className="flex items-center gap-2 text-[13px] text-muted"><Spinner />Looking for sessions…</p></TabFrame>;
+  if (error) return <TabFrame><InlineAlert>{error}</InlineAlert></TabFrame>;
   const sessions: AgentSession[] = value?.sessions ?? [];
-  if (!sessions.length) return <p className="text-[13px] text-muted">No Claude, Codex or OpenCode sessions found.</p>;
+  if (!sessions.length) return <TabFrame><p className="text-[13px] text-muted">No Claude, Codex or OpenCode sessions found.</p></TabFrame>;
   const run = async () => {
     setBusy(true); setFailure(null);
     try {
@@ -115,16 +168,15 @@ function SessionsTab({ onDone }: { onDone: (message: string) => void }) {
     finally { setBusy(false); }
   };
   return (
-    <div className="space-y-2">
+    <TabFrame footer={<Pill className="min-h-11 shrink-0" disabled={!picked.length || busy} onClick={() => void run()}>{busy && <Spinner />}{busy ? "Importing…" : "Adopt as Bots"}</Pill>}>
       {sessions.map((session) => (
-        <Check key={session.id} checked={picked.includes(session.id)} onChange={(on) => setPicked(toggle(picked, session.id, on))}>
+        <PickRow key={session.id} checked={picked.includes(session.id)} onChange={(on) => setPicked(toggle(picked, session.id, on))}>
           <span className="block truncate text-[13.5px] font-medium">{session.title}</span>
           <span className="block truncate text-[12px] text-muted">{agentName(session.agent)} · {session.messageCount} messages{session.workspaceRoot ? ` · ${session.workspaceRoot}` : ""}</span>
-        </Check>
+        </PickRow>
       ))}
-      {failure && <p className="text-[13px] text-danger" role="alert">{failure}</p>}
-      <div className="flex justify-end"><Pill disabled={!picked.length || busy} onClick={() => void run()}>{busy ? "Importing…" : "Adopt as Bots"}</Pill></div>
-    </div>
+      {failure && <InlineAlert>{failure}</InlineAlert>}
+    </TabFrame>
   );
 }
 
@@ -132,7 +184,7 @@ function SessionsTab({ onDone }: { onDone: (message: string) => void }) {
 function SkipList({ skipped, truncated }: { skipped: ImportSkip[]; truncated?: boolean }) {
   const t = useT();
   return (
-    <div className="mt-1 min-w-0 space-y-0.5">
+    <div className="mt-1 min-w-0 space-y-0.5 text-[12px] text-muted">
       <ul className="min-w-0">
         {skipped.map((skip) => (
           <li key={skipKey(skip)} className="min-w-0 [overflow-wrap:anywhere]">
@@ -195,65 +247,80 @@ function WorkspaceResult({ result, onClose }: { result: WorkspaceImportResult; o
   // The Import button is gone with the picker; focus follows the result instead of falling to the page.
   useEffect(() => { heading.current?.focus(); }, []);
   const hasSkips = [...result.imported, ...result.notImported].some((bot) => bot.skipped.length) || result.skipped.length > 0;
-  const title = !result.imported.length && !result.failed.length ? t("apps.importResultNone")
-    : result.failed.length ? t("apps.importResultErrors")
-      : hasSkips ? t("apps.importResultSkipped")
+  const outcome = !result.imported.length && !result.failed.length ? "none" : result.failed.length ? "failed" : hasSkips ? "skipped" : "complete";
+  const title = outcome === "none" ? t("apps.importResultNone")
+    : outcome === "failed" ? t("apps.importResultErrors")
+      : outcome === "skipped" ? t("apps.importResultSkipped")
         : t("apps.importResultComplete");
+  // A check is only a celebration when nothing was left out; an empty import earns no check at all.
+  const Icon = outcome === "complete" ? CheckCircle2 : outcome === "none" ? Info : AlertTriangle;
   const counts = [
     t("apps.importBotsImported", { count: result.imported.length }),
     ...(result.notImported.length ? [t("apps.importBotsNotCreated", { count: result.notImported.length })] : []),
     ...(result.failed.length ? [t("apps.importBotsFailed", { count: result.failed.length })] : []),
-  ].join(" · ");
+  ];
   const other = otherSkips(result);
   return (
-    <div className="min-w-0 space-y-2">
-      <h3 ref={heading} tabIndex={-1} className="text-[14px] font-semibold outline-none">{title}</h3>
+    <TabFrame footer={<Pill className="min-h-11 shrink-0" onClick={onClose}>{t("common.close")}</Pill>}>
+      <div className="flex min-w-0 items-start gap-2">
+        <Icon size={18} className={clsx("mt-0.5 shrink-0", outcome === "complete" ? "text-success" : outcome === "none" ? "text-muted" : "text-attention")} aria-hidden="true" />
+        <h3 ref={heading} tabIndex={-1} className="min-w-0 text-[14px] font-semibold outline-none [overflow-wrap:anywhere]">{title}</h3>
+      </div>
       {/* A failure is announced by its own alert below; this count isn't announced twice. */}
-      <p className="text-[12.5px] text-muted" {...(result.failed.length ? {} : { role: "status" })}>{counts}</p>
+      <p className="flex flex-wrap items-center gap-x-1 text-[12.5px] text-muted" {...(result.failed.length ? {} : { role: "status" })}>
+        {counts.map((count, index) => (
+          <Fragment key={count}>
+            {index > 0 && <span aria-hidden="true">{" · "}</span>}
+            <span className="rounded-full bg-active px-2 py-0.5 text-[11.5px] font-medium text-fg">{count}</span>
+          </Fragment>
+        ))}
+      </p>
       {result.imported.map((bot) => (
-        <section key={bot.key} className="min-w-0 rounded-xl border border-line p-2.5">
-          <h4 className="min-w-0 [overflow-wrap:anywhere] text-[13.5px] font-medium">{bot.name}</h4>
-          <p className="text-[12px] text-muted [overflow-wrap:anywhere]">{resultSummary(t, bot)}</p>
+        <section key={bot.key} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-hover)] p-3.5">
+          <h4 className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]">{bot.name}</h4>
+          <p className="mt-0.5 text-[12px] leading-relaxed text-muted [overflow-wrap:anywhere]">{resultSummary(t, bot)}</p>
           {bot.skipped.length > 0 ? (
-            <details className="text-[12px] text-muted">
-              <summary className="cursor-pointer">{t("apps.importViewBotSkipped", { count: bot.skipped.length, name: bot.name })}</summary>
+            <details className="mt-1 text-[12px] text-muted">
+              <summary className="min-h-11 cursor-pointer content-center">{t("apps.importViewBotSkipped", { count: bot.skipped.length, name: bot.name })}</summary>
               <SkipList skipped={bot.skipped} truncated={bot.skippedTruncated} />
             </details>
           ) : bot.skippedTruncated && (
-            <p className="text-[12px] text-muted">{t("apps.importSkippedTruncatedNone")}</p>
+            <p className="mt-1 text-[12px] text-muted">{t("apps.importSkippedTruncatedNone")}</p>
           )}
         </section>
       ))}
       {result.notImported.map((bot) => (
-        <section key={bot.key} className="min-w-0 rounded-xl border border-line p-2.5">
-          <h4 className="min-w-0 [overflow-wrap:anywhere] text-[13.5px] font-medium">{bot.name}</h4>
-          <p className="text-[12px] font-medium">{t("apps.importNotCreated")}</p>
-          <p className="text-[12px] text-muted">{t(NOT_IMPORTED_REASONS[bot.reason])}</p>
+        <section key={bot.key} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-hover)] p-3.5">
+          <h4 className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]">{bot.name}</h4>
+          <p className="mt-0.5 text-[12px] font-medium text-fg">{t("apps.importNotCreated")}</p>
+          <p className="text-[12px] leading-relaxed text-muted">{t(NOT_IMPORTED_REASONS[bot.reason])}</p>
           {bot.skipped.length > 0 ? (
-            <details className="text-[12px] text-muted">
-              <summary className="cursor-pointer">{t("apps.importViewBotSkipped", { count: bot.skipped.length, name: bot.name })}</summary>
+            <details className="mt-1 text-[12px] text-muted">
+              <summary className="min-h-11 cursor-pointer content-center">{t("apps.importViewBotSkipped", { count: bot.skipped.length, name: bot.name })}</summary>
               <SkipList skipped={bot.skipped} truncated={bot.skippedTruncated} />
             </details>
           ) : bot.skippedTruncated && (
-            <p className="text-[12px] text-muted">{t("apps.importSkippedTruncatedNone")}</p>
+            <p className="mt-1 text-[12px] text-muted">{t("apps.importSkippedTruncatedNone")}</p>
           )}
         </section>
       ))}
       {result.failed.map((bot) => (
-        <section key={bot.key} role="alert" className="min-w-0 rounded-xl border border-line p-2.5">
-          <h4 className="min-w-0 [overflow-wrap:anywhere] text-[13.5px] font-medium">{bot.name}</h4>
-          <p className="text-[12px] text-danger">{bot.error}</p>
+        <section key={bot.key} role="alert" className="min-w-0 rounded-2xl border border-danger/40 bg-[var(--bg-hover)] p-3.5">
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle size={14} className="mt-0.5 shrink-0 text-danger" aria-hidden="true" />
+            <h4 className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]">{bot.name}</h4>
+          </div>
+          <p className="mt-0.5 text-[12px] text-fg [overflow-wrap:anywhere]">{bot.error}</p>
           {bot.slug && <p className="text-[12px] text-muted">{t("apps.importFailedKept", { slug: bot.slug })}</p>}
         </section>
       ))}
       {other.length > 0 && (
-        <details className="text-[12px] text-muted">
-          <summary className="cursor-pointer">{t("apps.importOtherSkipped", { count: other.length })}</summary>
+        <details className="rounded-2xl border border-line px-3 py-2 text-[12px] text-muted">
+          <summary className="min-h-11 cursor-pointer content-center">{t("apps.importOtherSkipped", { count: other.length })}</summary>
           <SkipList skipped={other} truncated={result.skippedTruncated} />
         </details>
       )}
-      <div className="flex justify-end"><Pill className="min-h-11" onClick={onClose}>{t("common.close")}</Pill></div>
-    </div>
+    </TabFrame>
   );
 }
 
@@ -288,9 +355,22 @@ const botHasNothingSelected = (bot: ImportedBotDraft, chosen: BotContent) => {
 };
 const sizeLabel = (bytes: number) => bytes < 1024 ? `${Math.max(1, Math.round(bytes))} B` : `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
 
+/** A section's header: icon, name, how much is picked, and the action that flips the whole section. */
+function SectionHeader(props: { icon: ReactNode; id: string; title: string; count: string; action?: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="shrink-0 text-muted">{props.icon}</span>
+      <h4 id={props.id} className="min-w-0 text-[12px] font-medium text-fg">{props.title}</h4>
+      <span className="shrink-0 rounded-full bg-active px-2 py-0.5 text-[11px] font-medium text-muted">{props.count}</span>
+      {props.action}
+    </div>
+  );
+}
+
 /**
  * One Bot in the preview: what it would bring, and the content its user chose to keep. The Bot's checkbox and
- * the button that unfolds it are siblings: a control inside a label is opened by the same click as the label.
+ * the button that unfolds it are siblings of the name's label: a control inside a label is opened by the same
+ * click as the label.
  */
 function BotCard(props: {
   bot: ImportedBotDraft; checked: boolean; expanded: boolean; content: BotContent; search: string;
@@ -303,6 +383,7 @@ function BotCard(props: {
 }) {
   const t = useT();
   const id = useId();
+  const searchRef = useRef<HTMLInputElement>(null);
   const { bot, checked, expanded, content } = props;
   const custom = isCustom(content);
   const selectedSkills = selectedCount(content.skills, bot.skills);
@@ -316,94 +397,138 @@ function BotCard(props: {
   const visibleSkills = needle ? bot.skills.filter((skill) => `${skill.name}\n${skill.description}`.toLowerCase().includes(needle)) : bot.skills;
   const allSkills = bot.skills.length > 0 && selectedSkills === bot.skills.length;
   const allMemory = bot.memory.length > 0 && selectedMemory === bot.memory.length;
-  const stateLabel = nothingSelected ? null : custom ? t("apps.importCustomSelection") : t("apps.importAllContentSelected");
+  const stateLabel = !checked ? t("apps.importBotNotSelected")
+    : incomplete && !props.loaded ? t("apps.importIncompletePreviewChip")
+      : instructionsOnly ? t("apps.importInstructionsOnly")
+        : custom ? t("apps.importCustomSelection")
+          : t("apps.importAllContentSelected");
+  const clearSearch = () => { props.onSearch(""); searchRef.current?.focus(); };
   return (
-    <section className="min-w-0 rounded-xl border border-line">
-      <div className="flex min-w-0 flex-wrap items-start gap-2 p-2.5">
-        <input id={checkId} type="checkbox" className="mt-2 size-5 shrink-0" checked={checked} onChange={(event) => props.onToggleBot(event.target.checked)} />
-        <div className="min-w-0 flex-1">
-          <label htmlFor={checkId} className="block cursor-pointer text-[13.5px] font-medium [overflow-wrap:anywhere]">{bot.name}</label>
-          <p className="text-[12px] text-muted [overflow-wrap:anywhere]">{bot.instructions || bot.memory.length || bot.skills.length ? draftSummary(t, bot) : t("apps.importPreviewNoContent")}</p>
-          {stateLabel && <p className="text-[12px] text-muted [overflow-wrap:anywhere]">{stateLabel}</p>}
-          {(bot.skipped.length > 0 || bot.skippedTruncated) && <p className="text-[12px] text-muted [overflow-wrap:anywhere]">{skipSummary(t, bot.skipped.length, bot.skippedTruncated)}</p>}
-          {incomplete && (
-            <p className="mt-1 flex items-start gap-1.5 text-[12px] text-attention">
-              <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />{t("apps.importIncompletePreview")}
-            </p>
-          )}
-          {incomplete && custom && <p className="mt-1 text-[12px] text-muted [overflow-wrap:anywhere]">{t("apps.importCustomIncomplete")}</p>}
-          {instructionsOnly && <p className="mt-1 text-[12px] text-muted">{t("apps.importInstructionsOnly")}</p>}
-          {nothingSelected && <p className="mt-1 text-[12px] text-attention [overflow-wrap:anywhere]">{t("apps.importNothingSelected")}</p>}
-          {custom && (
-            <button type="button" onClick={props.onRestore} className="mt-1 min-h-11 rounded-full px-3 text-[12px] text-muted hover:bg-hover">
-              {t("apps.importRestoreAllContent")}
-            </button>
-          )}
+    <section className={clsx("min-w-0 rounded-2xl border transition-colors", checked ? "border-[var(--border-strong)] bg-[var(--bg-hover)]" : "border-line bg-transparent")}>
+      <div className="flex min-w-0 flex-col gap-2 p-3.5 sm:flex-row sm:items-start sm:gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <CheckboxControl id={checkId} checked={checked} onChange={props.onToggleBot} />
+          <span className="grid size-8 shrink-0 place-items-center rounded-full bg-active text-fg" aria-hidden="true"><Bot size={16} /></span>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <label htmlFor={checkId} className="min-w-0 cursor-pointer text-[13.5px] font-medium [overflow-wrap:anywhere]"><bdi>{bot.name}</bdi></label>
+              <span className="max-w-full rounded-full bg-active px-2 py-0.5 text-[11px] font-medium text-muted [overflow-wrap:anywhere]">{stateLabel}</span>
+            </div>
+            {!expanded && <p className="mt-0.5 text-[12px] text-muted [overflow-wrap:anywhere]">{bot.instructions || bot.memory.length || bot.skills.length ? draftSummary(t, bot) : t("apps.importPreviewNoContent")}</p>}
+            {(bot.skipped.length > 0 || bot.skippedTruncated) && <p className="mt-0.5 text-[12px] text-muted [overflow-wrap:anywhere]">{skipSummary(t, bot.skipped.length, bot.skippedTruncated)}</p>}
+            {incomplete && (
+              <div className="mt-1.5 flex items-start gap-2 rounded-xl border border-attention/40 px-2.5 py-1.5 text-[12px] leading-snug text-fg">
+                <AlertTriangle size={13} className="mt-0.5 shrink-0 text-attention" aria-hidden="true" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{t("apps.importIncompletePreview")}</span>
+              </div>
+            )}
+            {incomplete && custom && <p className="mt-1.5 text-[12px] leading-snug text-muted [overflow-wrap:anywhere]">{t("apps.importCustomIncomplete")}</p>}
+            {nothingSelected && (
+              <div className="mt-1.5 flex items-start gap-2 rounded-xl border border-attention/40 px-2.5 py-1.5 text-[12px] leading-snug text-fg">
+                <AlertTriangle size={13} className="mt-0.5 shrink-0 text-attention" aria-hidden="true" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{t("apps.importNothingSelected")}</span>
+              </div>
+            )}
+          </div>
         </div>
         <button type="button" aria-expanded={expanded} aria-controls={panelId} onClick={props.onTogglePanel}
-          className="flex min-h-11 shrink-0 items-center gap-1 rounded-full px-3 text-[12.5px] text-muted hover:bg-hover">
+          className="flex min-h-11 min-w-11 w-full shrink-0 items-center justify-between gap-1.5 rounded-xl bg-active/50 px-3 text-[12.5px] font-medium text-fg transition-colors hover:bg-active sm:w-auto sm:justify-start sm:rounded-full sm:bg-transparent">
           {incomplete && !props.loaded ? t("apps.importLoadBotContent") : t("apps.importChooseContent")}
-          <ChevronDown size={14} className={clsx("transition-transform", expanded && "rotate-180")} aria-hidden="true" />
+          <ChevronDown size={14} className={clsx("shrink-0 transition-transform", expanded && "rotate-180")} aria-hidden="true" />
         </button>
       </div>
       {props.loading && (
-        <p className="flex items-center gap-2 px-2.5 pb-2 text-[12px] text-muted"><Spinner />{t("apps.importAnnounceLoading", { name: bot.name })}</p>
+        <p className="flex items-center gap-2 px-3.5 pb-2.5 text-[12px] text-muted"><Spinner />{t("apps.importAnnounceLoading", { name: bot.name })}</p>
       )}
       {props.loadError && (
-        <p role="alert" className="mx-2.5 mb-2 flex flex-wrap items-center gap-2 text-[12px] text-danger">
-          <span className="min-w-0 [overflow-wrap:anywhere]">{props.loadError}</span>
-          <button type="button" onClick={props.onRetryLoad} className="min-h-11 shrink-0 underline">{t("common.tryAgain")}</button>
-        </p>
+        <div className="px-3.5 pb-2.5">
+          <InlineAlert>
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 [overflow-wrap:anywhere]">{props.loadError}</span>
+              <button type="button" onClick={props.onRetryLoad} className="min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium underline">{t("common.tryAgain")}</button>
+            </span>
+          </InlineAlert>
+        </div>
       )}
       {expanded && (
-        <div id={panelId} className="min-w-0 space-y-3 border-t border-line p-2.5">
+        <div id={panelId} className="min-w-0 space-y-3.5 border-t border-line px-3.5 pt-3 pb-3.5">
+          {custom && (
+            <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+              <button type="button" onClick={props.onRestore} className="min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
+                {t("apps.importRestoreAllContent")}
+              </button>
+            </div>
+          )}
           {bot.instructions && (
-            <section role="group" aria-labelledby={`${id}-instructions`} className="min-w-0 space-y-1">
-              <h4 id={`${id}-instructions`} className="text-[12px] font-medium text-muted">{t("apps.importInstructions")}</h4>
-              <p className="whitespace-pre-wrap text-[12px] text-muted [overflow-wrap:anywhere]">
-                {props.showInstructions ? bot.instructions : Array.from(bot.instructions).slice(0, 400).join("")}
-              </p>
-              {(bot.instructionsTruncated || bot.instructions.length > 400) && (
-                <button type="button" aria-expanded={props.showInstructions} onClick={() => props.onShowInstructions(!props.showInstructions)}
-                  className="min-h-11 rounded-full px-3 text-[12px] text-muted hover:bg-hover">
-                  {props.showInstructions ? t("apps.importShowLess") : t("apps.importShowMore")}
-                </button>
-              )}
+            <section role="group" aria-labelledby={`${id}-instructions`} className="min-w-0 space-y-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <FileText size={14} className="shrink-0 text-muted" aria-hidden="true" />
+                <h4 id={`${id}-instructions`} className="text-[12px] font-medium text-fg">{t("apps.importInstructions")}</h4>
+              </div>
+              <div className="min-w-0 rounded-2xl border border-line bg-elevated p-3">
+                <p className="whitespace-pre-wrap text-[12px] leading-relaxed text-fg [overflow-wrap:anywhere]">
+                  {props.showInstructions ? bot.instructions : Array.from(bot.instructions).slice(0, 400).join("")}
+                </p>
+                {props.showInstructions && bot.instructionsTruncated && (
+                  <p className="mt-2 rounded-lg border border-attention/40 px-2 py-1 text-[11.5px] leading-snug text-fg [overflow-wrap:anywhere]">
+                    {t("apps.importInstructionsTruncated")}
+                  </p>
+                )}
+                {(bot.instructionsTruncated || bot.instructions.length > 400) && (
+                  <button type="button" aria-expanded={props.showInstructions} onClick={() => props.onShowInstructions(!props.showInstructions)}
+                    className="mt-1 min-h-11 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
+                    {props.showInstructions ? t("apps.importShowLess") : t("apps.importShowMore")}
+                  </button>
+                )}
+              </div>
             </section>
           )}
-          <section role="group" aria-labelledby={`${id}-skills`} className="min-w-0 space-y-1.5">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <h4 id={`${id}-skills`} className="min-w-0 flex-1 text-[12px] font-medium">
-                {t("apps.importSkillsGroup")} <span className="font-normal text-muted">· {incomplete?.skills ? t("apps.importSkillsSelectedIncomplete", { selected: selectedSkills }) : t("apps.importSkillsSelectedOf", { selected: selectedSkills, total: bot.skills.length })}</span>
-              </h4>
-              {bot.skills.length > 0 && (
+          <section role="group" aria-labelledby={`${id}-skills`} className="min-w-0 space-y-2">
+            <SectionHeader icon={<Sparkles size={14} aria-hidden="true" />} id={`${id}-skills`} title={t("apps.importSkillsGroup")}
+              count={incomplete?.skills ? t("apps.importSkillsSelectedIncomplete", { selected: selectedSkills }) : t("apps.importSkillsSelectedOf", { selected: selectedSkills, total: bot.skills.length })}
+              action={bot.skills.length > 0 ? (
                 <button type="button" disabled={!checked} onClick={() => props.onSection("skills", allSkills ? { mode: "only", include: [] } : { mode: "all", exclude: [] })}
-                  className="min-h-11 shrink-0 rounded-full px-3 text-[12px] text-muted hover:bg-hover disabled:opacity-40">
+                  className="ms-auto min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active disabled:opacity-40">
                   {allSkills ? t("apps.importClearAll") : t("apps.importSelectAll")}
                 </button>
-              )}
-            </div>
+              ) : undefined} />
             {bot.skills.length >= 10 && (
-              <>
-                <input type="search" aria-label={t("apps.importSearchSkills")} placeholder={t("apps.importSearchSkills")} value={props.search}
-                  onChange={(event) => props.onSearch(event.target.value)} className="min-h-11 w-full rounded-lg border border-line bg-transparent px-2 text-[13px]" />
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <div className="skills-search flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl px-3">
+                    <Search size={14} className="shrink-0" aria-hidden="true" />
+                    <input ref={searchRef} type="text" role="searchbox" aria-label={t("apps.importSearchSkills")} placeholder={t("apps.importSearchSkills")}
+                      value={props.search} onChange={(event) => props.onSearch(event.target.value)}
+                      className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-faint" />
+                  </div>
+                  {props.search.length > 0 && (
+                    <button type="button" aria-label={t("common.clearSearch")} onClick={clearSearch}
+                      className="grid size-11 shrink-0 place-items-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg">
+                      <X size={16} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
                 <p className="text-[11.5px] text-muted [overflow-wrap:anywhere]">{t("apps.importSelectionAllResults")}</p>
-              </>
+              </div>
             )}
             {bot.skills.length === 0 ? <p className="text-[12px] text-muted">{t("apps.importPreviewNoContent")}</p>
               : visibleSkills.length === 0 ? <p className="text-[12px] text-muted">{t("apps.importNoSkillMatches")}</p> : (
-                <ul className="min-w-0 space-y-1">
+                <ul className="min-w-0 divide-y divide-line overflow-hidden rounded-2xl border border-line bg-elevated">
                   {visibleSkills.map((skill) => (
                     <li key={skill.key} className="min-w-0">
-                      <label className="flex min-h-11 min-w-0 items-start gap-2 rounded-xl border border-line p-2 hover:bg-hover">
-                        <input type="checkbox" className="mt-1 shrink-0" checked={rowSelected(content.skills, skill)} disabled={!checked}
-                          onChange={(event) => props.onContent("skills", toggleRow(content.skills, skill, event.target.checked))} />
+                      <label className="flex min-h-11 min-w-0 cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover">
+                        <CheckboxControl checked={rowSelected(content.skills, skill)} disabled={!checked}
+                          onChange={(on) => props.onContent("skills", toggleRow(content.skills, skill, on))} />
                         <span className="min-w-0 flex-1">
                           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                            <bdi className="min-w-0 text-[13px] font-medium [overflow-wrap:anywhere]">{skill.name}</bdi>
-                            {skill.supportFileCount > 0 && <span className="shrink-0 text-[11.5px] text-muted">{t("apps.importSupportingFiles", { count: skill.supportFileCount })}</span>}
+                            <bdi className="min-w-0 flex-1 text-[13px] font-medium [overflow-wrap:anywhere]">{skill.name}</bdi>
+                            {skill.supportFileCount > 0 && (
+                              <span className="shrink-0 rounded-full bg-active px-2 py-0.5 text-[11px] font-medium text-muted">
+                                {t("apps.importSupportingFiles", { count: skill.supportFileCount })}
+                              </span>
+                            )}
                           </span>
-                          <span className="block text-[11.5px] text-muted [overflow-wrap:anywhere]">{skill.description || t("apps.importNoSkillDescription")}</span>
+                          <span className="mt-0.5 block text-[12px] leading-relaxed text-muted [overflow-wrap:anywhere]">{skill.description || t("apps.importNoSkillDescription")}</span>
                         </span>
                       </label>
                     </li>
@@ -411,41 +536,45 @@ function BotCard(props: {
                 </ul>
               )}
           </section>
-          <section role="group" aria-labelledby={`${id}-memory`} className="min-w-0 space-y-1.5">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <h4 id={`${id}-memory`} className="min-w-0 flex-1 text-[12px] font-medium">
-                {t("apps.importMemoryGroup")} <span className="font-normal text-muted">· {t("apps.importMemorySelectedOf", { selected: selectedMemory, total: bot.memory.length })}</span>
-              </h4>
-              {bot.memory.length > 0 && (
+          <section role="group" aria-labelledby={`${id}-memory`} className="min-w-0 space-y-2">
+            <SectionHeader icon={<Brain size={14} aria-hidden="true" />} id={`${id}-memory`} title={t("apps.importMemoryGroup")}
+              count={t("apps.importMemorySelectedOf", { selected: selectedMemory, total: bot.memory.length })}
+              action={bot.memory.length > 0 ? (
                 <button type="button" disabled={!checked} onClick={() => props.onSection("memory", allMemory ? { mode: "only", include: [] } : { mode: "all", exclude: [] })}
-                  className="min-h-11 shrink-0 rounded-full px-3 text-[12px] text-muted hover:bg-hover disabled:opacity-40">
+                  className="ms-auto min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active disabled:opacity-40">
                   {allMemory ? t("apps.importClearAll") : t("apps.importSelectAll")}
                 </button>
-              )}
-            </div>
+              ) : undefined} />
             {bot.memory.length === 0 ? <p className="text-[12px] text-muted">{t("apps.importPreviewNoContent")}</p> : (
-              <ul className="min-w-0 space-y-1">
+              <ul className="min-w-0 divide-y divide-line overflow-hidden rounded-2xl border border-line bg-elevated">
                 {bot.memory.map((memory) => {
                   const open = props.memoryOpen === memory.key;
                   const previewId = `${id}-memory-${memory.key}`;
+                  const memoryCheckId = `${id}-check-${memory.key}`;
                   return (
                     <li key={memory.key} className="min-w-0">
-                      <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-2 rounded-xl border border-line p-2">
-                        <input id={`${id}-check-${memory.key}`} type="checkbox" className="shrink-0" checked={rowSelected(content.memory, memory)} disabled={!checked}
-                          onChange={(event) => props.onContent("memory", toggleRow(content.memory, memory, event.target.checked))} />
-                        <label htmlFor={`${id}-check-${memory.key}`} className="min-w-0 flex-1 cursor-pointer text-[13px] [overflow-wrap:anywhere]"><bdi>{memory.name}</bdi></label>
+                      <div className="flex min-h-11 min-w-0 items-center gap-3 px-3.5 py-2">
+                        <CheckboxControl id={memoryCheckId} checked={rowSelected(content.memory, memory)} disabled={!checked}
+                          onChange={(on) => props.onContent("memory", toggleRow(content.memory, memory, on))} />
+                        <FileText size={14} className="shrink-0 text-muted" aria-hidden="true" />
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+                          <label htmlFor={memoryCheckId} className="min-w-0 cursor-pointer text-[13px] [overflow-wrap:anywhere]"><bdi>{memory.name}</bdi></label>
+                          <span className="shrink-0 text-[11.5px] text-muted">{sizeLabel(memory.bytes)}</span>
+                        </div>
                         <button type="button" aria-expanded={open} aria-controls={previewId} onClick={() => props.onPreview(open ? null : memory.key)}
-                          className="min-h-11 shrink-0 rounded-full px-3 text-[12px] text-muted hover:bg-hover">
+                          className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
+                          <Eye size={14} aria-hidden="true" />
                           {open ? t("apps.importHidePreview") : t("apps.importPreviewContent")}
+                          <ChevronDown size={14} className={clsx("shrink-0 transition-transform", open && "rotate-180")} aria-hidden="true" />
                         </button>
                       </div>
                       {open && (
-                        <div id={previewId} className="mt-1 min-w-0 rounded-xl border border-line p-2">
+                        <div id={previewId} className="mx-3.5 mb-3 min-w-0 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-hover)] p-3 text-[12px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
                           {memory.preview
-                            ? <p className="whitespace-pre-wrap text-[12px] [overflow-wrap:anywhere]">{memory.preview}</p>
-                            : <p className="text-[12px] text-muted">{t("apps.importPreviewEmpty")}</p>}
+                            ? <p className="text-fg">{memory.preview}</p>
+                            : <p className="text-muted">{t("apps.importPreviewEmpty")}</p>}
                           {memory.truncated && (
-                            <p className="mt-1 text-[11.5px] text-muted [overflow-wrap:anywhere]">
+                            <p className="mt-1.5 text-[11.5px] text-muted [overflow-wrap:anywhere]">
                               {t("apps.importPreviewTruncated", { shown: sizeLabel(new TextEncoder().encode(memory.preview).length), total: sizeLabel(memory.bytes) })}
                             </p>
                           )}
@@ -500,10 +629,11 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   });
   const restore = (botKey: string) => setContent((previous) => { const next = { ...previous }; delete next[botKey]; return next; });
   /** A Bot with no instructions and nothing selected would be an empty Bot: Import waits until that changes. */
-  const blocked = picked.some((botKey) => {
+  const blockedBots = picked.filter((botKey) => {
     const bot = bots.find((entry) => entry.key === botKey);
     return bot ? botHasNothingSelected(bot, contentFor(botKey)) : false;
   });
+  const blocked = blockedBots.length > 0;
   const payload = (): ImportBotSelection[] => picked.flatMap((botKey) => {
     const chosen = content[botKey];
     if (!chosen || !isCustom(chosen)) return [];
@@ -547,19 +677,34 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
     finally { setBusy(false); }
   };
   return (
-    <div className="space-y-2">
-      {source === "hermes" && <p className="text-[12.5px] text-muted">{t("apps.importHermesHint")}</p>}
-      <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setAsked(root.trim()); }}>
-        <input aria-label="Folder" value={root} onChange={(event) => setRoot(event.target.value)} placeholder={PLACEHOLDERS[source]}
-          className="min-h-11 min-w-0 flex-1 rounded-lg border border-line bg-transparent px-2 py-1 text-[13px]" />
-        <Pill variant="soft" type="submit" className="min-h-11">Look</Pill>
+    <TabFrame footer={bots.length > 0 ? (
+      <>
+        <p className="me-auto min-w-0 text-[12px] text-muted [overflow-wrap:anywhere]">
+          {t("apps.importBotsSelected", { count: picked.length })}
+          {blocked && <span className="ms-1 text-fg">· {t("apps.importFooterBlocked", { count: blockedBots.length })}</span>}
+        </p>
+        <Pill className="min-h-11 shrink-0" disabled={!picked.length || busy || blocked} onClick={() => void run()}>
+          {busy && <Spinner />}
+          {busy ? "Importing…" : t("apps.importButtonBots", { count: picked.length })}
+        </Pill>
+      </>
+    ) : undefined}>
+      {source === "hermes" && <p className="text-[12.5px] leading-relaxed text-muted">{t("apps.importHermesHint")}</p>}
+      <form className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap" onSubmit={(event) => { event.preventDefault(); setAsked(root.trim()); }}>
+        <div className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-elevated px-3">
+          <Folder size={14} className="shrink-0 text-muted" aria-hidden="true" />
+          <input aria-label="Folder" value={root} onChange={(event) => setRoot(event.target.value)} placeholder={PLACEHOLDERS[source]}
+            className="min-h-11 min-w-0 flex-1 bg-transparent py-1 font-mono text-[13px] text-fg outline-none placeholder:text-faint" />
+        </div>
+        <Pill variant="soft" type="submit" className="min-h-11 shrink-0">Look</Pill>
       </form>
-      {loading ? <Spinner /> : error ? <p className="text-[13px] text-danger" role="alert">{error}</p> : preview && (
+      {loading ? <Spinner /> : error ? <InlineAlert>{error}</InlineAlert> : preview && (
         <>
           {preview.skipped.some((skip) => skip.reason === "limit") && (
-            <p className="flex items-start gap-1.5 rounded-xl border border-line p-2.5 text-[12.5px] text-muted">
-              <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />{t("apps.importLimitNotice")}
-            </p>
+            <div className="flex items-start gap-2 rounded-xl border border-attention/40 px-3 py-2 text-[12.5px] leading-relaxed text-fg">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0 text-attention" aria-hidden="true" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{t("apps.importLimitNotice")}</span>
+            </div>
           )}
           {!bots.length && <p className="text-[13px] text-muted">Nothing to import in {preview.root}.</p>}
           {bots.map((bot) => (
@@ -582,27 +727,22 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
               onShowInstructions={(on) => setShowInstructions((previous) => toggle(previous, bot.key, on))} />
           ))}
           {preview.skipped.length > 0 && (
-            <details className="text-[12px] text-muted"><summary className="cursor-pointer">{t("apps.importViewSkipped", { count: preview.skipped.length })}</summary>
+            <details className="rounded-xl border border-line px-3 py-2 text-[12px] text-muted">
+              <summary className="min-h-11 cursor-pointer content-center">{t("apps.importViewSkipped", { count: preview.skipped.length })}</summary>
               <SkipList skipped={preview.skipped} truncated={preview.skippedTruncated} />
             </details>
           )}
-          {failure && <p className="text-[13px] text-danger" role="alert">{failure}</p>}
+          {failure && <InlineAlert>{failure}</InlineAlert>}
           {/* One live region for the actions that change a whole section: checkboxes stay silent as they're read by their label. */}
           <p role="status" aria-live="polite" className="sr-only">{live}</p>
-          {bots.length > 0 && (
-            <div className="flex justify-end">
-              <Pill className="min-h-11" disabled={!picked.length || busy || blocked} onClick={() => void run()}>
-                {busy ? "Importing…" : t("apps.importButtonBots", { count: picked.length })}
-              </Pill>
-            </div>
-          )}
         </>
       )}
-    </div>
+    </TabFrame>
   );
 }
 
 export function ImportWorkspaceDialog({ onClose, initialTab }: { onClose: () => void; initialTab?: Tab }) {
+  const t = useT();
   const { features } = useT3Features();
   const tabs: Array<{ id: Tab; label: string }> = [
     ...(features.agentMcpServers !== "unsupported" ? [{ id: "mcp" as const, label: "MCP servers" }] : []),
@@ -614,20 +754,47 @@ export function ImportWorkspaceDialog({ onClose, initialTab }: { onClose: () => 
   const [done, setDone] = useState<string | null>(null);
   const [imported, setImported] = useState<WorkspaceImportResult | null>(null);
   const current = tabs.some((item) => item.id === tab) ? tab : tabs[0].id;
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    strip.current?.querySelector<HTMLElement>(`[data-tab="${current}"]`)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+  }, [current]);
+  const chooseTab = (next: Tab) => { setTab(next); setDone(null); setImported(null); };
+  /** The strip is one tab stop: the arrow keys, Home and End move between the tabs and take the selection with them. */
+  const onStripKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const keys = tabs.map((item) => item.id);
+    const index = keys.indexOf(current);
+    const next = event.key === "ArrowRight" ? (index + 1) % keys.length
+      : event.key === "ArrowLeft" ? (index - 1 + keys.length) % keys.length
+        : event.key === "Home" ? 0
+          : event.key === "End" ? keys.length - 1 : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    const id = keys[next]!;
+    chooseTab(id);
+    strip.current?.querySelector<HTMLButtonElement>(`[data-tab="${id}"]`)?.focus();
+  };
   return (
-    <Modal onClose={onClose} title="Import from your existing agents" className="w-[520px]">
-      <div className="dialog-body space-y-3 px-5 pb-5">
-        <div role="tablist" className="flex gap-1">
-          {tabs.map((item) => (
-            <button key={item.id} type="button" role="tab" aria-selected={current === item.id} onClick={() => { setTab(item.id); setDone(null); setImported(null); }}
-              className={clsx("rounded-full px-3 py-1 text-[13px]", current === item.id ? "bg-active font-medium" : "text-muted hover:bg-hover")}>{item.label}</button>
-          ))}
-        </div>
-        {done ? <p className="text-[13.5px]" role="status">{done}</p>
-          : current === "mcp" ? <McpTab onDone={setDone} />
+    <Modal onClose={onClose} title="Import from your existing agents" className="import-workspace-modal w-[600px] max-w-full overflow-hidden">
+      <div ref={strip} role="tablist" aria-label={t("apps.importTabsLabel")} onKeyDown={onStripKeyDown}
+        className="import-workspace-tabs flex shrink-0 gap-1.5 overflow-x-auto border-b border-line px-4 py-2.5 sm:px-5">
+        {tabs.map((item) => (
+          <button key={item.id} type="button" role="tab" data-tab={item.id} id={`import-tab-${item.id}`} aria-controls={`import-panel-${item.id}`}
+            aria-selected={current === item.id} tabIndex={current === item.id ? 0 : -1} onClick={() => chooseTab(item.id)}
+            className={clsx("inline-flex min-h-9 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-[13px] transition-colors sm:px-3.5",
+              current === item.id ? "bg-active font-medium text-fg" : "text-muted hover:bg-hover hover:text-fg")}>
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" id={`import-panel-${current}`} aria-labelledby={`import-tab-${current}`} className="flex min-h-0 flex-1 flex-col">
+        {done ? (
+          <TabFrame footer={<Pill className="min-h-11 shrink-0" onClick={onClose}>{t("common.close")}</Pill>}>
+            <p className="text-[13.5px] text-fg" role="status">{done}</p>
+          </TabFrame>
+        ) : current === "mcp" ? <McpTab onDone={setDone} />
           : current === "sessions" ? <SessionsTab onDone={setDone} />
-          : imported ? <WorkspaceResult result={imported} onClose={onClose} />
-          : <WorkspaceTab key={current} source={current} onDone={setImported} />}
+            : imported ? <WorkspaceResult result={imported} onClose={onClose} />
+              : <WorkspaceTab key={current} source={current} onDone={setImported} />}
       </div>
     </Modal>
   );

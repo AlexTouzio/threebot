@@ -115,6 +115,21 @@
   .vault-mobile-label { display: none; }
 }
 
+/* ---------- Import from your existing agents ---------- */
+/* One scroll: the panel itself never scrolls (the Modal's own overflow-y would add a second, empty one),
+ * the body does, and the tab strip and the footer stay put above and below it on desktop and on a phone. */
+.import-workspace-modal { overflow: hidden; min-height: 0; }
+.import-workspace-tabs { scrollbar-width: none; }
+.import-workspace-tabs::-webkit-scrollbar { display: none; }
+.import-workspace-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.import-workspace-footer { flex-shrink: 0; border-top: 1px solid var(--border); background: var(--bg-elevated); padding: 12px 20px; }
+/* The shared search field carries a dialog-wide bottom margin and a pill radius: here it sits in a row. */
+.import-workspace-modal .skills-search { margin-bottom: 0; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg-active); }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .import-workspace-footer { padding-bottom: max(12px, env(safe-area-inset-bottom, 0px)); }
+  .dark .import-workspace-modal .import-workspace-footer { background: var(--bg-details); }
+}
+
 /* ---------- Interactive question & request cards ---------- */
 .question-answer-summary { display: none; }
 .question-step-label { color: var(--fg-muted); font-size: 12px; }

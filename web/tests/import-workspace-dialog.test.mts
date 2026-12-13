@@ -26,6 +26,8 @@ let result: unknown = null;
 let importStatus = 200;
 /** The dialog's "Load this Bot's content" asks for one Bot; a test can answer that call by hand. */
 let previewAnswer: ((body: Record<string, unknown>) => { status: number; body: unknown }) | null = null;
+/** What the MCP tab finds in the other agents, for the tab that has to keep its fields out of a label. */
+let mcpServers: unknown[] | null = null;
 const calls: Array<{ path: string; body: Record<string, unknown> | null }> = [];
 globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = String(input);
@@ -38,6 +40,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ preview });
   }
   if (path === "/api/import/workspace") return importStatus === 200 ? json(result) : json({ error: "Couldn't import." }, importStatus);
+  if (path === "/api/import/agent-mcp-servers") return json({ supported: true, servers: mcpServers ?? [] });
   return json({}, 404);
 };
 
@@ -98,9 +101,9 @@ const imported = (over: Record<string, unknown>) => ({
 
 let root: ReturnType<typeof createRoot> | null = null;
 let closed = 0;
-const mount = async () => {
+const mount = async (tab: "hermes" | "mcp" = "hermes") => {
   root = createRoot(document.body.appendChild(document.createElement("div")));
-  await act(async () => { root!.render(h(ImportWorkspaceDialog, { initialTab: "hermes", onClose: () => { closed += 1; } })); await flush(); });
+  await act(async () => { root!.render(h(ImportWorkspaceDialog, { initialTab: tab, onClose: () => { closed += 1; } })); await flush(); });
 };
 /** Start the dialog over with the same preview, as a second import from the picker would. */
 const remount = async () => {
@@ -129,6 +132,7 @@ beforeEach(async () => {
   preview = null;
   result = null;
   previewAnswer = null;
+  mcpServers = null;
   resetT3Features();
 });
 
@@ -363,12 +367,12 @@ test("content: a Bot unfolds into skills with descriptions and file counts, and 
   assert.match(text, /\+5 files/, "a skill says how many files come beside it");
   assert.match(text, /No description available/, "a skill with no description says so");
   assert.match(text, /Does thing 1\./, "the description of the skill is shown");
-  assert.equal(document.querySelectorAll('input[type="search"]').length, 1, "ten skills or more get a search box");
+  assert.equal(document.querySelectorAll('input[role="searchbox"]').length, 1, "ten skills or more get a search box");
   assert.match(text, /Applies to all items, including filtered items\./, "the section action is explained next to search");
 
   // Uncheck one skill, then filter it away: the choice survives the filter.
   await clickCheckbox(rowCheckbox("skill-00"));
-  const search = document.querySelector('input[type="search"]') as HTMLInputElement;
+  const search = document.querySelector('input[role="searchbox"]') as HTMLInputElement;
   await typeInto(search, "skill-11");
   assert.equal(dialogText().includes("skill-00"), false, "the filtered-out skill is not rendered");
   await click(importButton());
@@ -570,4 +574,125 @@ test("a Bot emptied by the shared preview limit stays importable directly in All
   assert.doesNotMatch(document.body.textContent ?? "", /Nothing selected to import for this Bot\./);
   const submit = button("Import 1 Bot");
   assert.equal(submit.disabled, false, "a limit-emptied Bot in All content mode can still be imported directly");
+});
+
+// ---------- Layout, tabs, search and the MCP tab: the shell a person moves around in ----------
+
+test("layout: the action and the count wait in a footer that never scrolls with the body", async () => {
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [
+    bot({ name: "sena", instructions: "You are Sena." }),
+    bot({ key: "profiles/bare", name: "bare", memory: [memoryRow("Bare.md")], skills: [skillRow("plain")] }),
+  ], skipped: [] };
+  await mount();
+  const footer = document.querySelector(".import-workspace-footer");
+  assert.ok(footer, "the tab's action has a footer of its own");
+  assert.equal(footer.closest(".import-workspace-body"), null, "the footer is outside the scrolling body");
+  const body = document.querySelector(".import-workspace-body");
+  assert.ok(body, "the body is the one region that scrolls");
+  assert.equal(footer.contains(importButton()), true, "Import stays put while the Bots scroll");
+  assert.equal(body.contains(importButton()), false);
+  assert.match(footer.textContent ?? "", /2 Bots selected/, "the footer counts what is going to be imported");
+  assert.equal(document.querySelector(".import-workspace-modal") !== null, true, "the panel clips, so List and footer can't scroll together");
+
+  // Unchecking a Bot counts down where the Import button is.
+  await clickCheckbox(document.querySelector('input[id$="-bot"]') as HTMLInputElement);
+  assert.match(document.querySelector(".import-workspace-footer")?.textContent ?? "", /1 Bot selected/);
+
+  // A picked Bot with nothing left to import holds Import, and the footer says which one does it.
+  const bare = botSection("bare");
+  await click([...bare.querySelectorAll("button")].find((element) => element.textContent?.trim() === "Choose content") as HTMLButtonElement);
+  for (const candidate of [...bare.querySelectorAll("button")].filter((element) => element.textContent?.trim() === "Clear all")) await click(candidate);
+  assert.match(document.querySelector(".import-workspace-footer")?.textContent ?? "", /1 selected Bot has nothing to import/);
+  assert.equal(importButton().disabled, true, "the reason sits beside the button it holds");
+});
+
+test("tabs: one tablist, and the arrows, Home and End move the selection with the focus", async () => {
+  resetT3Features({ agentMcpServers: "supported", agentSessions: "supported" });
+  await mount();
+  const strip = document.querySelector('[role="tablist"]');
+  assert.ok(strip, "the tabs are a tablist");
+  assert.equal(strip.getAttribute("aria-label"), "Import sources", "the strip says what it switches");
+  const tab = (id: string) => strip.querySelector(`[data-tab="${id}"]`) as HTMLButtonElement;
+  const ids = () => [...strip.querySelectorAll('[role="tab"]')].map((element) => element.getAttribute("data-tab"));
+  const selected = () => [...strip.querySelectorAll('[role="tab"]')].filter((element) => element.getAttribute("aria-selected") === "true").map((element) => element.getAttribute("data-tab"));
+  assert.deepEqual(ids(), ["mcp", "sessions", "openclaw", "hermes"]);
+  assert.deepEqual(selected(), ["hermes"], "the tab the dialog was opened on is the selected one");
+  assert.equal(tab("hermes").getAttribute("tabindex"), "0", "the strip is one tab stop");
+  assert.equal(tab("mcp").getAttribute("tabindex"), "-1");
+  const press = async (key: string) => act(async () => {
+    document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+    await flush();
+  });
+
+  tab("hermes").focus();
+  await press("ArrowRight");
+  assert.deepEqual(selected(), ["mcp"], "the arrows wrap around the ends of the strip");
+  assert.equal(document.activeElement, tab("mcp"), "the focus follows the selection");
+  await press("End");
+  assert.deepEqual(selected(), ["hermes"]);
+  await press("Home");
+  assert.deepEqual(selected(), ["mcp"]);
+  await press("ArrowLeft");
+  assert.deepEqual(selected(), ["hermes"], "the left arrow wraps from the first tab to the last one");
+  await press("ArrowLeft");
+  assert.deepEqual(selected(), ["openclaw"]);
+  const panel = document.querySelector('[role="tabpanel"]');
+  assert.ok(panel, "the whole content is one tabpanel");
+  assert.equal(panel.getAttribute("aria-labelledby"), tab("openclaw").id);
+  assert.equal(tab("openclaw").getAttribute("aria-controls"), panel.id, "each tab points at the panel it fills");
+});
+
+test("search: the X empties the filter, gives the focus back and leaves with its text", async () => {
+  const skills = Array.from({ length: 10 }, (_, n) => skillRow(`skill-${n}`, { description: `Thing ${n}.` }));
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ name: "sena", instructions: "You are Sena.", skills })], skipped: [] };
+  await mount();
+  await click(button("Choose content"));
+  const box = () => document.querySelector('input[role="searchbox"]') as HTMLInputElement;
+  const clearButton = () => [...document.querySelectorAll("button")].find((element) => element.getAttribute("aria-label") === "Clear search");
+  assert.equal(clearButton(), undefined, "an empty field offers nothing to clear");
+  await typeInto(box(), "skill-3");
+  assert.equal(box().value, "skill-3");
+  assert.equal(dialogText().includes("skill-0"), false, "the filter hides the rest");
+  const clear = clearButton();
+  assert.ok(clear, "a search with text can be cleared without reaching for the keyboard");
+  await click(clear);
+  assert.equal(box().value, "", "the search is empty again");
+  assert.equal(dialogText().includes("skill-0"), true, "every skill is listed again");
+  assert.equal(document.activeElement, box(), "the focus goes back to the field it just cleared");
+  assert.equal(clearButton(), undefined, "the button leaves with the text");
+});
+
+test("instructions: Show more reveals the note that the file itself comes from disk", async () => {
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ name: "sena", instructions: "You are Sena.", instructionsTruncated: true })], skipped: [] };
+  await mount();
+  await click(button("Choose content"));
+  assert.equal(dialogText().includes("cut to fit the preview"), false, "the note waits until the whole text on screen is shown");
+  await click(button("Show more"));
+  assert.match(dialogText(), /These instructions are cut to fit the preview\. The full file is imported from disk\./);
+  assert.equal(button("Show less").getAttribute("aria-expanded"), "true");
+  await click(button("Show less"));
+  assert.equal(dialogText().includes("cut to fit the preview"), false);
+});
+
+test("mcp: the value a server asks for is outside the row's label, and its action waits in the footer", async () => {
+  resetT3Features({ agentMcpServers: "supported", agentSessions: "supported" });
+  mcpServers = [{
+    key: "claude:postgres", agent: "claude", originalName: "postgres", name: "postgres", transport: "stdio",
+    command: "npx", args: ["-y", "pg-mcp"], valuesToEnter: ["PGPASSWORD"], envReferences: [], warnings: [],
+  }];
+  await mount("mcp");
+  assert.match(dialogText(), /postgres/);
+  const row = [...document.querySelectorAll("label")].find((element) => element.textContent?.includes("postgres"));
+  assert.ok(row, "the server's row is a label, so the whole row picks it");
+  assert.equal(document.querySelector('input[type="password"]'), null, "nothing is asked before the server is picked");
+  await clickCheckbox(row.querySelector('input[type="checkbox"]') as HTMLInputElement);
+  const secret = document.querySelector('input[type="password"]') as HTMLInputElement;
+  assert.ok(secret, "a picked server asks for the value it needs");
+  assert.equal(secret.closest("label"), null, "the field sits outside the label whose click picks the server");
+  for (const label of document.querySelectorAll("label")) assert.equal(label.querySelectorAll("input, button").length <= 1, true, "a row label holds only its own checkbox");
+  const footer = document.querySelector(".import-workspace-footer");
+  assert.equal(footer?.contains(button("Import servers")), true, "the action is in the footer, not at the end of the list");
+  assert.equal(button("Import servers").disabled, true, "it waits for the value the server needs");
+  await typeInto(secret, "hunter2");
+  assert.equal(button("Import servers").disabled, false);
 });
