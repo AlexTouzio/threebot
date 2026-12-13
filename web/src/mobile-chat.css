@@ -115,7 +115,7 @@
     display: grid;
   }
 
-  .chat-attachment-menu > button {
+  .chat-attachment-menu > :is(button, label) {
     min-block-size: 44px;
   }
 }
@@ -137,10 +137,12 @@
 .chat-voice-call > span { color: var(--fg-faint); }
 .chat-model-switch { margin: 14px 0 2px; font-size: 12px; color: var(--fg-faint); text-align: center; }
 
+.chat-attachment-menu > label { cursor: pointer; }
+
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .chat-attachment-menu { width: 240px; padding: 8px; border-radius: 24px; bottom: 48px; }
-  .chat-attachment-menu > button { height: 48px; min-block-size: 48px; gap: 14px; padding-inline: 12px; font-size: 17px; }
-  .chat-attachment-menu > button > svg { width: 20px; height: 20px; }
+  .chat-attachment-menu > :is(button, label) { height: 48px; min-block-size: 48px; gap: 14px; padding-inline: 12px; font-size: 17px; }
+  .chat-attachment-menu > :is(button, label) > svg { width: 20px; height: 20px; }
   .composer-reply { font-size: 15px; }
 }
 
