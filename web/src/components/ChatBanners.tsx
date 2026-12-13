@@ -4,6 +4,7 @@ import { findOnlinePeerNode, switchToNodeUrl, type KnownNode } from "../lib/node
 import { refreshBots, toast, useApp, type ThreadData } from "../store";
 import type { Bot } from "../lib/types";
 import { Spinner } from "./ui";
+import { ModelFailoverNotice } from "./ModelFailoverNotice";
 
 export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bot; threadId: string | null; data: ThreadData | undefined; isChild: boolean; offline: boolean }) {
   const machines = useApp((s) => s.machines);
@@ -34,6 +35,7 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
     }
   };
   return <>
+    {!offline && <ModelFailoverNotice bot={bot} threadId={threadId} />}
     {offline && peerNode && (
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
         <span className="text-muted">This Threebot host isn't answering, but <strong className="text-fg">{peerNode.label}</strong> is online.</span>

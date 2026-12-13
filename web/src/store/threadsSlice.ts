@@ -19,11 +19,14 @@ import { forgetRecords, readView, ROOM_VIEW_BYTES, writeView } from "../lib/thre
 import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
 import { setLiveThreads, shellWithCard } from "../lib/t3Cards";
 import { createTurnItemBatcher } from "../lib/turnItemBatch";
-import type { Bot, Machine, ProjectShell, Run, RuntimeRequest, Subagent, ThreadShell, TurnItem } from "../lib/types";
+import type { Bot, Machine, ModelSelection, ProjectShell, Run, RuntimeRequest, Subagent, ThreadShell, TurnItem } from "../lib/types";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botMainThreadKey, botReferenceKey, schedulePreviews } from "./botsSlice";
 import { linkedOnly } from "./authSlice";
 import { toast } from "./uiSlice";
+import { exhaustedInstances } from "../../../shared/model-failover.mts";
+import { parseProviderUsageLimits } from "../../../shared/usage.mts";
+import { failoverModelLabel, proactiveBackup } from "../lib/modelFailover";
 import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItems, scopedShell } from "./threadHelpers";
 import { closeAnsweredNotifications, closeThreadNotices, completionNotification, notifyIfNeeded, requestNotificationPermission, watchedView } from "./threadNotifications";
 import {
@@ -616,7 +619,23 @@ export async function sendMessage(slug: string, text: string, attachments: Attac
     if (!offline()) void flushPendingOutbox(threadId);
     return;
   }
-  await dispatchMessage(entry, replace);
+  const backup = backupBeforeSend(threadId);
+  await dispatchMessage(backup ? { ...entry, modelSelection: backup } : entry, replace);
+}
+
+/**
+ * Settings → Models → Backup model, before the send fails: a local conversation whose account T3 reports
+ * as used up goes out on the backup instead (the gateway still moves a turn that fails anyway).
+ */
+function backupBeforeSend(threadId: string) {
+  const state = get();
+  const thread = state.threads[threadId];
+  if (threadTarget(threadId).environmentId || !thread?.modelSelection || !state.fallbackModel) return null;
+  let exhausted: Set<string>;
+  try { exhausted = exhaustedInstances(parseProviderUsageLimits({ providers: state.allProviders }), Date.now()); } catch { return null; }
+  const backup = proactiveBackup(thread.modelSelection, state.fallbackModel, exhausted);
+  if (backup) toast(`Sent on the backup model: ${failoverModelLabel(thread.modelSelection, state.providers)} is out of usage.`);
+  return backup as ModelSelection | null;
 }
 
 export function flushPendingOutbox(threadId?: string) {

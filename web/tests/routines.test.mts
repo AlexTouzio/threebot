@@ -1060,15 +1060,17 @@ test('non-integer inherited sub-minute interval survives untouched schedule save
 
 test('gate script UI tracks scheduledTaskGateScripts, hides on webhooks, omits gateTimeoutSeconds, and clears with null',async()=>{
  const features=useApp.getState().runtimeFeatures;
- // Older T3 without scheduledTaskGateScripts: Advanced section stays hidden when routine has no gateScript.
+ // Older T3 without scheduledTaskGateScripts: no gate script. Advanced still shows for this machine's
+ // routines, because the gateway keeps their fallback chain (server/routine-fallbacks.mts).
  await mount(original);
- assert.equal(document.querySelector('[aria-label="Edit advanced options"]'),null);
+ assert.match(host.textContent,/No fallback models configured\./);
+ assert.ok(!document.querySelector('[aria-label="Gate script"]'));
 
  // Webhook routines hide gate scripts even when T3 advertises scheduledTaskGateScripts.
  const webhookTask={...original,schedule:{type:'webhook',signature:null}};
  useApp.setState({runtimeFeatures:{...features,scheduledTaskGateScripts:true}});
  await mount(webhookTask);
- assert.equal(document.querySelector('[aria-label="Edit advanced options"]'),null);
+ assert.match(host.textContent,/No fallback models configured\./,'a webhook routine has no gate script');
 
  // Timed routine on T3 with scheduledTaskGateScripts shows gate editor with no timeout control.
  transport=async(_tag,payload)=>{

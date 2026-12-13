@@ -36,8 +36,17 @@ Nothing new in the inbox since 08:00. (pass)
 
 Long-running schedules shouldn't break just because one provider hits a rate limit, quota cap, or outage.
 
-- Configure a **Fallback Model Chain** per routine in **Bot Details → Routines** with up to **6 models** across up to **3 provider families** (for example: Claude → Codex → Gemini via Antigravity → local Ollama).
-- When a run fails due to a transient provider error, rate limit, or usage cap, the runner advances down the chain to the next available model and records which model executed the run.
+- Configure a **Fallback Model Chain** per routine in **Bot Details → Routines → Advanced** with up to **6 models** across up to **3 provider families** (for example: Claude → Codex → Gemini via Antigravity → local Ollama). It works on any T3 Code version: for this machine's routines the Threebot gateway keeps the chain (`.botapp/routine-fallbacks.json`, keyed by task id, removed with the routine) and runs it. Once T3 Code stores chains itself (`capabilities.routineFallbackModels`), the editor saves there instead and the gateway reads the chain from the task.
+- When a run fails because its model is **out of usage**, **rate limited**, **overloaded** or its **provider is down**, the gateway moves the run to the next model in the chain: one model per failure, never the model that failed, a model already tried, or an account whose usage window is used up, and never more times than the chain is long. A run that hit its usage limit is resumed with T3's own continuation on the next model, so nothing it already did is repeated; any other capacity failure is sent again only if the run ran no tools (no command, file change or MCP call). A user's stop, a refused permission, a bad request or an unknown error is never retried.
+- A routine with no chain uses **Settings → Models → Backup model**, once. Every decision is recorded (`.botapp/model-failover.json`, `GET /api/model-failover?task=<id>`) and shown under the routine's **Advanced** options as **Last failover**, with whether the backup finished the run.
+
+## Backup model for Bots
+
+**Settings → Models → Backup model** is T3 Code's own setting, which T3 applies only to brand-new threads with no model of their own. A Bot lives in one long conversation and Threebot always names its model, so Threebot runs the backup itself:
+
+- When a turn in a Bot's chat fails on capacity (the same rules as above), the gateway continues it on the backup model once and says so in the chat: which model took over, why, whether it finished, and a **Switch back** button. A failover it declined (the backup is the same model or account, also out of usage, or the turn had already run tools) says why too.
+- Sending with a model makes T3 keep it, so the Bot stays on the backup until you switch back.
+- Before sending, the app also checks T3's usage windows: if the conversation's account is used up and the backup's isn't, the message goes straight to the backup.
 - **Consecutive failure recovery:** If a routine accumulates three or more consecutive observed failures (`consecutiveObservedFailures`), **Bot Details → Routines** surfaces a recovery card showing the latest error with quick actions: **Try another model** (updates the model without triggering an immediate run), **View history**, **Open conversation**, and **Run now**.
 
 ## Zero-Token Gate Scripts

@@ -6,6 +6,13 @@ export function watchDrafts(listener: (source?: Conversation) => void) {
   draftListeners.add(listener);
   return () => { draftListeners.delete(listener); };
 }
+/** A model failover the gateway ran or declined for a conversation (and the routine whose run it was). */
+export type FailoverScope = { threadId?: string; taskId?: string | null };
+const failoverListeners = new Set<(scope: FailoverScope) => void>();
+export function watchFailover(listener: (scope: FailoverScope) => void) {
+  failoverListeners.add(listener);
+  return () => { failoverListeners.delete(listener); };
+}
 let source: EventSource | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let backoffMs = 1_000;
@@ -49,6 +56,7 @@ export function startGatewayEvents(handlers: GatewayEventHandlers) {
       if (hadConnection) {
         handlers.onReconnect();
         for (const listener of draftListeners) listener();
+        for (const listener of failoverListeners) listener({});
       }
       hadConnection = true;
     });
@@ -60,6 +68,11 @@ export function startGatewayEvents(handlers: GatewayEventHandlers) {
       let scope: Conversation;
       try { scope = JSON.parse((event as MessageEvent).data); } catch { return; }
       if (scope?.threadId && scope.environmentId) for (const listener of draftListeners) listener(scope);
+    });
+    es.addEventListener("failover", (event) => {
+      let scope: FailoverScope = {};
+      try { scope = JSON.parse((event as MessageEvent).data ?? "{}"); } catch { return; }
+      for (const listener of failoverListeners) listener(scope);
     });
     es.addEventListener("setup", (event) => {
       let data: { needsT3?: boolean } = {};

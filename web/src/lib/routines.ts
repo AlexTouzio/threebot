@@ -3,6 +3,7 @@ import { botScopedKey } from "./botThreads";
 import { tagTask } from "./remoteTasks";
 import { validFailureCount } from "./routineAlerts";
 import { useApp } from "../store";
+import { deleteGatewayRoutineChain, gatewayRoutineChains } from "./modelFailover";
 import type { Bot, ModelSelection, ProjectShell, ScheduledTask, ThreadShell } from "./types";
 
 export type WorkspaceStrategy = { type: "root"; branch?: string } | { type: "existing_worktree"; worktreePath: string; branch?: string } | { type: "worktree"; baseRef: string; branch?: string; startFromOrigin?: boolean };
@@ -277,7 +278,26 @@ export async function changeRoutineFreshSession(task: ScheduledTask, bot: Bot, f
 }
 export async function changeRoutineEnabled(task: ScheduledTask, enabled: boolean) { const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.setEnabled", { id: task.id, enabled })); return reconcile(parseRoutineTask(result.task), task.environmentId); }
 export async function testRoutine(task: ScheduledTask) { if (task.schedule.type === "webhook") throw new Error("Webhook routines run when their sender calls the private URL."); const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.runNow", { id: task.id })); return reconcile(parseRoutineTask(result.task), task.environmentId); }
-export async function removeRoutine(task: ScheduledTask) { const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.delete", { id: task.id })); if (result.id !== task.id) throw new Error("The server did not confirm deletion"); useApp.setState((s) => ({ tasks: s.tasks.filter((t) => !sameTask(t, task)) })); }
+export async function removeRoutine(task: ScheduledTask) {
+  const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.delete", { id: task.id }));
+  if (result.id !== task.id) throw new Error("The server did not confirm deletion");
+  useApp.setState((s) => ({ tasks: s.tasks.filter((t) => !sameTask(t, task)) }));
+  // This machine's routine may have a chain on the gateway; it goes with the routine.
+  if (!task.environmentId) await forgetRoutineChain(task.id);
+}
+/** Reads the chains this gateway keeps into the store. A failed read keeps what was there. */
+export async function loadRoutineChains() {
+  try { useApp.setState({ routineChains: await gatewayRoutineChains() }); } catch { /* The editor keeps the last known chains. */ }
+}
+/** Drops a deleted routine's chain from the gateway and the store. */
+export async function forgetRoutineChain(taskId: string) {
+  await deleteGatewayRoutineChain(taskId);
+  useApp.setState((s) => {
+    if (!(taskId in s.routineChains)) return {};
+    const { [taskId]: _gone, ...rest } = s.routineChains;
+    return { routineChains: rest };
+  });
+}
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export function scheduleText(task: Pick<ScheduledTask, "schedule">, zone = "auto") {
   const s = task.schedule;
