@@ -146,10 +146,10 @@ function restarted(dir: string, startTunnel: TunnelStart) {
   return { access, calls };
 }
 
-/** Waits for something the filesystem does in the background, without guessing a delay. */
-async function until(check: () => boolean) {
+/** Waits for something the tunnel does in the background, without guessing a delay. */
+async function until(check: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 200; i++) {
-    if (check()) return;
+    if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   assert.fail("the condition never held");
@@ -304,7 +304,11 @@ test("cloudflared dying after it started takes its link away", async () => {
   const status = await access.status();
   assert.equal(status.tunnel.url, null);
   assert.match(status.tunnel.error ?? "", /stopped \(1\)/);
-  assert.match((await createAccessStore(path.join(dir, "access.json")).read()).tunnel?.error ?? "", /stopped \(1\)/);
+  const onDisk = () => {
+    try { return JSON.parse(readFileSync(path.join(dir, "access.json"), "utf8")) as { tunnel?: { error?: string } }; } catch { return {}; }
+  };
+  await until(() => Boolean(onDisk().tunnel?.error));
+  assert.match(onDisk().tunnel?.error ?? "", /stopped \(1\)/);
 });
 
 test("the env password wins and can't be changed from the app", async () => {
