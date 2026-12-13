@@ -26,3 +26,23 @@ If work overlaps, agree on one lead PR together. Maintainers can bring over usef
 When claimed work or an open PR stalls, there is no fixed timer. Maintainers post a public heads-up on the issue or PR with a clear next step and, where practical, a handoff date before someone else picks it up. For user-facing regressions, maintainers may act sooner so users are not left blocked. Any handoff leaves your branch untouched and preserves attribution for your commits, design work, reports and testing. When maintainers fix or integrate an issue directly upstream, they link related contributor work and credit everyone involved rather than asking you to rebase a fork.
 
 PRs that are ready for review (not drafts) are reviewed, tested and merged daily. Each day's merges ship together in one release, which credits every contributor.
+
+## Roles, reviews & releases
+
+### Contributor ladder
+- **Contributor** — opens issues, reports bugs, tests changes and submits pull requests.
+- **Triage** — labels, assigns, closes duplicates and helps coordinate issues and PRs.
+- **Write collaborator** — reviews, approves and merges pull requests, and approves CI runs from external forks.
+
+### Merge rules on `main`
+- Every change lands through a pull request with all 20 required GitHub Actions checks green and at least 1 approving review.
+- New pushes dismiss stale approvals, and the last person who pushed to a PR cannot approve their own push.
+- Prefer merge commits rather than squashing so individual contributor commits and attribution stay intact.
+
+### Security boundaries
+- Changes to `.github/`, dependency manifests and build config (`package.json`, lockfiles, `.npmrc`, Vite config/plugins), installers (`install.sh`, `install.ps1`, `windows/`), release scripts, the auto-updater, vault, auth, policy, executor proxy, T3 setup, telemetry, and the `threebot.dev` landing site (`web/src/landing/`, `web/public/welcome/`) require `@n1stal` approval via [`.github/CODEOWNERS`](.github/CODEOWNERS).
+- All other feature and bugfix PRs can be reviewed and merged freely by Write collaborators.
+
+### Release cadence
+- **Stable releases:** at most **1 stable release per day** (except urgent security fixes); stable release tags (`v*`) are protected and cut by repository admins only.
+- **Nightly prereleases:** published automatically **every 4 hours** from `main` whenever new commits have landed since the last nightly, and pruned after 14 days.
