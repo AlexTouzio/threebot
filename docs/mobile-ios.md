@@ -2,6 +2,8 @@
 
 Install Threebot on your iPhone or iPad as a Home Screen PWA with iOS 16.4+ Web Push notifications, secure remote access over Tailscale or Cloudflare Access, phone MCP OAuth sign-in, and share workflows.
 
+New to using T3 Code from your phone? Start with [Use T3 Code from your phone](phone-access.md) for the short version and how to pick a link.
+
 ## Prerequisites
 
 - **iOS or iPadOS 16.4 or newer** (required by Apple for Home Screen Web Push).

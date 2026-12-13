@@ -428,3 +428,55 @@ test('the deploy workflow publishes the pages, the llms files and both installer
   assert.ok(workflow.indexOf('Write in the live catalog') < workflow.indexOf('upload-pages-artifact'), 'the catalog is written before upload');
   for (const file of ['llms.txt', 'llms-full.txt']) assert.match(read(file), /threebot\.dev\/install\.sh/);
 });
+
+test('the task guides answer "daily GitHub digest" and "T3 Code from your phone" directly and are linked from every entry point', () => {
+  const guides = {
+    'github-daily-digest': { title: 'Schedule a daily GitHub repo digest with a self-hosted Bot', source: 'docs/github-daily-digest.md' },
+    'phone-access': { title: 'Use T3 Code from your phone with a self-hosted Bot', source: 'docs/phone-access.md' },
+  } as const;
+  const landing = read('index.html');
+  const hub = read('docs/index.html');
+  const llms = read('llms.txt');
+  const full = read('llms-full.txt');
+  const sitemap = read('sitemap.xml');
+  for (const [slug, { title, source }] of Object.entries(guides)) {
+    const url = `https://threebot.dev/docs/${slug}/`;
+    const page = read(`docs/${slug}/index.html`);
+    has(page, new RegExp(`<title>${title} — Threebot Docs</title>`), `${slug} title`);
+    has(page, new RegExp(`<link rel="canonical" href="${url.replace(/[.]/g, '\\.')}"`), `${slug} canonical`);
+    has(page, /<meta name="description" content="[^"]{60,}"/, `${slug} description`);
+    has(page, /<h2 id="short-answer">Short answer<\/h2>/, `${slug} leads with a short answer`);
+    has(page, /<a class="btn" href="\/#install">Install Threebot<\/a>/, `${slug} offers the install as the first step`);
+    has(sitemap, new RegExp(`<loc>${url.replace(/[.]/g, '\\.')}</loc>`), `sitemap lists ${slug}`);
+    assert.ok(landing.includes(`href="${url}"`), `the landing FAQ links ${slug}`);
+    assert.ok(hub.includes(`href="/docs/${slug}/"`), `the docs hub links ${slug}`);
+    assert.ok(llms.includes(`[${title}](${url})`), `llms.txt lists ${slug}`);
+    assert.ok(full.includes(url), `llms-full.txt links ${slug}`);
+    assert.ok(existsSync(repo + source), `${source} is the canonical source`);
+  }
+  // The landing FAQ answers both questions in the page and in its FAQPage data.
+  const faq = jsonLd(landing).flatMap((doc) => doc['@graph'] ?? [doc]).find((node: { '@type': string }) => node['@type'] === 'FAQPage');
+  const names = faq.mainEntity.map((q: { name: string }) => q.name);
+  for (const question of ['Can I use T3 Code from my phone?', 'Can a Bot send me a daily GitHub repo digest?']) {
+    assert.ok(names.includes(question), `FAQPage has "${question}"`);
+    assert.ok(landing.includes(`<h3>${question}</h3>`), `the visible FAQ has "${question}"`);
+  }
+  // The digest guide is a working recipe: read-only prompt, example output, quiet days, and honest limits.
+  const digest = readFileSync(repo + 'docs/github-daily-digest.md', 'utf8');
+  has(digest, /Read only\..*\nNever comment, review, label, assign, merge, close, push, re-run jobs or edit anything\./, 'digest prompt is read-only');
+  has(digest, /ends with \(pass\)/, 'digest prompt passes quietly');
+  has(digest, /routine_progress_read[\s\S]*routine_progress_save/, 'digest prompt keeps its place');
+  has(digest, /## What a digest looks like/, 'digest shows an example');
+  has(digest, /made-up repository/, 'the example is labeled as an example');
+  has(digest, /"Read only" is an instruction, not a sandbox/, 'digest is honest about permissions');
+  // The phone guide routes to the existing platform and remote-access guides instead of repeating them.
+  const phone = readFileSync(repo + 'docs/phone-access.md', 'utf8');
+  for (const link of ['mobile-ios.md', 'mobile-android.md', 'cloudflare-access.md', 'self-hosting.md#reaching-it-from-your-phone']) {
+    assert.ok(phone.includes(`(${link}`), `phone guide links ${link}`);
+  }
+  has(phone, /Get Threebot for mobile/, 'phone guide names the QR dialog');
+  for (const guide of ['mobile-ios.md', 'mobile-android.md', 'self-hosting.md']) {
+    assert.ok(readFileSync(repo + 'docs/' + guide, 'utf8').includes('(phone-access.md)'), `${guide} points to the phone guide`);
+  }
+  assert.ok(readFileSync(repo + 'docs/routines.md', 'utf8').includes('(github-daily-digest.md)'), 'routines.md points to the digest');
+});

@@ -166,9 +166,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
     <a href="/docs/routines/">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
     <a href="/docs/themes/">Themes &amp; Customizability</a>
     <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
@@ -224,7 +226,7 @@ WantedBy=default.target</code></pre>
 <p>Five wrong passwords lock that client out of signing in for 15 minutes. The client is the address that connected, or, when the connection comes from this machine (<code>cloudflared</code>, <code>tailscale serve</code>, or another proxy on the same host), the last address in its <code>X-Forwarded-For</code> header. A proxy on another machine is not trusted, so everyone behind it shares one lockout; run the proxy on the same host, or have it add <code>X-Forwarded-For</code> and connect from loopback. A browser that has signed in before keeps a <code>bot_device</code> cookie, and its attempts are counted on its own, so someone sharing its address cannot lock it out.</p>
 <p>The default is <code>HOST=127.0.0.1</code> with no sign-in, which is only safe on your own machine. Anyone who reaches an unprotected gateway can drive your agents. Pick one before exposing it:</p>
 <ul><li><strong>A private network.</strong> Serve it over Tailscale or similar, so only your devices can reach it.</li><li><strong>Cloudflare Access, for example with Google sign-in.</strong> Put a Cloudflare Tunnel in front, and set <code>CF_ACCESS_TEAM_DOMAIN</code>, <code>CF_ACCESS_AUD</code> and <code>CF_ACCESS_EMAILS</code>. The gateway checks the Access token on every request. <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a> walks through it.</li><li><strong>A password.</strong> Set <code>BOT_PASSWORD</code>, and use HTTPS in front of it.</li></ul>
-<p>Installing the app and receiving notifications on a phone need HTTPS.</p>
+<p>Installing the app and receiving notifications on a phone need HTTPS. For the phone side step by step, see <a href="/docs/phone-access/">Use T3 Code from your phone</a>.</p>
 <h2 id="connected-apps">Connected apps</h2>
 <p>Connect apps in <strong>Settings → Apps</strong>: pick one in Browse (Notion, GitHub, Linear and more) and sign in with your own account, or <strong>Add custom MCP…</strong>. T3 Code keeps the server and the agents hold the sign-in (<a href="/docs/mcp/">mcp.md</a>). Bots can also use the browser and tokens from the Vault.</p>
 <p><a href="https://executor.sh" rel="noopener">Executor</a> is a Labs feature for people who already run it. Set the <code>EXECUTOR_*</code> values in <code>.env</code> (self-hosted or cloud), then switch on <strong>Settings → Labs → Executor connected apps</strong>. Bots then also reach your apps through Executor, which holds those credentials. An install that had Executor configured before it moved to Labs keeps it on.</p>

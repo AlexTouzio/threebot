@@ -229,9 +229,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-sep"></div>
     <div class="toc-title">Guides</div>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
     <a href="/docs/routines/">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
     <a href="/docs/themes/">Themes &amp; Customizability</a>
     <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
@@ -280,6 +282,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <div class="guide-group">
         <div class="guide-group-title">Mobile</div>
         <div class="guide-grid">
+          <a class="guide-card" href="/docs/phone-access/">
+            <span class="guide-card-title">Use T3 Code from your phone with a self-hosted Bot</span>
+            <span class="guide-card-summary">Threebot puts your T3 Code on your phone: each Bot is a T3 Code thread on your own computer, and Threebot serves a phone app for it over a private or signed-in HTTPS link. You chat, approve tool calls, answer questions and get push notifications from your phone while the agents…</span>
+            <span class="guide-card-slug">/docs/phone-access/</span>
+          </a>
           <a class="guide-card" href="/docs/mobile-ios/">
             <span class="guide-card-title">Mobile Setup — iOS</span>
             <span class="guide-card-summary">Install Threebot on your iPhone or iPad as a Home Screen PWA with iOS 16.4+ Web Push notifications, secure remote access over Tailscale or Cloudflare Access, phone MCP OAuth sign-in, and share workflows.</span>
@@ -299,6 +306,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
             <span class="guide-card-title">Routines</span>
             <span class="guide-card-summary">Automate recurring Bot work on top of T3 Code&#39;s scheduler — with natural-language schedules, quiet (pass) runs, Fallback Model Chains, Zero-Token Gate Scripts, persistent progress notes, and inline editing.</span>
             <span class="guide-card-slug">/docs/routines/</span>
+          </a>
+          <a class="guide-card" href="/docs/github-daily-digest/">
+            <span class="guide-card-title">Schedule a daily GitHub repo digest with a self-hosted Bot</span>
+            <span class="guide-card-summary">Ask a Threebot Bot to read your repository every morning and post a short digest of merged pull requests, new issues, failed CI runs and releases. It runs as a T3 Code scheduled task on your own computer, uses your GitHub sign-in, only reads, and stays silent on days when nothin…</span>
+            <span class="guide-card-slug">/docs/github-daily-digest/</span>
           </a>
         </div>
       </div>
@@ -463,7 +475,7 @@ npm start</code></pre>
         <li><strong>Cloudflare Tunnel (one click):</strong> after setting a password, creates a public <code>trycloudflare.com</code> link that works anywhere without a Cloudflare account.</li>
         <li><strong>Custom domain with Google sign-in:</strong> put Threebot behind Cloudflare Access using the <a href="/docs/cloudflare-access/">Cloudflare Access guide</a>.</li>
       </ul>
-      <p>Follow the dedicated mobile guides for <a href="/docs/mobile-ios/">iOS (Safari PWA &amp; iOS 16.4+ Web Push)</a> and <a href="/docs/mobile-android/">Android (Chrome WebAPK &amp; Share Target)</a>.</p>
+      <p>Start with <a href="/docs/phone-access/">Use T3 Code from your phone</a> (QR code, link types, what works from the phone), then follow the dedicated mobile guides for <a href="/docs/mobile-ios/">iOS (Safari PWA &amp; iOS 16.4+ Web Push)</a> and <a href="/docs/mobile-android/">Android (Chrome WebAPK &amp; Share Target)</a>.</p>
     </section>
 
     <section id="features">
@@ -472,7 +484,7 @@ npm start</code></pre>
         <li><strong>Messaging app (PWA):</strong> Built for phones and desktop with push notifications, Share Target, search, voice/file attachments, and <code>@</code> mentions between Bots.</li>
         <li><strong>Always-current local docs &amp; <code>threebot_docs</code> MCP:</strong> Bundled offline Markdown guides at <code>/api/docs</code> and a read-only MCP tool so Bots never guess Threebot setup or troubleshooting steps.</li>
         <li><strong>Persistent Markdown memory &amp; <code>memory_search</code>:</strong> Per-Bot <code>memory/MEMORY.md</code>, topic notes, and shared memory with snapshot budget warnings and ranked search.</li>
-        <li><strong>Routines:</strong> Natural-language schedules, quiet <code>(pass)</code> runs, Fallback Model Chains (up to 6 models / 3 provider families), Zero-Token Gate Scripts, progress notes, and inline editing. See <a href="/docs/routines/">Routines</a>.</li>
+        <li><strong>Routines:</strong> Natural-language schedules, quiet <code>(pass)</code> runs, Fallback Model Chains (up to 6 models / 3 provider families), Zero-Token Gate Scripts, progress notes, and inline editing. See <a href="/docs/routines/">Routines</a>, or start from a worked example: <a href="/docs/github-daily-digest/">a daily GitHub repo digest</a>.</li>
         <li><strong>Themes &amp; customizability:</strong> Open VSX theme browser, VS Code Theme JSON import, 100 KB sanitized custom CSS, typography/density, per-Bot accent tinting, and Match T3 Code theme. See <a href="/docs/themes/">Themes</a>.</li>
         <li><strong>MCP Store, T3 Labs MCP Gateway &amp; Templates:</strong> Curated catalog (<code>swk-tools/threebot-catalog</code>), <code>threebot-template-v2</code> sharing, and importers for MCP configs, sessions, OpenClaw, and Hermes Agent. See <a href="/docs/catalog-templates/">MCP Store &amp; Templates</a>.</li>
         <li><strong>Encrypted Vault &amp; Connected Apps:</strong> AES-256-GCM Vault filled through T3 secure requests, plus Gmail, Calendar, GitHub, Linear, Slack, Notion, and Stripe via <a href="https://executor.sh/" rel="noopener">Executor</a>.</li>

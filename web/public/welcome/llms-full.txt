@@ -131,6 +131,12 @@ Yes, especially if you use T3 Code: every Threebot Bot is a real T3 Code thread 
 **Can I use Threebot with Hermes Agent (standalone GUI or migration)?**
 Yes, two ways. To connect 1..N existing `hermes gateway` instances to Threebot as a standalone GUI with zero T3 Code required, follow https://threebot.dev/hermes/ (currently on `feat/hermes-client`, tracked in #316). To migrate a Hermes Agent home (`~/.hermes` and every profile in `~/.hermes/profiles`) into T3 Code-backed Threebot Bots without reading `.env` or other secrets, use the built-in Hermes importer or point your agent at https://threebot.dev/docs/migrate-from-hermes/.
 
+**Can I use T3 Code from my phone?**
+Yes. Threebot runs next to T3 Code on your computer and serves a phone app (iOS Home Screen PWA or Android WebAPK) for your Bots over Tailscale, a Cloudflare link or your own domain with Cloudflare Access. Open **Get Threebot for mobile** in the account menu, scan the QR code, add it to your Home Screen and turn on push notifications. See https://threebot.dev/docs/phone-access/.
+
+**Can a Bot send me a daily GitHub repo digest?**
+Yes. Ask any Bot for a routine in its own conversation that reads your repository each weekday through the GitHub app or the `gh` CLI and lists merged pull requests, new issues, failed CI runs and releases. The prompt is read-only, it uses your own GitHub sign-in, and quiet days end with `(pass)` so no notification is sent. See https://threebot.dev/docs/github-daily-digest/.
+
 **Do I need another AI subscription?**
 No. Bots run on the providers you already use with T3 Code, or on local models. Threebot has no account of its own.
 
@@ -323,6 +329,64 @@ request_secret so it goes to the Vault, never in chat.
 
 ---
 
+### Use T3 Code from your phone with a self-hosted Bot
+
+- Slug: `phone-access`
+- Category: Mobile
+- Web URL: https://threebot.dev/docs/phone-access/
+- Source: `docs/phone-access.md`
+
+Threebot puts your T3 Code on your phone: each Bot is a T3 Code thread on your own computer, and Threebot serves a phone app for it over a private or signed-in HTTPS link. You chat, approve tool calls, answer questions and get push notifications from your phone while the agents keep running at home.
+
+#### Short answer
+
+1. [Install Threebot](https://threebot.dev/#install) on the computer that runs T3 Code, and leave it on.
+2. On that computer, open the account menu and choose **Get Threebot for mobile**. Scan the QR code with your phone.
+3. Add the page to your Home Screen, then turn on **Settings → Notifications → Push notifications** and select **Send test**.
+
+If the QR dialog says your phone can't reach the computer yet, pick a link type first (below).
+
+#### Pick how your phone reaches the computer
+
+Your phone needs an HTTPS address for the computer. **Settings → Remote access** sets each of these up:
+
+| Link | Address | Sign-in | Good for |
+|---|---|---|---|
+| Tailscale (recommended) | `https://<machine>.<tailnet>.ts.net` | Your Tailscale account, no password | Daily use: private and fixed |
+| Cloudflare link | `https://<random>.trycloudflare.com` | Your Threebot password | Trying it out: no account, but the link changes on every restart |
+| Your own domain | `https://bot.example.com` | Google, through Cloudflare Access | A fixed public address that only your accounts can open |
+
+- **Tailscale:** install Tailscale on the computer and the phone with the same account, turn on HTTPS certificates in the Tailscale admin, then turn on Tailscale in **Settings → Remote access**.
+- **Cloudflare link:** set a password in **Settings → Remote access**, then turn on **Cloudflare link**. Anyone who has the link sees the sign-in page.
+- **Your own domain:** follow [Sign in with Google through Cloudflare](cloudflare-access.md).
+
+More detail, including a shared failover address for several computers: [Self-hosting → Reaching it from your phone](self-hosting.md#reaching-it-from-your-phone).
+
+#### Install it on your phone
+
+- **iPhone or iPad:** open the link in **Safari**, tap **Share → Add to Home Screen**, and open Threebot from the new icon. Push needs iOS 16.4 or later and the Home Screen app. Full guide: [Mobile Setup — iOS](mobile-ios.md).
+- **Android:** open the link in **Chrome**, tap **Install app** (or **⋮ → Add to Home screen → Install**). Threebot appears in the app drawer and the Share Sheet. Full guide: [Mobile Setup — Android](mobile-android.md).
+
+#### What you can do from your phone
+
+- **Chat with your Bots and Rooms.** Every message goes to the Bot's T3 Code thread on your computer, with the same model, files and memory as on the desktop.
+- **Approve and answer.** Tool approvals, questions and secret requests show up as cards. **Work** in the sidebar counts everything waiting on you, across all Bots.
+- **Get notified.** Push notifications open the exact Bot, routine run or request. Mute a noisy Bot in **Bot Details → Notifications**.
+- **Send things in.** Attach photos, camera shots and files with **+** in the composer, or share from other apps ("Share to a Bot"; on iPhone through a Shortcut).
+- **Check routines.** Scheduled work, such as a [daily GitHub digest](github-daily-digest.md), reports in its own conversation and can ping you only when there is news.
+- **Sign in to apps.** When a Bot connects an app that uses OAuth, finish the sign-in by pasting the callback URL back into Threebot ([iOS](mobile-ios.md#4-phone-oauth-pkce-flow-mcp-server-sign-in), [Android](mobile-android.md#5-remote-access-phone-oauth-on-android)).
+
+#### Limits and safety
+
+- **The computer does the work.** Bots run only while that computer is awake and T3 Code and Threebot are running. Your phone is a remote control, not a second copy.
+- **Don't open the app to the internet unprotected.** By default Threebot listens on `127.0.0.1` with no sign-in. Use Tailscale, Cloudflare Access or a password, never a plain open port ([Self-hosting](self-hosting.md#keep-the-app-off-the-public-internet)).
+- **Passwords lock out guessing.** Five wrong passwords lock that client out for 15 minutes.
+- **Quick-tunnel links change on restart.** After a restart, scan the new QR code; on iPhone you may need to add it to the Home Screen and allow notifications again. Tailscale or your own domain avoid this.
+
+Something not working? [Troubleshooting](troubleshooting.md) covers push, sign-in and connection problems.
+
+---
+
 ### Mobile Setup — iOS
 
 - Slug: `mobile-ios`
@@ -331,6 +395,8 @@ request_secret so it goes to the Vault, never in chat.
 - Source: `docs/mobile-ios.md`
 
 Install Threebot on your iPhone or iPad as a Home Screen PWA with iOS 16.4+ Web Push notifications, secure remote access over Tailscale or Cloudflare Access, phone MCP OAuth sign-in, and share workflows.
+
+New to using T3 Code from your phone? Start with [Use T3 Code from your phone](phone-access.md) for the short version and how to pick a link.
 
 #### Prerequisites
 
@@ -426,6 +492,8 @@ Because iOS Safari does not yet add `manifest.webmanifest` `share_target` entrie
 - Source: `docs/mobile-android.md`
 
 Install Threebot as a Chrome WebAPK on Android for native app-drawer integration, rich push notifications with Bot avatars, camera/photo/file attachments, and direct Android Share Sheet support.
+
+New to using T3 Code from your phone? Start with [Use T3 Code from your phone](phone-access.md) for the short version and how to pick a link.
 
 #### Prerequisites
 
@@ -591,6 +659,127 @@ Because routines commonly start in fresh sessions (`freshSession`), multi-part w
 - **Per-routine alerts:** Own-thread and new-thread routines start with **Finished**, **Failed**, and **Waiting** push alerts turned off by default so enabling routines never causes alert fatigue. Toggle each alert level per routine (`PUT /api/routine-alerts/<taskId>`).
 - **Run history:** Threebot keeps up to **200 recent observations** per routine in `threebot.db` (`GET /api/routine-history`), linking directly to the exact run's thread and assistant reply.
 - **Manual trigger:** Click **Run now** to test a routine immediately without altering its schedule.
+
+#### Worked example
+
+[Schedule a daily GitHub repo digest](github-daily-digest.md) puts these pieces together: a copyable read-only prompt, a routine in its own conversation, `(pass)` on quiet days, a progress note, and an optional gate script.
+
+---
+
+### Schedule a daily GitHub repo digest with a self-hosted Bot
+
+- Slug: `github-daily-digest`
+- Category: Core Features
+- Web URL: https://threebot.dev/docs/github-daily-digest/
+- Source: `docs/github-daily-digest.md`
+
+Ask a Threebot Bot to read your repository every morning and post a short digest of merged pull requests, new issues, failed CI runs and releases. It runs as a T3 Code scheduled task on your own computer, uses your GitHub sign-in, only reads, and stays silent on days when nothing changed.
+
+#### Short answer
+
+1. [Install Threebot](https://threebot.dev/#install) and connect GitHub in **Settings → Apps** (or sign in to the `gh` CLI on the same computer).
+2. Open a Bot and paste the request below, with your repository in place of `OWNER/REPO`.
+3. In **Bot Details → Routines**, select **Run now** to see the first digest straight away.
+
+The routine runs in its own conversation, so a quiet day ends with `(pass)`: Threebot records **Passed quietly** and sends no notification.
+
+#### What you need
+
+- Threebot running on a computer that stays on. Bots only run while T3 Code and Threebot do ([Self-hosting](self-hosting.md)).
+- Read access to the repository, through either:
+  - the **GitHub** app: **Settings → Apps → Browse → GitHub**, then sign in with your GitHub account ([MCP servers](mcp.md)), or
+  - the GitHub CLI signed in on that computer (`gh auth status` shows the account).
+- A Bot whose model can call tools ([Harnesses](harnesses.md)).
+
+#### The request to paste
+
+Send this to any Bot. The first paragraph tells the Bot how to schedule it; the rest becomes the routine's instruction.
+
+```text
+Create a routine in its own conversation that runs every weekday at 08:30 and follows these instructions:
+
+Write a digest of OWNER/REPO covering what changed since the last digest.
+Read only. Use the GitHub app, or the gh CLI if it is signed in on this computer.
+Never comment, review, label, assign, merge, close, push, re-run jobs or edit anything.
+
+At the start, call routine_progress_read to find where the last digest stopped
+(first run: the last 24 hours). Then report, newest first, one line per item with its link:
+1. Pull requests merged, pull requests opened, and pull requests waiting on review for over 2 days.
+2. Issues opened or closed, calling out any labeled bug or regression.
+3. Failed workflow runs on the default branch, with the workflow name.
+4. New releases or tags.
+
+Skip empty sections and keep the whole digest under 15 lines.
+At the end, call routine_progress_save with the newest timestamp you covered.
+If nothing changed, reply with one short line that ends with (pass).
+```
+
+The Bot creates the routine with `schedule_task` in your time zone (**Settings → Time Zone**). You can also make it yourself: **Bot Details → Routines → New routine**, paste only the instruction part, and choose the schedule there.
+
+#### What a digest looks like
+
+An example for a made-up repository, `acme/widgets`:
+
+```text
+acme/widgets — since Tue 08:30
+
+Pull requests
+- Merged #412 "Retry uploads on 502" (@dana) https://github.com/acme/widgets/pull/412
+- Opened #415 "Drop Node 18" (@lee) https://github.com/acme/widgets/pull/415
+- Waiting 3 days for review: #398 "New settings layout" https://github.com/acme/widgets/pull/398
+
+Issues
+- New bug #416 "Crash when the cache folder is missing" https://github.com/acme/widgets/issues/416
+- Closed #377 "Docs typo in README"
+
+CI
+- Failed: "test" on main at 7c1e2a9 (job "windows") https://github.com/acme/widgets/actions/runs/123456789
+
+Releases
+- v2.3.1 published https://github.com/acme/widgets/releases/tag/v2.3.1
+```
+
+And a quiet day:
+
+```text
+No merges, issues, CI failures or releases in acme/widgets since Tue 08:30. (pass)
+```
+
+#### Stay silent when nothing changed
+
+- **`(pass)` runs.** A routine that runs outside the Bot's main chat and ends with `(pass)` is recorded as **Passed quietly**, with no push and no in-app alert. In the main chat, `(pass)` is just text, so keep this routine in its own conversation ([Routines](routines.md#quiet-pass-runs)).
+- **Get a ping when there is news.** Routines in their own conversation start with every alert off. In **Bot Details → Routines**, open the routine and turn on **Finished** under **Notifications**. Quiet runs still send nothing.
+- **Spend zero tokens on quiet days (optional).** A gate script runs before the model wakes. It needs the `gh` CLI signed in on the computer and a T3 Code that supports gate scripts. Paste it into **Gate script** under the routine's advanced options:
+
+```sh
+set -eu
+REPO="OWNER/REPO"
+STATE=".bot/gate-digest-$(printf '%s' "$REPO" | tr '/' '-')"
+mkdir -p .bot
+NOW="$(gh api "repos/$REPO" --jq '.pushed_at')|$(gh api "repos/$REPO/issues?state=all&sort=updated&direction=desc&per_page=1" --jq '.[0].updated_at // ""')"
+if [ -f "$STATE" ] && [ "$(cat "$STATE")" = "$NOW" ]; then
+  exit 1 # nothing new: skip this run without starting a model
+fi
+printf '%s\n' "$NOW" > "$STATE"
+exit 0
+```
+
+It compares the repository's last push and its most recently updated issue or pull request with the values it saved last time. Any non-zero exit skips the run. A timeout (60 seconds) or launch error also skips it, so a broken gate never wakes the model. The script is POSIX `sh`; on Windows the gate runs in `cmd.exe`, so leave it out there. A scheduled workflow that fails without any new push is not seen by this gate.
+
+#### Permissions and limits
+
+- **"Read only" is an instruction, not a sandbox.** With **Settings → Permissions → Approvals** set to **Auto-review**, T3 Code checks actions as they come and can stop to ask you. With **Full access**, a Bot can run any command as your user. For a hard limit, give the Bot a credential that can only read: for example sign `gh` in with a fine-grained personal access token that has read-only access to just that repository.
+- **Your account, your limits.** Calls use your GitHub sign-in and count against your account's API rate limit. One digest a day uses a handful of requests.
+- **Runs on your computer.** The routine can only run while the computer is awake and Threebot is running. Because each digest starts from the progress note, the next one still covers everything since the last digest.
+- **Progress note.** One note per routine, up to 8 KB, in the Bot's folder (`.bot/routines/`). It holds a position such as a timestamp, never secrets. View or clear it in **Bot Details → Routines**.
+- **Gate scripts** run on timed runs only. **Run now** and webhook routines skip the gate.
+- **History.** Threebot keeps the last 200 runs per routine, each linked to its conversation.
+
+#### Next steps
+
+- Turn this into a weekly changelog draft with the **Release Notes Herald** template in the [catalog](https://threebot.dev/catalog/?tab=templates&item=release-notes-herald).
+- Read the digest on your phone: [Use T3 Code from your phone](phone-access.md).
+- Everything routines can do: [Routines](routines.md).
 
 ---
 
@@ -1135,7 +1324,7 @@ The default is `HOST=127.0.0.1` with no sign-in, which is only safe on your own 
 - **Cloudflare Access, for example with Google sign-in.** Put a Cloudflare Tunnel in front, and set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` and `CF_ACCESS_EMAILS`. The gateway checks the Access token on every request. [Sign in with Google through Cloudflare](cloudflare-access.md) walks through it.
 - **A password.** Set `BOT_PASSWORD`, and use HTTPS in front of it.
 
-Installing the app and receiving notifications on a phone need HTTPS.
+Installing the app and receiving notifications on a phone need HTTPS. For the phone side step by step, see [Use T3 Code from your phone](phone-access.md).
 
 #### Connected apps
 

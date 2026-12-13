@@ -75,7 +75,7 @@ The default is `HOST=127.0.0.1` with no sign-in, which is only safe on your own 
 - **Cloudflare Access, for example with Google sign-in.** Put a Cloudflare Tunnel in front, and set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` and `CF_ACCESS_EMAILS`. The gateway checks the Access token on every request. [Sign in with Google through Cloudflare](cloudflare-access.md) walks through it.
 - **A password.** Set `BOT_PASSWORD`, and use HTTPS in front of it.
 
-Installing the app and receiving notifications on a phone need HTTPS.
+Installing the app and receiving notifications on a phone need HTTPS. For the phone side step by step, see [Use T3 Code from your phone](phone-access.md).
 
 ## Connected apps
 
