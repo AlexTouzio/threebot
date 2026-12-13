@@ -57,15 +57,16 @@ function TabFrame({ children, footer }: { children: ReactNode; footer?: ReactNod
  * A real checkbox, restyled: the native input keeps its semantics, its label and the keyboard, and the box
  * beside it is decoration. Never a switch: this is a list of things being picked, not a setting being flipped.
  */
-function CheckboxControl({ id, checked, disabled, label, onChange }: {
-  id?: string; checked: boolean; disabled?: boolean; label?: string; onChange: (checked: boolean) => void;
+function CheckboxControl({ id, checked, disabled, label, className, onChange }: {
+  id?: string; checked: boolean; disabled?: boolean; label?: string; className?: string; onChange: (checked: boolean) => void;
 }) {
   return (
-    <span className="relative mt-0.5 grid shrink-0 place-items-center">
+    <span className={clsx("relative grid size-5 shrink-0 place-items-center", className)}>
       <input id={id} type="checkbox" checked={checked} disabled={disabled} aria-label={label}
-        className="peer sr-only" onChange={(event) => onChange(event.target.checked)} />
+        className="peer absolute -inset-3 z-10 m-0 size-11 cursor-pointer opacity-0 disabled:cursor-default"
+        onChange={(event) => onChange(event.target.checked)} />
       <span aria-hidden="true" className={clsx(
-        "grid size-5 place-items-center rounded-[7px] border border-[var(--border-strong)] text-transparent transition-[background-color,border-color,color]",
+        "pointer-events-none grid size-5 place-items-center rounded-[7px] border border-[var(--border-strong)] text-transparent transition-[background-color,border-color,color]",
         "peer-checked:border-pill peer-checked:bg-pill peer-checked:text-pill-fg",
         "peer-disabled:opacity-40",
         "peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent",
@@ -81,7 +82,7 @@ function PickRow({ checked, onChange, children, extra }: { checked: boolean; onC
   return (
     <div className="min-w-0 overflow-hidden rounded-2xl border border-line bg-elevated">
       <label className="flex min-h-11 min-w-0 cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover">
-        <CheckboxControl checked={checked} onChange={onChange} />
+        <CheckboxControl className="mt-0.5" checked={checked} onChange={onChange} />
         <span className="min-w-0 flex-1">{children}</span>
       </label>
       {extra}
@@ -407,7 +408,7 @@ function BotCard(props: {
     <section className={clsx("min-w-0 rounded-2xl border transition-colors", checked ? "border-[var(--border-strong)] bg-[var(--bg-hover)]" : "border-line bg-transparent")}>
       <div className="flex min-w-0 flex-col gap-2 p-3.5 sm:flex-row sm:items-start sm:gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-3">
-          <CheckboxControl id={checkId} checked={checked} onChange={props.onToggleBot} />
+          <CheckboxControl className="mt-1.5" id={checkId} checked={checked} onChange={props.onToggleBot} />
           <span className="grid size-8 shrink-0 place-items-center rounded-full bg-active text-fg" aria-hidden="true"><Bot size={16} /></span>
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -517,7 +518,7 @@ function BotCard(props: {
                   {visibleSkills.map((skill) => (
                     <li key={skill.key} className="min-w-0">
                       <label className="flex min-h-11 min-w-0 cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover">
-                        <CheckboxControl checked={rowSelected(content.skills, skill)} disabled={!checked}
+                        <CheckboxControl className="mt-0.5" checked={rowSelected(content.skills, skill)} disabled={!checked}
                           onChange={(on) => props.onContent("skills", toggleRow(content.skills, skill, on))} />
                         <span className="min-w-0 flex-1">
                           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
@@ -556,11 +557,13 @@ function BotCard(props: {
                       <div className="flex min-h-11 min-w-0 items-center gap-3 px-3.5 py-2">
                         <CheckboxControl id={memoryCheckId} checked={rowSelected(content.memory, memory)} disabled={!checked}
                           onChange={(on) => props.onContent("memory", toggleRow(content.memory, memory, on))} />
-                        <FileText size={14} className="shrink-0 text-muted" aria-hidden="true" />
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-                          <label htmlFor={memoryCheckId} className="min-w-0 cursor-pointer text-[13px] [overflow-wrap:anywhere]"><bdi>{memory.name}</bdi></label>
-                          <span className="shrink-0 text-[11.5px] text-muted">{sizeLabel(memory.bytes)}</span>
-                        </div>
+                        <label htmlFor={memoryCheckId} className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                          <FileText size={14} className="shrink-0 text-muted" aria-hidden="true" />
+                          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+                            <span className="min-w-0 text-[13px] [overflow-wrap:anywhere]"><bdi>{memory.name}</bdi></span>
+                            <span className="shrink-0 text-[11.5px] text-muted">{sizeLabel(memory.bytes)}</span>
+                          </span>
+                        </label>
                         <button type="button" aria-expanded={open} aria-controls={previewId} onClick={() => props.onPreview(open ? null : memory.key)}
                           className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
                           <Eye size={14} aria-hidden="true" />
@@ -594,10 +597,15 @@ function BotCard(props: {
 
 function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (result: WorkspaceImportResult) => void }) {
   const t = useT();
+  const botsHeadingId = useId();
+  const botSearchRef = useRef<HTMLInputElement>(null);
+  const autoTried = useRef<Set<string>>(new Set());
+  const previewSeq = useRef(0);
   const [root, setRoot] = useState("");
   const [asked, setAsked] = useState("");
   const { value, error, loading } = useLoad(() => t3Extensions.previewWorkspace(source, asked || undefined), [source, asked]);
   const [picked, setPicked] = useState<string[]>([]);
+  const [botQuery, setBotQuery] = useState("");
   const [content, setContent] = useState<Record<string, BotContent>>({});
   // Bots read alone after the shared preview ran out of budget: they replace the row on screen and nothing else.
   const [extra, setExtra] = useState<Record<string, ImportedBotDraft>>({});
@@ -613,13 +621,17 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   const preview: WorkspacePreview | null = value?.preview ?? null;
   const bots = useMemo(() => (preview ? preview.bots.map((bot) => extra[bot.key] ?? bot) : []), [preview, extra]);
   useEffect(() => {
+    previewSeq.current += 1;
     if (!preview) return;
+    autoTried.current.clear();
     setPicked(preview.bots.map((bot) => bot.key));
+    setBotQuery("");
     setContent({});
     setExtra({});
     setOpen([]);
     setSearch({});
     setMemoryOpen(null);
+    setLoadingBot(null);
     setLoadError(null);
   }, [preview]);
   const contentFor = (botKey: string) => content[botKey] ?? ALL_CONTENT;
@@ -644,20 +656,23 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   });
   /** Re-read one Bot with the whole budget, keeping every choice already made on screen. */
   const loadBot = async (botKey: string) => {
+    const seq = previewSeq.current;
     const name = bots.find((bot) => bot.key === botKey)?.name ?? botKey;
     setLoadingBot(botKey);
     setLoadError(null);
     setLive(t("apps.importAnnounceLoading", { name }));
     try {
       const answer = await t3Extensions.previewWorkspace(source, asked || undefined, [botKey]);
+      if (previewSeq.current !== seq) return;
       const found = answer.preview.bots.find((bot) => bot.key === botKey);
       if (!found) throw new Error("That Bot isn't there any more.");
       setExtra((previous) => ({ ...previous, [botKey]: found }));
       setLive(t("apps.importAnnounceLoaded", { name: found.name }));
     } catch (problem) {
+      if (previewSeq.current !== seq) return;
       setLoadError({ bot: botKey, message: problem instanceof Error ? problem.message : "Couldn't load this Bot." });
     } finally {
-      setLoadingBot(null);
+      if (previewSeq.current === seq) setLoadingBot(null);
     }
   };
   const togglePanel = (bot: ImportedBotDraft) => {
@@ -669,6 +684,28 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
     }
     setOpen((previous) => isOpen ? previous.filter((key) => key !== bot.key) : [...previous, bot.key]);
   };
+  // Narrowing a multi-Bot selection down to a single incomplete Bot automatically re-reads it with the full budget so
+  // stale shared-preview warnings clear without an extra tap.
+  useEffect(() => {
+    if (bots.length <= 1 || picked.length !== 1 || loadingBot) return;
+    const onlyKey = picked[0]!;
+    const onlyBot = bots.find((entry) => entry.key === onlyKey);
+    if (!onlyBot?.incomplete || extra[onlyKey] || autoTried.current.has(onlyKey)) return;
+    autoTried.current.add(onlyKey);
+    void loadBot(onlyKey);
+  }, [picked, bots, extra, loadingBot]);
+  const pickedBots = useMemo(() => bots.filter((bot) => picked.includes(bot.key)), [bots, picked]);
+  const allBotsPicked = bots.length > 0 && picked.length === bots.length;
+  const botNeedle = botQuery.trim().toLowerCase();
+  const visibleBots = botNeedle ? bots.filter((bot) => bot.name.toLowerCase().includes(botNeedle)) : bots;
+  const showLimitNotice = Boolean(preview && (
+    pickedBots.length > 0
+      ? pickedBots.some((bot) => bot.incomplete || bot.skipped.some((skip) => skip.reason === "limit"))
+      : preview.skipped.some((skip) => skip.reason === "limit")
+  ));
+  const soloReloaded = picked.length === 1 && Boolean(extra[picked[0]!]) ? extra[picked[0]!] : null;
+  const shownSkips = soloReloaded ? soloReloaded.skipped : (preview?.skipped ?? []);
+  const shownSkipsTruncated = soloReloaded ? soloReloaded.skippedTruncated : preview?.skippedTruncated;
   const announce = (value: string) => setLive(value);
   const run = async () => {
     setBusy(true); setFailure(null);
@@ -700,14 +737,51 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
       </form>
       {loading ? <Spinner /> : error ? <InlineAlert>{error}</InlineAlert> : preview && (
         <>
-          {preview.skipped.some((skip) => skip.reason === "limit") && (
+          {showLimitNotice && (
             <div className="flex items-start gap-2 rounded-xl border border-attention/40 px-3 py-2 text-[12.5px] leading-relaxed text-fg">
               <AlertTriangle size={14} className="mt-0.5 shrink-0 text-attention" aria-hidden="true" />
               <span className="min-w-0 [overflow-wrap:anywhere]">{t("apps.importLimitNotice")}</span>
             </div>
           )}
           {!bots.length && <p className="text-[13px] text-muted">Nothing to import in {preview.root}.</p>}
-          {bots.map((bot) => (
+          {bots.length > 1 && (
+            <div className="min-w-0 space-y-2">
+              <SectionHeader icon={<Bot size={14} aria-hidden="true" />} id={botsHeadingId} title={t("apps.importBotsGroup")}
+                count={t("apps.importBotsSelectedOf", { selected: picked.length, total: bots.length })}
+                action={(
+                  <button type="button"
+                    onClick={() => {
+                      const next = allBotsPicked ? [] : bots.map((entry) => entry.key);
+                      setPicked(next);
+                      announce(t("apps.importBotsSelected", { count: next.length }));
+                    }}
+                    className="ms-auto min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
+                    {allBotsPicked ? t("apps.importClearAll") : t("apps.importSelectAll")}
+                  </button>
+                )} />
+              {bots.length >= 6 && (
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div className="skills-search flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl px-3">
+                      <Search size={14} className="shrink-0" aria-hidden="true" />
+                      <input ref={botSearchRef} type="text" role="searchbox" aria-label={t("apps.importSearchBots")} placeholder={t("apps.importSearchBots")}
+                        value={botQuery} onChange={(event) => setBotQuery(event.target.value)}
+                        className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-faint" />
+                    </div>
+                    {botQuery.length > 0 && (
+                      <button type="button" aria-label={t("common.clearSearch")} onClick={() => { setBotQuery(""); botSearchRef.current?.focus(); }}
+                        className="grid size-11 shrink-0 place-items-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg">
+                        <X size={16} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11.5px] text-muted [overflow-wrap:anywhere]">{t("apps.importSelectionAllResults")}</p>
+                </div>
+              )}
+            </div>
+          )}
+          {bots.length > 0 && visibleBots.length === 0 && <p className="text-[12.5px] text-muted">{t("apps.importNoBotMatches")}</p>}
+          {visibleBots.map((bot) => (
             <BotCard key={bot.key} bot={bot} checked={picked.includes(bot.key)} expanded={open.includes(bot.key)}
               content={contentFor(bot.key)} search={search[bot.key] ?? ""} loading={loadingBot === bot.key}
               loadError={loadError?.bot === bot.key ? loadError.message : null} loaded={Boolean(extra[bot.key])}
@@ -726,10 +800,10 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
               onPreview={(key) => setMemoryOpen(key ? { bot: bot.key, key } : null)}
               onShowInstructions={(on) => setShowInstructions((previous) => toggle(previous, bot.key, on))} />
           ))}
-          {preview.skipped.length > 0 && (
+          {shownSkips.length > 0 && (
             <details className="rounded-xl border border-line px-3 py-2 text-[12px] text-muted">
-              <summary className="min-h-11 cursor-pointer content-center">{t("apps.importViewSkipped", { count: preview.skipped.length })}</summary>
-              <SkipList skipped={preview.skipped} truncated={preview.skippedTruncated} />
+              <summary className="min-h-11 cursor-pointer content-center">{t("apps.importViewSkipped", { count: shownSkips.length })}</summary>
+              <SkipList skipped={shownSkips} truncated={shownSkipsTruncated} />
             </details>
           )}
           {failure && <InlineAlert>{failure}</InlineAlert>}

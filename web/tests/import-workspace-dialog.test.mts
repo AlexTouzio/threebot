@@ -696,3 +696,112 @@ test("mcp: the value a server asks for is outside the row's label, and its actio
   await typeInto(secret, "hunter2");
   assert.equal(button("Import servers").disabled, false);
 });
+
+test("bots toolbar: Clear all, Select all and search work across many Bots without losing choices", async () => {
+  const bots = Array.from({ length: 7 }, (_, n) => bot({
+    key: `profiles/bot-${n}`,
+    name: n === 6 ? "sena" : `bot-${n}`,
+    instructions: `Bot ${n}.`,
+  }));
+  preview = { source: "hermes", root: "/home/me/.hermes", bots, skipped: [] };
+  result = { imported: [imported({ key: "profiles/bot-6", name: "sena", instructions: true })], notImported: [], failed: [], skipped: [] };
+  await mount();
+  assert.match(dialogText(), /7 of 7 Bots selected/);
+  assert.equal(document.querySelectorAll('input[role="searchbox"]').length, 1, "six Bots or more get a search box");
+  assert.match(dialogText(), /Applies to all items, including filtered items\./);
+
+  // Each Bot checkbox keeps a real 44x44 native hit target directly on the box (never 1x1 sr-only).
+  const firstCheck = document.querySelector('input[id$="-bot"]') as HTMLInputElement;
+  assert.equal(firstCheck.className.includes("sr-only"), false, "the native checkbox must stay clickable on touch");
+  assert.equal(firstCheck.className.includes("size-11"), true, "the checkbox provides a 44px hit target");
+
+  // Clear all unchecks every Bot in one tap, then searching for sena lets you pick only sena.
+  await click(button("Clear all"));
+  assert.match(dialogText(), /0 of 7 Bots selected/);
+  assert.equal(importButton().disabled, true);
+
+  const box = document.querySelector('input[role="searchbox"]') as HTMLInputElement;
+  await typeInto(box, "nope");
+  assert.match(dialogText(), /No Bots match your search\./);
+  await click(document.querySelector('button[aria-label="Clear search"]') as HTMLButtonElement);
+  assert.equal(document.activeElement === box, true, "clearing the Bots search returns focus to the input");
+
+  await typeInto(box, "sena");
+  assert.equal(dialogText().includes("bot-0"), false);
+  const senaCheck = botSection("sena").querySelector('input[id$="-bot"]') as HTMLInputElement;
+  await clickCheckbox(senaCheck);
+  assert.match(dialogText(), /1 of 7 Bots selected/);
+  await click(importButton());
+  assert.deepEqual(importBody(), { source: "hermes", keys: ["profiles/bot-6"] });
+});
+
+test("solo incomplete Bot: narrowing down to one incomplete Bot reloads it automatically and clears stale skips", async () => {
+  const root = "/home/me/.hermes";
+  const shared = {
+    source: "hermes" as const,
+    root,
+    bots: [
+      bot({ key: "profiles/other", name: "other", instructions: "Other.", skills: [skillRow("a")] }),
+      bot({
+        key: "profiles/sena",
+        name: "sena",
+        instructions: "You are Sena.",
+        skills: [skillRow("alpha")],
+        incomplete: { skills: true },
+        skipped: [{ path: "profiles/sena/skills/beta/SKILL.md", reason: "limit" }],
+      }),
+    ],
+    skipped: [
+      { path: "profiles/other/skills/x/SKILL.md", reason: "limit" as const },
+      { path: "profiles/sena/skills/beta/SKILL.md", reason: "limit" as const },
+    ],
+    skippedTruncated: true,
+  };
+  preview = shared;
+  previewAnswer = (body) => {
+    if (!body.keys) return { status: 200, body: { preview: shared } };
+    return {
+      status: 200,
+      body: {
+        preview: {
+          source: "hermes",
+          root,
+          bots: [bot({
+            key: "profiles/sena",
+            name: "sena",
+            instructions: "You are Sena.",
+            skills: [skillRow("alpha"), skillRow("beta")],
+            skipped: [],
+          })],
+          skipped: [],
+        },
+      },
+    };
+  };
+  await mount();
+  assert.match(dialogText(), /This preview is incomplete/);
+  assert.match(dialogText(), /View 2 skipped items/);
+
+  // Clear all, then select only sena: auto-reloads sena alone and clears the stale warnings and skips.
+  await click(button("Clear all"));
+  const senaCheck = botSection("sena").querySelector('input[id$="-bot"]') as HTMLInputElement;
+  await clickCheckbox(senaCheck);
+  const reloadedCalls = calls.filter((call) => call.path === "/api/import/workspace/preview" && Array.isArray(call.body?.keys));
+  assert.equal(reloadedCalls.length, 1, "narrowing to one incomplete Bot re-reads it once with the full budget");
+  assert.deepEqual(reloadedCalls[0]?.body?.keys, ["profiles/sena"]);
+  assert.equal(dialogText().includes("This preview is incomplete"), false, "the stale incomplete warning clears");
+  assert.equal(dialogText().includes("View 2 skipped items"), false, "the stale shared skip list clears");
+  assert.match(botSection("sena").textContent ?? "", /2 skills/);
+});
+
+test("single incomplete Bot in the initial preview does not trigger a duplicate auto-reload", async () => {
+  preview = {
+    source: "hermes",
+    root: "/home/me/.hermes",
+    bots: [bot({ key: "profiles/sena", name: "sena", instructions: "You are Sena.", incomplete: { skills: true }, skills: [skillRow("alpha")] })],
+    skipped: [{ path: "profiles/sena/skills/beta/SKILL.md", reason: "limit" }],
+  };
+  await mount();
+  const previewCalls = calls.filter((call) => call.path === "/api/import/workspace/preview");
+  assert.equal(previewCalls.length, 1, "a single-Bot preview already used the full budget");
+});
