@@ -482,10 +482,15 @@ test("Android Back without change or cancel gives the next attachment attempt a 
     assert.notEqual(fresh, pending, action);
     assert.equal(findInput(otherLabel), untouched);
     assert.equal(uploads.length, before);
-    let clicked = false;
-    fresh.click = () => { clicked = true; };
+    // A fresh id as well as a fresh element: nothing the browser already answered can answer this.
+    assert.notEqual(fresh.id, pending.id, action);
+    let activated = false;
+    let appClicked = 0;
+    fresh.addEventListener("click", () => { activated = true; });
+    fresh.click = () => { appClicked += 1; };
     await click(menuItem(action));
-    assert.ok(clicked);
+    assert.ok(activated, `${action} reaches the input itself`);
+    assert.equal(appClicked, 0, `${action} does not depend on a scripted click`);
     await runtime.act(async () => {
       const transfer = new window.DataTransfer();
       transfer.items.add(file(name, mime));
@@ -497,10 +502,16 @@ test("Android Back without change or cancel gives the next attachment attempt a 
   }
 });
 
-test("attachment inputs avoid hidden, click before closing the menu, and remount after every pick and cancel", async () => {
+test("attachment rows label their own input, and pickers remount after every pick and cancel", async () => {
   await render();
   const findInput = (label: string) => host.querySelector(`input[aria-label="${label}"]`);
-  const menuItem = (label: string) => [...host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === label);
+  const row = (label: string) => [...host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === label);
+  const linked = (action: string, label: string) => {
+    const input = findInput(label);
+    assert.equal(row(action).tagName, "LABEL", `${action} is a label`);
+    assert.equal(row(action).getAttribute("for"), input.id, `${action} labels the live input`);
+    return input;
+  };
 
   // Visually hidden (sr-only), never display:none (hidden), for Android Chrome standalone PWAs.
   for (const label of ["Files", "Take photo", "Photo library"]) {
@@ -511,49 +522,46 @@ test("attachment inputs avoid hidden, click before closing the menu, and remount
     assert.equal(input.classList.contains("sr-only"), true, `${label} input uses sr-only`);
   }
 
-  // Clicking Choose File invokes input.click() synchronously while the menu is still mounted, then closes it.
-  const firstFilesInput = findInput("Files");
-  let menuOpenDuringClick = false;
-  let firstClicks = 0;
-  firstFilesInput.click = () => {
-    firstClicks += 1;
-    menuOpenDuringClick = Boolean(host.querySelector('[role="menu"]'));
-  };
+  // Each picker row labels the live input, so the tap is the browser's own activation of that input
+  // rather than a scripted click() the standalone Android app may no longer honour.
   await click(actions());
-  await click(menuItem("Choose File"));
-  assert.equal(firstClicks, 1);
-  assert.equal(menuOpenDuringClick, true, "input.click() must fire before the popover menu unmounts");
+  const firstFilesInput = linked("Choose File", "Files");
+  linked("Take Photo", "Take photo");
+  linked("Photo or Video", "Photo library");
+  let connectedDuringClick = false;
+  let appClicks = 0;
+  firstFilesInput.addEventListener("click", () => { connectedDuringClick = firstFilesInput.isConnected; });
+  firstFilesInput.click = () => { appClicks += 1; };
+  await click(row("Choose File"));
+  assert.equal(appClicks, 0, "the tap does not depend on the app calling click()");
+  assert.equal(connectedDuringClick, true, "the input is still in the document when the browser answers the tap");
   assert.equal(host.querySelector('[role="menu"]'), null, "menu closes after triggering picker");
 
-  // Picking a file attaches it and remounts a fresh <input type="file">.
+  // Picking a file attaches it and remounts a fresh <input type="file"> with a fresh id.
   await choose(file("first.txt"));
   await finishUpload(0);
   const secondFilesInput = findInput("Files");
   assert.notEqual(secondFilesInput, firstFilesInput, "Files input remounts after change");
+  assert.notEqual(secondFilesInput.id, firstFilesInput.id, "the remount is a new id as well");
   assert.equal(secondFilesInput.hasAttribute("hidden"), false);
 
-  // Opening the menu again triggers the newly mounted input, and a second pick succeeds and remounts again.
-  let secondClicks = 0;
-  secondFilesInput.click = () => { secondClicks += 1; };
+  // Opening the menu again points the row at the new input, and a second pick succeeds and remounts again.
   await click(actions());
-  await click(menuItem("Choose File"));
-  assert.equal(secondClicks, 1);
-  assert.equal(firstClicks, 1);
+  assert.equal(row("Choose File").getAttribute("for"), findInput("Files").id, "the row follows the new input");
+  let secondActivated = false;
+  findInput("Files").addEventListener("click", () => { secondActivated = true; });
+  await click(row("Choose File"));
+  assert.equal(secondActivated, true);
   await choose(file("second.txt"));
   await finishUpload(1);
   assert.equal(attachments().length, 2);
   const thirdFilesInput = findInput("Files");
-  assert.notEqual(thirdFilesInput, secondFilesInput, "Files input remounts after repeated change");
+  assert.notEqual(thirdFilesInput.id, secondFilesInput.id, "Files input remounts after repeated change");
 
   // Cancelling Photo or Video remounts the input without attaching anything, and a subsequent pick works.
-  const firstLibraryInput = findInput("Photo library");
-  let libraryMenuOpenDuringClick = false;
-  firstLibraryInput.click = () => {
-    libraryMenuOpenDuringClick = Boolean(host.querySelector('[role="menu"]'));
-  };
   await click(actions());
-  await click(menuItem("Photo or Video"));
-  assert.equal(libraryMenuOpenDuringClick, true);
+  const firstLibraryInput = linked("Photo or Video", "Photo library");
+  await click(row("Photo or Video"));
   await runtime.act(async () => {
     firstLibraryInput.dispatchEvent(new window.Event("cancel", { bubbles: false }));
   });
@@ -561,11 +569,11 @@ test("attachment inputs avoid hidden, click before closing the menu, and remount
   const secondLibraryInput = findInput("Photo library");
   assert.notEqual(secondLibraryInput, firstLibraryInput, "Photo library input remounts after cancel");
 
-  let secondLibraryClicks = 0;
-  secondLibraryInput.click = () => { secondLibraryClicks += 1; };
   await click(actions());
-  await click(menuItem("Photo or Video"));
-  assert.equal(secondLibraryClicks, 1);
+  let secondLibraryActivated = false;
+  secondLibraryInput.addEventListener("click", () => { secondLibraryActivated = true; });
+  await click(row("Photo or Video"));
+  assert.equal(secondLibraryActivated, true);
   await runtime.act(async () => {
     const transfer = new window.DataTransfer();
     transfer.items.add(file("photo.png", "image/png"));
@@ -575,6 +583,34 @@ test("attachment inputs avoid hidden, click before closing the menu, and remount
   await finishUpload(2);
   assert.equal(attachments().length, 3);
   assert.notEqual(findInput("Photo library"), secondLibraryInput, "Photo library input remounts after pick following cancel");
+});
+
+test("a focused picker row opens its picker from the keyboard, and action rows run their own button", async () => {
+  await render();
+  const row = (label: string) => [...host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === label);
+  const press = async (element, key: string) => runtime.act(async () => {
+    element.focus();
+    element.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  const pickers = () => ["Files", "Take photo", "Photo library"].map((label) => host.querySelector(`input[aria-label="${label}"]`));
+  let activated = 0;
+  for (const input of pickers()) input.addEventListener("click", () => { activated += 1; });
+
+  await click(actions());
+  assert.equal(document.activeElement, row("Choose File"), "the menu focuses its first row");
+  await press(row("Choose File"), "Enter");
+  assert.equal(activated, 1, "Enter asks the same input the row labels");
+  assert.equal(host.querySelector('[role="menu"]'), null, "the menu closes after the keyboard request");
+
+  await click(actions());
+  assert.equal(document.activeElement, row("Choose File"), "reopening starts again at the first row");
+  await press(row("Photo or Video"), " ");
+  assert.equal(activated, 2, "Space reaches the photo library input, not the row's position in the file input");
+
+  await click(actions());
+  await press(row("Teach a task"), "Enter");
+  assert.equal(activated, 2, "a screen action row is not a picker");
+  assert.equal(host.querySelector('[role="menu"]'), null, "and it runs its own button instead");
 });
 
 test("resizing from mobile to wide or updating drafts while a modal stays open never steals focus behind the dialog", async () => {
