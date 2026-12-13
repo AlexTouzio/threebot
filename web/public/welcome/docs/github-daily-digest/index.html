@@ -5,14 +5,14 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Schedule a daily GitHub repo digest with a self-hosted Bot — Threebot Docs</title>
-<meta name="description" content="Ask a Threebot Bot to read your repository every morning and post a short digest of merged pull requests, new issues, failed CI runs and releases. It runs as a T3 Code scheduled task on your own computer, uses your GitHub sign-in, only reads, and stays silent on days when nothin…" />
+<meta name="description" content="Schedule a read-only GitHub digest with Threebot on T3 Code. Get merged PRs, issues, failed checks and releases, with quiet days when nothing changes." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/docs/github-daily-digest/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
 <meta property="og:title" content="Schedule a daily GitHub repo digest with a self-hosted Bot — Threebot Docs" />
-<meta property="og:description" content="Ask a Threebot Bot to read your repository every morning and post a short digest of merged pull requests, new issues, failed CI runs and releases. It runs as a T3 Code scheduled task on your own computer, uses your GitHub sign-in, only reads, and stays silent on days when nothin…" />
+<meta property="og:description" content="Schedule a read-only GitHub digest with Threebot on T3 Code. Get merged PRs, issues, failed checks and releases, with quiet days when nothing changes." />
 <meta property="og:type" content="article" />
 <meta property="og:url" content="https://threebot.dev/docs/github-daily-digest/" />
 <meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
@@ -183,7 +183,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   <article id="top">
     <div class="eyebrow">Core Features · Threebot Docs</div>
     <h1>Schedule a daily GitHub repo digest with a self-hosted Bot</h1>
-    <p class="lede">Ask a Threebot Bot to read your repository every morning and post a short digest of merged pull requests, new issues, failed CI runs and releases. It runs as a T3 Code scheduled task on your own computer, uses your GitHub sign-in, only reads, and stays silent on days when nothing changed.</p>
+    <p class="lede">Schedule a read-only GitHub digest with Threebot on T3 Code. Get merged PRs, issues, failed checks and releases, with quiet days when nothing changes.</p>
     <div class="meta-links">
       <a class="btn" href="/#install">Install Threebot</a>
       <a class="btn soft" href="/docs/">All docs</a>
@@ -192,6 +192,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     </div>
 
     <div class="guide-body">
+<p>The digest is a T3 Code scheduled task that runs on your own computer and reads GitHub with your own sign-in.</p>
 <h2 id="short-answer">Short answer</h2>
 <ol><li><a href="https://threebot.dev/#install" rel="noopener">Install Threebot</a> and connect GitHub in <strong>Settings → Apps</strong> (or sign in to the <code>gh</code> CLI on the same computer).</li><li>Open a Bot and paste the request below, with your repository in place of <code>OWNER/REPO</code>.</li><li>In <strong>Bot Details → Routines</strong>, select <strong>Run now</strong> to see the first digest straight away.</li></ol>
 <p>The routine runs in its own conversation, so a quiet day ends with <code>(pass)</code>: Threebot records <strong>Passed quietly</strong> and sends no notification.</p>

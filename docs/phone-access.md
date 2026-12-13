@@ -1,6 +1,8 @@
 # Use T3 Code from your phone with a self-hosted Bot
 
-Threebot puts your T3 Code on your phone: each Bot is a T3 Code thread on your own computer, and Threebot serves a phone app for it over a private or signed-in HTTPS link. You chat, approve tool calls, answer questions and get push notifications from your phone while the agents keep running at home.
+Use Threebot to chat with T3 Code Bots, approve actions and get alerts on iPhone or Android while agents run on your own computer.
+
+Each Bot is a T3 Code thread on that computer. Threebot serves a phone app for it over a private or signed-in HTTPS link, so you can also answer questions and get push notifications while the agents keep running at home.
 
 ## Short answer
 

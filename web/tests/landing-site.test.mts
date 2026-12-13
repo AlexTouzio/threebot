@@ -444,7 +444,9 @@ test('the task guides answer "daily GitHub digest" and "T3 Code from your phone"
     const page = read(`docs/${slug}/index.html`);
     has(page, new RegExp(`<title>${title} — Threebot Docs</title>`), `${slug} title`);
     has(page, new RegExp(`<link rel="canonical" href="${url.replace(/[.]/g, '\\.')}"`), `${slug} canonical`);
-    has(page, /<meta name="description" content="[^"]{60,}"/, `${slug} description`);
+    // A complete, front-loaded sentence: the summary is the guide's first paragraph, and a long one gets clipped with "…".
+    has(page, /<meta name="description" content="[^"…]{60,200}[.!?]"/, `${slug} description is one short complete sentence`);
+    has(page, /<meta property="og:description" content="[^"…]{60,200}[.!?]"/, `${slug} social description is complete`);
     has(page, /<h2 id="short-answer">Short answer<\/h2>/, `${slug} leads with a short answer`);
     has(page, /<a class="btn" href="\/#install">Install Threebot<\/a>/, `${slug} offers the install as the first step`);
     has(sitemap, new RegExp(`<loc>${url.replace(/[.]/g, '\\.')}</loc>`), `sitemap lists ${slug}`);

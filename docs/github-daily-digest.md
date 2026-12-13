@@ -1,6 +1,8 @@
 # Schedule a daily GitHub repo digest with a self-hosted Bot
 
-Ask a Threebot Bot to read your repository every morning and post a short digest of merged pull requests, new issues, failed CI runs and releases. It runs as a T3 Code scheduled task on your own computer, uses your GitHub sign-in, only reads, and stays silent on days when nothing changed.
+Schedule a read-only GitHub digest with Threebot on T3 Code. Get merged PRs, issues, failed checks and releases, with quiet days when nothing changes.
+
+The digest is a T3 Code scheduled task that runs on your own computer and reads GitHub with your own sign-in.
 
 ## Short answer
 

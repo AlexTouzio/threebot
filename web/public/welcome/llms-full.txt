@@ -336,7 +336,9 @@ request_secret so it goes to the Vault, never in chat.
 - Web URL: https://threebot.dev/docs/phone-access/
 - Source: `docs/phone-access.md`
 
-Threebot puts your T3 Code on your phone: each Bot is a T3 Code thread on your own computer, and Threebot serves a phone app for it over a private or signed-in HTTPS link. You chat, approve tool calls, answer questions and get push notifications from your phone while the agents keep running at home.
+Use Threebot to chat with T3 Code Bots, approve actions and get alerts on iPhone or Android while agents run on your own computer.
+
+Each Bot is a T3 Code thread on that computer. Threebot serves a phone app for it over a private or signed-in HTTPS link, so you can also answer questions and get push notifications while the agents keep running at home.
 
 #### Short answer
 
@@ -673,7 +675,9 @@ Because routines commonly start in fresh sessions (`freshSession`), multi-part w
 - Web URL: https://threebot.dev/docs/github-daily-digest/
 - Source: `docs/github-daily-digest.md`
 
-Ask a Threebot Bot to read your repository every morning and post a short digest of merged pull requests, new issues, failed CI runs and releases. It runs as a T3 Code scheduled task on your own computer, uses your GitHub sign-in, only reads, and stays silent on days when nothing changed.
+Schedule a read-only GitHub digest with Threebot on T3 Code. Get merged PRs, issues, failed checks and releases, with quiet days when nothing changes.
+
+The digest is a T3 Code scheduled task that runs on your own computer and reads GitHub with your own sign-in.
 
 #### Short answer
 
