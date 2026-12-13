@@ -267,6 +267,16 @@ export function isOpenTask(item: BoardItem) {
   return item.kind === "task" && item.status !== "done" && !item.archived;
 }
 
+/** Ownership follows the explicit field, then a single linked Bot. The creator may be delegating. */
+export function taskOwner(task: BoardItem, bots: Record<string, { name: string }>): string {
+  const owner = task.fields.owner?.trim();
+  if (owner) return owner;
+  const linked = new Set(task.links.filter((link) => link.type === "bot").map((link) => link.slug));
+  if (linked.size !== 1) return "";
+  const [slug] = linked;
+  return bots[slug]?.name || slug;
+}
+
 /** Today in the user's own calendar, for due dates. */
 export function today(now = new Date()) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;

@@ -1758,6 +1758,8 @@ export const en = {
   "projects.reconnectingShort": "Reconnecting",
   "projects.areasAria": "Areas",
   "projects.noSearchMatches": "Nothing on the board matches “{query}”.",
+  "projects.allOwners": "All owners",
+  "projects.unassigned": "Unassigned",
   "projects.panel.todo": "To do",
   "projects.panel.notesAndLinks": "Notes and links",
   "projects.panel.runningNow": "Running now",

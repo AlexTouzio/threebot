@@ -1758,6 +1758,8 @@ export const catalog: MessageCatalog = {
   "projects.reconnectingShort": "Verbindet neu",
   "projects.areasAria": "Bereiche",
   "projects.noSearchMatches": "Nichts auf dem Board passt zu „{query}“.",
+  "projects.allOwners": "Alle Zuständigen",
+  "projects.unassigned": "Nicht zugewiesen",
   "projects.panel.todo": "To-do",
   "projects.panel.notesAndLinks": "Notizen und Links",
   "projects.panel.runningNow": "Läuft gerade",

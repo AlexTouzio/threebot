@@ -1758,6 +1758,8 @@ export const catalog: MessageCatalog = {
   "projects.reconnectingShort": "다시 연결 중",
   "projects.areasAria": "영역",
   "projects.noSearchMatches": "보드에서 “{query}”와 일치하는 항목이 없어요.",
+  "projects.allOwners": "모든 담당자",
+  "projects.unassigned": "미배정",
   "projects.panel.todo": "할 일",
   "projects.panel.notesAndLinks": "메모 및 링크",
   "projects.panel.runningNow": "실행 중",

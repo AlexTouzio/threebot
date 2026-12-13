@@ -1758,6 +1758,8 @@ export const catalog: MessageCatalog = {
   "projects.reconnectingShort": "再接続中",
   "projects.areasAria": "エリア",
   "projects.noSearchMatches": "ボード上で「{query}」に一致する項目はありません。",
+  "projects.allOwners": "すべての担当者",
+  "projects.unassigned": "未割り当て",
   "projects.panel.todo": "To-Do",
   "projects.panel.notesAndLinks": "メモとリンク",
   "projects.panel.runningNow": "実行中",
