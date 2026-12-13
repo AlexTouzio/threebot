@@ -14,7 +14,7 @@ import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 import { isProjectEnrichmentSnapshot, type SharedT3Streams } from "./t3-observations.mts";
 import {
   RETAIN_SAMPLE_MESSAGES, botNamespace, buildRetainPayload, externalMemoryBotConfig, externalMemorySettings, namespaceConflict,
-  retainEnabled, retainEndpoint, type ExternalMemoryBotConfig, type ExternalMemorySettings, type RetainMessage, type RetainPayload,
+  retainDestinationFingerprint, retainEnabled, retainEndpoint, type ExternalMemoryBotConfig, type ExternalMemorySettings, type RetainMessage, type RetainPayload,
 } from "../shared/external-memory.mts";
 import { callRetainTool } from "./mcp-retain.mts";
 import { pinnedFetch } from "./external-fetch.mts";
@@ -96,7 +96,9 @@ export function collectRetainedTurns({ projection, bot, config, threadId, now }:
     }
     if (!messages.length) continue;
     if (messages.every((message) => message.role === "assistant" && isSilentRoutinePass(message.text))) continue;
-    const occurredAt = [run.startedAt, run.requestedAt].find((value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value))) ?? now();
+    // A run whose time cannot be established is skipped: a guessed time could slip past a Bot's lower bound.
+    const occurredAt = [run.startedAt, run.requestedAt].find((value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)));
+    if (!occurredAt) continue;
     payloads.push(buildRetainPayload({ bot, namespace, threadId, runId: run.id, occurredAt, messages }));
   }
   return payloads.sort((left, right) => left.occurredAt.localeCompare(right.occurredAt));
@@ -183,10 +185,11 @@ export async function deliverRetain({ settings, payload, token, fetchImpl = pinn
 export type RetainVault = { get(id: string, options: { reveal: true }): Promise<{ password?: unknown } | null> };
 
 /**
- * What was already sent. `watermarks` is the newest turn time handled per Bot: trimming `retained`
- * can then never re-send an evicted turn, because everything up to the watermark is done.
+ * What was already sent. `watermarks` is the newest turn time handled per Bot, so trimming `retained`
+ * can never re-send an evicted turn; `notBefore` is when this Bot opted in, so turns from before it
+ * are never sent even if the worker was already running for another Bot.
  */
-type RetainState = { version: 2; since: string; watermarks: Record<string, string>; retained: string[] };
+type RetainState = { version: 3; since: string; watermarks: Record<string, string>; notBefore: Record<string, string>; retained: string[] };
 
 export function createExternalMemoryWorker({
   rpc, streams, readProjection, getSettings, listBots, vault, file, timeoutMs = 15_000, now = () => new Date().toISOString(),
@@ -232,12 +235,17 @@ export function createExternalMemoryWorker({
   };
   async function load(): Promise<void> {
     if (state) return;
-    const empty = (): RetainState => ({ version: 2, since: startedAt, watermarks: {}, retained: [] });
+    const empty = (): RetainState => ({ version: 3, since: startedAt, watermarks: {}, notBefore: {}, retained: [] });
     // This file only remembers what was already sent: an unreadable one starts empty, never blocks a turn.
     try {
       const value = JSON.parse(await fs.readFile(file, "utf8")) as Partial<RetainState> & { version?: number };
       state = value && Array.isArray(value.retained) && typeof value.since === "string"
-        ? { version: 2, since: value.since, watermarks: value.watermarks && typeof value.watermarks === "object" ? value.watermarks : {}, retained: value.retained }
+        ? {
+          version: 3, since: value.since,
+          watermarks: value.watermarks && typeof value.watermarks === "object" ? value.watermarks : {},
+          notBefore: (value as { notBefore?: Record<string, string> }).notBefore && typeof (value as { notBefore?: Record<string, string> }).notBefore === "object" ? (value as { notBefore: Record<string, string> }).notBefore : {},
+          retained: value.retained,
+        }
         : empty();
     } catch {
       state = empty();
@@ -269,6 +277,14 @@ export function createExternalMemoryWorker({
     } catch { return null; }
   }
 
+  /** Remember when this Bot opted in: a turn that ended before that is history, not a new memory. */
+  async function recordEnabled(slug: string): Promise<void> {
+    await serial(async () => {
+      state!.notBefore[slug] = now();
+      await persist();
+    });
+  }
+
   /** The thread a Bot actually talks in. Side chats, routines and subagents are never retained. */
   function ownsThread(bot: RetainBot, threadId: string): boolean {
     if (bot.mainThreadId === threadId) return true;
@@ -287,10 +303,18 @@ export function createExternalMemoryWorker({
     await ready();
     const projection = await bounded(readProjection ? readProjection(active, thread.id, timeoutMs) : active.call("orchestration.getThreadProjection", { threadId: thread.id }, timeoutMs)) as RetainProjection | null;
     const config = externalMemoryBotConfig(bot.externalMemory);
-    const watermark = state!.watermarks[bot.slug] ?? state!.since;
+    const namespace = botNamespace(bot.slug, config);
+    // A Bot that opted in goes no further back than its own enable time, across restarts.
+    const lowerBound = [state!.notBefore[bot.slug], state!.since].filter((value): value is string => typeof value === "string").sort().at(-1)!;
+    const watermark = state!.watermarks[bot.slug] ?? lowerBound;
+    // The destination changed since this Bot's owner last looked? Then it waits for a fresh preview.
+    if (config.approval !== retainDestinationFingerprint(settings_, namespace)) {
+      logger(`external memory: ${bot.slug} is paused until its destination is confirmed again`);
+      return;
+    }
     const token = await tokenFor(settings_);
     for (const payload of collectRetainedTurns({ projection, bot, config, threadId: thread.id, now })) {
-      if (retained.has(payload.turnId) || sending.has(payload.turnId) || payload.occurredAt < watermark) continue;
+      if (retained.has(payload.turnId) || sending.has(payload.turnId) || payload.occurredAt < watermark || payload.occurredAt < lowerBound) continue;
       // Claimed before the send, in the same tick as the check: two workers reading one thread can't
       // both send a turn while the first send is still out.
       sending.add(payload.turnId);
@@ -403,6 +427,7 @@ export function createExternalMemoryWorker({
   return {
     refresh,
     start: refresh,
+    recordEnabled,
     /** For tests: resolve once the id file has been read. */
     ready,
     stop,

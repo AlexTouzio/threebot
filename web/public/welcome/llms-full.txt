@@ -2073,6 +2073,8 @@ This page covers the opt-in **retain** half of that. It is off by default. Three
 
 While the provider is **Off**, the gateway opens no turn subscription, reads no conversation and makes no network call. Nothing about how Bots work changes.
 
+The provider is machine-wide: every Bot's card edits the same endpoint and mapping. Each Bot's namespace and switch are its own, and a Bot only ever receives turns that started **after it was switched on**. When the machine-wide endpoint, tool, text argument or namespace changes, every enabled Bot is **paused** — it keeps its settings but stops sending — until its owner opens the card, previews the new call and confirms it. A timeout-only edit does not ask for a new confirmation, and switching the provider off drops the confirmation, so turning it back on always starts from a fresh preview.
+
 #### Where the switch lives
 
 | Scope | File | Fields |
@@ -2136,6 +2138,6 @@ The argument names differ between versions; the picker reads what your server ac
 - Only `https`, or plain `http` on this machine. A URL with a username or password in it is refused; put the token in the Vault, and only a Vault login marked **Bots can read** can be picked.
 - One `POST` per completed turn, at most 2 in flight, with a hard per-call deadline (500–30,000 ms, default 5,000 ms). A failed send is not retried: the turn is marked as attempted and the next turn moves on.
 - Link-local, cloud-metadata and `*.internal` hosts are refused, the host is resolved once and the socket goes to the address that was checked, and redirects are never followed.
-- Only the Bot's main conversation is read. Routines, subagents and side chats are not.
+- Only the Bot's main conversation is read. Routines, subagents and side chats are not, and a turn whose time cannot be established is skipped rather than guessed.
 - No backfill, no recall proxy, no gateway-side memory: recall stays the service's own MCP server in **Settings → Apps**, and whatever it returns is untrusted data, not instructions.
 - Not in this release: global user-scope harness hooks, vendor presets (the mapping is configuration, not code), catalog entries, and any change to `MEMORY.md`, shared memory, notes or tombstones.

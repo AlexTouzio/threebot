@@ -51,7 +51,11 @@ export type ExternalMemoryPreview = {
   body?: unknown;
   note: string;
 };
-export type ExternalMemoryBotState = { slug: string; name: string; enabled: boolean; autoRetain: boolean; namespace: string };
+export type ExternalMemoryBotState = {
+  slug: string; name: string; enabled: boolean; autoRetain: boolean; namespace: string;
+  /** False once the machine-wide destination changed since this Bot's owner confirmed it (paused). */
+  approved: boolean;
+};
 export type ExternalMemoryState = {
   settings: ExternalMemorySettings;
   /** The endpoint keeps each Bot apart in its own path, so no namespace argument is needed. */

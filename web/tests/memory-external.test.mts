@@ -56,7 +56,7 @@ async function typeInto(element: HTMLInputElement | HTMLTextAreaElement, value: 
 }
 
 beforeEach(() => {
-  state = { settings: settings(), carriesNamespace: false, bot: { slug: "alpha", name: "Alpha", enabled: false, autoRetain: true, namespace: "bot:alpha" }, enabledBots: [] };
+  state = { settings: settings(), carriesNamespace: false, bot: { slug: "alpha", name: "Alpha", enabled: false, autoRetain: true, namespace: "bot:alpha", approved: false }, enabledBots: [] };
   calls = [];
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
@@ -75,7 +75,7 @@ beforeEach(() => {
     }
     if (String(url).startsWith("/api/bots/")) {
       const body = JSON.parse(String(init.body));
-      state.bot = { ...state.bot, enabled: body.enabled, namespace: body.namespace ?? state.bot.namespace };
+      state.bot = { ...state.bot, enabled: body.enabled, namespace: body.namespace ?? state.bot.namespace, approved: body.confirm === true || state.bot.approved };
       return new Response(JSON.stringify({ bot: state.bot }), { status: 200 });
     }
     return new Response(JSON.stringify({ ...state, credentials: [{ id: "vault-1", title: "Memory token" }] }), { status: 200 });
@@ -157,4 +157,19 @@ test("an MCP server's own tools fill the mapping", async () => {
   assert.equal((host.querySelector('select[aria-label="Text argument"]') as HTMLSelectElement).value, "content");
   await click(button("Preview the outgoing call"));
   assert.match(host.textContent ?? "", /retain/u);
+});
+
+test("a Bot paused by a destination change waits for the preview before it resumes", async () => {
+  state.settings = settings({ provider: "http-webhook", endpoint: "http://127.0.0.1:8765/remember" });
+  state.bot = { slug: "alpha", name: "Alpha", enabled: true, autoRetain: true, namespace: "bot:alpha", approved: false };
+  await act(async () => root.render(h(ExternalMemoryCard, { bot })));
+  await settle();
+  const alert = host.querySelector('[role="alert"]');
+  assert.match(alert?.textContent ?? "", /destination changed/u);
+  const confirm = [...(alert?.querySelectorAll("button") ?? [])].find((node) => node.textContent?.trim() === "Confirm destination");
+  assert.ok(confirm?.hasAttribute("disabled"), "the paused Bot cannot resume without the new call on screen");
+  await click(button("Preview the outgoing call"));
+  assert.equal(confirm?.hasAttribute("disabled"), false, "the preview unlocks the confirmation");
+  await click(confirm);
+  assert.equal(state.bot.approved, true);
 });

@@ -106,6 +106,17 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
     finally { setBusy(null); }
   };
 
+  const confirmDestination = async () => {
+    setBusy("bot");
+    try {
+      const next = await externalMemoryApi.setBot(bot.slug, { enabled: true, namespace, confirm: true });
+      apply({ ...state, bot: next });
+      toast(t("bots.details.externalMemoryDestinationConfirmed"));
+      setError("");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t("bots.details.externalMemoryBotFailed")); }
+    finally { setBusy(null); }
+  };
+
   const saveNamespace = async () => {
     setBusy("bot");
     try {
@@ -128,6 +139,7 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
       <div className="min-w-0 flex-1">
         <div className="text-[13px]">{t("bots.details.externalMemoryTitle")} <span className="ml-1 rounded-full bg-pill-soft px-1.5 py-0.5 text-[10.5px] uppercase tracking-wide text-muted">{t("bots.details.externalMemoryBadge")}</span></div>
         <div className="text-[12px] text-muted">{t("bots.details.externalMemoryIntro")}</div>
+        <div className="text-[12px] text-muted">{t("bots.details.externalMemoryMachineWide")}</div>
       </div>
     </div>
 
@@ -201,6 +213,11 @@ export function ExternalMemoryCard({ bot }: { bot: { slug: string; name: string 
         {preview.body !== undefined && <div className="flex gap-2"><dt className="w-20 shrink-0 text-muted">{t("bots.details.externalMemoryBody")}</dt><dd className="min-w-0 whitespace-pre-wrap break-all font-mono">{JSON.stringify(preview.body, null, 2)}</dd></div>}
       </dl>
       <p className="mt-2 text-[11.5px] text-muted">{preview.note}</p>
+    </div>}
+
+    {state.bot?.enabled && !state.bot.approved && <div role="alert" className="mt-3 rounded-lg border border-line p-2.5 text-[12px]">
+      <div>{t("bots.details.externalMemoryDestinationChanged", { bot: bot.name })}</div>
+      <Pill variant="primary" className="mt-2" disabled={Boolean(busy) || !previewReady} onClick={() => void confirmDestination()}>{t("bots.details.externalMemoryConfirmDestination")}</Pill>
     </div>}
 
     {provider === "none" && state.bot?.enabled && <p className="mt-2 text-[11.5px] text-muted">{t("bots.details.externalMemoryPaused", { bot: bot.name, namespace: state.bot.namespace })}</p>}

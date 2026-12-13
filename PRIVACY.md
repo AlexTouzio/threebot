@@ -70,7 +70,7 @@ Icons T3 Code finds itself come from T3 Code, which asks the MCP server it alrea
 
 **Off by default.** Nothing here runs until you choose a provider in a Bot's **Memory → External memory (Beta)** card, save it, look at the exact outgoing call under **Preview the outgoing call**, and only then turn on **Retain this Bot's completed turns** for that Bot. With no provider (`none`), the gateway opens no turn subscription, reads no conversation, and makes no network call. Settings → Privacy's usage stats are unrelated and stay independent.
 
-When you turn it on for a Bot, the gateway sends that Bot's **completed** turns to the endpoint you configured, and to nothing else. Only the conversation you have with the Bot is read: routines, subagents and side chats are never retained. It never sends a turn that was still running, never sends older history, and never sends the same turn twice — a per-Bot watermark remembers how far each Bot has been sent, even after the notebook of turn ids is trimmed.
+When you turn it on for a Bot, the gateway sends that Bot's **completed** turns to the endpoint you configured, and to nothing else. Only turns that started after the Bot was switched on are sent, and if the machine-wide endpoint changes, every enabled Bot pauses until its owner previews and confirms the new one. Only the conversation you have with the Bot is read: routines, subagents and side chats are never retained. It never sends a turn that was still running, never sends older history, and never sends the same turn twice — a per-Bot watermark remembers how far each Bot has been sent, even after the notebook of turn ids is trimmed.
 
 ### What a turn contains
 

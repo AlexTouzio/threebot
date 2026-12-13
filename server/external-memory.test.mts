@@ -8,7 +8,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import {
   botNamespace, buildRetainPayload, endpointCarriesNamespace, externalMemoryBotConfig, externalMemorySettings, externalMemorySettingsPatch,
-  namespaceConflict, retainEnabled, retainEndpoint, type ExternalMemorySettings, type RetainPayload,
+  namespaceConflict, retainDestinationFingerprint, retainEnabled, retainEndpoint, type ExternalMemorySettings, type RetainPayload,
 } from '../shared/external-memory.mts';
 import { collectRetainedTurns, createExternalMemoryWorker, deliverRetain, previewRetainCall, type RetainProjection } from './external-memory.mts';
 import { callRetainTool, listRetainTools, suggestRetainMapping } from './mcp-retain.mts';
@@ -19,6 +19,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const webhook = (patch: Partial<ExternalMemorySettings> = {}): ExternalMemorySettings => externalMemorySettings({ provider: 'http-webhook', endpoint: 'http://127.0.0.1:9/remember', ...patch });
 const mcp = (patch: Partial<ExternalMemorySettings> = {}): ExternalMemorySettings => externalMemorySettings({ provider: 'mcp', endpoint: 'http://127.0.0.1:9/mcp', tool: 'retain', textArgument: 'content', ...patch });
 const bot = (slug: string, externalMemory?: Record<string, unknown>) => ({ slug, name: slug[0].toUpperCase() + slug.slice(1), projectId: `project-${slug}`, mainThreadId: `thread-${slug}`, externalMemory });
+/** A Bot that has opted in and confirmed the destination these settings describe. */
+const approvedBot = (slug: string, settings: ExternalMemorySettings, extra: Record<string, unknown> = {}) => {
+  const namespace = (extra.namespace as string) ?? `bot:${slug}`;
+  return bot(slug, { enabled: true, ...extra, namespace, approval: retainDestinationFingerprint(settings, namespace) });
+};
 
 async function dir(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'external-memory-test-'));
@@ -134,12 +139,13 @@ test('a completed turn is sent once, with no secret, and a repeated read sends n
   };
   const worker = createExternalMemoryWorker({
     rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
-    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [bot('alpha', { enabled: true })],
+    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [approvedBot('alpha', webhook())],
     now: () => '2026-12-12T09:00:00.000Z', retryMs: 5,
     fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch,
   });
   t.after(() => worker.stop());
   assert.equal(await worker.refresh(), true);
+  await worker.recordEnabled('alpha');
   listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
   for (let i = 0; i < 50 && sent.length === 0; i++) await sleep(10);
   assert.equal(sent.length, 1);
@@ -168,13 +174,14 @@ test('two updates for one thread while a send is in flight still send the turn o
   };
   const worker = createExternalMemoryWorker({
     rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
-    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [bot('alpha', { enabled: true })],
+    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [approvedBot('alpha', webhook())],
     now: () => '2026-12-12T09:00:00.000Z', retryMs: 5,
     // A provider slow enough that the second update is read while the first send is still out.
     fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); await sleep(60); return new Response('', { status: 200 }); }) as typeof fetch,
   });
   t.after(() => worker.stop());
   assert.equal(await worker.refresh(), true);
+  await worker.recordEnabled('alpha');
   listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
   await sleep(5);
   listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't2' } });
@@ -197,7 +204,7 @@ test('a history read before the worker started is never backfilled', async (t) =
   };
   const worker = createExternalMemoryWorker({
     rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
-    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [bot('alpha', { enabled: true })],
+    getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [approvedBot('alpha', webhook())],
     now: () => '2026-12-12T11:00:00.000Z', retryMs: 5,
     fetchImpl: (async () => { sent++; return new Response('', { status: 200 }); }) as typeof fetch,
   });
@@ -225,7 +232,10 @@ function harness({ root, nowIso, bots, settings, runAt = '2026-12-12T10:00:00.00
   };
   const worker = createExternalMemoryWorker({
     rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
-    getSettings: async () => ({ externalMemory: settings }), listBots: async () => bots,
+    getSettings: async () => ({ externalMemory: settings }),
+    listBots: async () => bots.map((candidate) => candidate.externalMemory?.enabled && !candidate.externalMemory.approval
+      ? { ...candidate, externalMemory: { ...candidate.externalMemory, namespace: candidate.externalMemory.namespace ?? `bot:${candidate.slug}`, approval: retainDestinationFingerprint(settings, candidate.externalMemory.namespace ?? `bot:${candidate.slug}`) } }
+      : candidate),
     now: nowIso, retryMs: 5,
     fetchImpl: fetchImpl ?? ((async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch),
   });
@@ -240,6 +250,7 @@ test('eligibility uses the loaded start time, not the clock at the moment of the
   const h = harness({ root, nowIso: () => clock, bots: [bot('alpha', { enabled: true })], settings: webhook() });
   t.after(() => h.worker.stop());
   assert.equal(await h.worker.refresh(), true);
+  await h.worker.recordEnabled('alpha');
   clock = '2026-12-12T11:00:00.000Z';
   h.update('thread-alpha', 't1');
   for (let i = 0; i < 100 && h.sent.length === 0; i++) await sleep(10);
@@ -251,14 +262,15 @@ test('eligibility uses the loaded start time, not the clock at the moment of the
     if (persisted?.watermarks?.alpha === '2026-12-12T10:00:00.000Z') break;
     await sleep(10);
   }
-  assert.equal(persisted.version, 2);
+  assert.equal(persisted.version, 3);
   assert.equal(persisted.watermarks.alpha, '2026-12-12T10:00:00.000Z');
+  assert.equal(persisted.notBefore.alpha, '2026-12-12T09:00:00.000Z', 'the lower bound is the moment this Bot opted in');
 });
 
 test('the per-Bot watermark keeps an evicted turn from being sent again', async (t) => {
   const root = await dir(t);
   // `retained` was trimmed: only the watermark remembers that this Bot is already up to 10:00.
-  await writeFile(join(root, 'state.json'), JSON.stringify({ version: 2, since: '2026-12-12T09:00:00.000Z', watermarks: { alpha: '2026-12-12T10:00:00.000Z' }, retained: [] }));
+  await writeFile(join(root, 'state.json'), JSON.stringify({ version: 3, since: '2026-12-12T09:00:00.000Z', watermarks: { alpha: '2026-12-12T10:00:00.000Z' }, notBefore: { alpha: '2026-12-12T09:00:00.000Z' }, retained: [] }));
   const old = harness({ root, runAt: '2026-12-12T09:30:00.000Z', nowIso: () => '2026-12-12T11:00:00.000Z', bots: [bot('alpha', { enabled: true })], settings: webhook() });
   t.after(() => old.worker.stop());
   assert.equal(await old.worker.refresh(), true);
@@ -276,11 +288,101 @@ test('the per-Bot watermark keeps an evicted turn from being sent again', async 
   assert.equal(fresh.sent[0].runId, 'run-2');
 });
 
+test('a Bot that opts in later is not sent turns from before it did', async (t) => {
+  const root = await dir(t);
+  const sent: RetainPayload[] = [];
+  let clock = '2026-12-12T09:00:00.000Z';
+  let runAt = '2026-12-12T10:00:00.000Z';
+  const runId = 'run-1';
+  let listener: ((event: unknown) => void) | null = null;
+  const settings = webhook();
+  const alpha = approvedBot('alpha', settings);
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listener = onItem;
+      queueMicrotask(() => onItem({ kind: 'snapshot', snapshot: { threads: [] } }));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call() {
+      return { runs: [{ id: runId, status: 'completed', startedAt: runAt, requestedAt: runAt }], turnItems: [{ type: 'user_message', runId, text: 'hi' }] };
+    },
+  };
+  const worker = createExternalMemoryWorker({
+    rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
+    getSettings: async () => ({ externalMemory: settings }),
+    // Beta only opts in at 11:00; Alpha was already on at 09:00.
+    listBots: async () => [alpha, { ...approvedBot('beta', settings), mainThreadId: 'thread-beta' }],
+    now: () => clock, retryMs: 5,
+    fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch,
+  });
+  t.after(() => worker.stop());
+  assert.equal(await worker.refresh(), true);
+  await worker.recordEnabled('alpha');
+  clock = '2026-12-12T11:00:00.000Z';
+  await worker.recordEnabled('beta');
+
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-beta', projectId: 'project-beta', updatedAt: 'b1' } });
+  await sleep(150);
+  assert.equal(sent.length, 0, 'Beta did not opt in until 11:00, so its 10:00 turn stays out');
+
+  runAt = '2026-12-12T11:30:00.000Z';
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-beta', projectId: 'project-beta', updatedAt: 'b2' } });
+  for (let i = 0; i < 50 && sent.length === 0; i++) await sleep(10);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].bot.slug, 'beta');
+  assert.equal(sent[0].occurredAt, '2026-12-12T11:30:00.000Z');
+});
+
+test('a changed machine-wide destination pauses an enabled Bot until it is confirmed again', async (t) => {
+  const root = await dir(t);
+  const sent: RetainPayload[] = [];
+  let settings = webhook();
+  let runId = 'run-1';
+  let listener: ((event: unknown) => void) | null = null;
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listener = onItem;
+      queueMicrotask(() => onItem({ kind: 'snapshot', snapshot: { threads: [] } }));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call() { return { runs: [{ id: runId, status: 'completed', startedAt: '2026-12-12T12:00:00.000Z' }], turnItems: [{ type: 'user_message', runId, text: 'hi' }] }; },
+  };
+  let alpha = approvedBot('alpha', settings);
+  const worker = createExternalMemoryWorker({
+    rpc: async () => client, file: join(root, 'state.json'), vault: { get: async () => null },
+    getSettings: async () => ({ externalMemory: settings }), listBots: async () => [alpha],
+    now: () => '2026-12-12T12:00:00.000Z', retryMs: 5, logger: () => {},
+    fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch,
+  });
+  t.after(() => worker.stop());
+  await worker.refresh();
+  await worker.recordEnabled('alpha');
+
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
+  for (let i = 0; i < 50 && sent.length === 0; i++) await sleep(10);
+  assert.equal(sent.length, 1, 'the approved destination receives the turn');
+
+  // Someone edits the machine-wide endpoint from another Bot's tab.
+  settings = webhook({ endpoint: 'http://127.0.0.1:9/other' });
+  runId = 'run-2';
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't2' } });
+  await sleep(200);
+  assert.equal(sent.length, 1, 'a Bot is paused rather than re-pointed at a destination nobody previewed');
+
+  // Its owner previews and confirms the new destination.
+  alpha = approvedBot('alpha', settings);
+  runId = 'run-3';
+  listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't3' } });
+  for (let i = 0; i < 50 && sent.length === 1; i++) await sleep(10);
+  assert.equal(sent.length, 2);
+});
+
 test('only the Bot main conversation is retained, not side chats or subagent threads', async (t) => {
   const root = await dir(t);
   const h = harness({ root, nowIso: () => '2026-12-12T09:00:00.000Z', bots: [bot('alpha', { enabled: true })], settings: webhook() });
   t.after(() => h.worker.stop());
   await h.worker.refresh();
+  await h.worker.recordEnabled('alpha');
   h.update('thread-side-chat', 't1');
   await sleep(120);
   assert.deepEqual(h.reads, [], 'a thread in the same project that is not the main conversation is never read');
@@ -415,7 +517,7 @@ test('the routes refuse to enable retain before a preview, and keep two Bots apa
       { id: 'vault-1', type: 'login', title: 'Memory token', hasPassword: true, botCanRead: true },
       { id: 'vault-2', type: 'login', title: 'Bank password', hasPassword: true, botCanRead: false },
     ] },
-    worker: { refresh: async () => true },
+    worker: { refresh: async () => true, recordEnabled: async () => {} },
     send: (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); },
     readBody: async (req: any) => JSON.parse(await new Promise<string>((resolve, reject) => { let data = ''; req.on('data', (chunk: Buffer) => { data += chunk; }); req.on('end', () => resolve(data || '{}')); req.on('error', reject); })),
     requireJson: () => {},
@@ -476,4 +578,56 @@ test('the pinned fetch refuses link-local and plain http off this machine, and w
   const response = await pinnedFetch(`http://localhost:${port}/remember`, { method: 'POST', headers: { authorization: 'Bearer token' }, body: '{}' });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { auth: 'Bearer token' }, 'the header travels, and the host resolves through the pin');
+});
+
+test('the destination matrix: what keeps a Bot approved and what pauses it', async (t) => {
+  const root = await dir(t);
+  let saved: ExternalMemorySettings = webhook({ credentialId: 'vault-1' });
+  const settingsPath = join(root, 'settings.json');
+  await writeFile(settingsPath, JSON.stringify({ externalMemory: saved }));
+  const bots: any[] = [bot('alpha')];
+  const routes = createExternalMemoryRoutes({
+    settingsStore: { settingsPath, getSettings: async () => ({ externalMemory: saved }), settingsOrDefaults: async () => ({ externalMemory: saved }) },
+    listBots: async () => bots as any,
+    getBot: async (slug: string) => bots.find((entry) => entry.slug === slug) ?? null,
+    saveBot: async (slug: string, patch: Record<string, unknown>) => { const target = bots.find((entry) => entry.slug === slug)!; Object.assign(target, patch); return target; },
+    vault: { get: async () => ({ password: 'token' }), list: async () => [{ id: 'vault-1', type: 'login', title: 'Token', hasPassword: true, botCanRead: true }] },
+    worker: { refresh: async () => true, recordEnabled: async () => {} },
+    send: (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); },
+    readBody: async (req: any) => JSON.parse(await new Promise<string>((resolve, reject) => { let data = ''; req.on('data', (chunk: Buffer) => { data += chunk; }); req.on('end', () => resolve(data || '{}')); req.on('error', reject); })),
+    requireJson: () => {},
+  });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const api = async (path: string, init: RequestInit = {}) => {
+    const response = await fetch(`${base}${path}`, { ...init, headers: init.body ? { 'content-type': 'application/json' } : undefined });
+    return { status: response.status, body: await response.json() };
+  };
+  const approved = async () => (await api('/api/memory/external?slug=alpha')).body.bot.approved;
+  const enable = (confirm: boolean, namespace = 'bot:alpha') => api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: true, confirm, namespace }) });
+
+  assert.equal((await enable(true)).status, 200);
+  assert.equal(await approved(), true, 'the confirmed destination is approved');
+
+  // A timeout is not where text goes: it must not ask for a new confirmation.
+  saved = { ...saved, timeoutMs: 9000 };
+  assert.equal(await approved(), true, 'a timeout-only edit keeps the approval');
+
+  saved = { ...saved, endpoint: 'https://memory.example.com/other' };
+  assert.equal(await approved(), false, 'another endpoint pauses the Bot');
+
+  saved = webhook({ credentialId: 'vault-1' });
+  assert.equal(await approved(), true, 'returning to the confirmed destination resumes it');
+
+  saved = mcp({ credentialId: 'vault-1' });
+  assert.equal(await approved(), false, 'switching webhook to MCP is a different destination');
+
+  // Off carries no approval over to a later, different destination.
+  const off = await api('/api/bots/alpha/external-memory', { method: 'PUT', body: JSON.stringify({ enabled: false, namespace: 'bot:alpha' }) });
+  assert.equal(off.body.bot.approved, false);
+  assert.equal((await enable(false)).status, 409, 'turning it back on needs a fresh preview');
+  assert.equal((await enable(true)).status, 200);
+  assert.equal(await approved(), true);
 });

@@ -26,7 +26,13 @@ export const EXTERNAL_MEMORY_DEFAULTS: Readonly<ExternalMemorySettings> = Object
 });
 
 /** The per-Bot switch, kept in `.bot/bot.json` under `externalMemory`. */
-export type ExternalMemoryBotConfig = { enabled?: boolean; autoRetain?: boolean; namespace?: string };
+export type ExternalMemoryBotConfig = {
+  enabled?: boolean;
+  autoRetain?: boolean;
+  namespace?: string;
+  /** The destination this Bot's owner last previewed and confirmed while it was on. */
+  approval?: string;
+};
 
 export const RETAIN_NAMESPACE = /^[\w.:@+-]{1,120}$/;
 export const RETAIN_TIMEOUT_MS = { min: 500, max: 30_000 };
@@ -100,6 +106,14 @@ export function buildRetainPayload({ bot, namespace, threadId, runId, occurredAt
   };
 }
 
+/**
+ * What a Bot's owner agreed to: the provider, the endpoint, the mapping and the namespace — the
+ * things that decide where a turn goes. A timeout or a Vault token is not part of it.
+ */
+export function retainDestinationFingerprint(settings: ExternalMemorySettings, namespace: string): string {
+  return JSON.stringify([settings.provider, settings.endpoint, settings.tool, settings.textArgument, settings.namespaceArgument, namespace]);
+}
+
 /** A bot.json's `externalMemory`, with anything unusable dropped. */
 export function externalMemoryBotConfig(raw: unknown): ExternalMemoryBotConfig {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -108,6 +122,7 @@ export function externalMemoryBotConfig(raw: unknown): ExternalMemoryBotConfig {
   if (typeof value.enabled === "boolean") out.enabled = value.enabled;
   if (typeof value.autoRetain === "boolean") out.autoRetain = value.autoRetain;
   if (typeof value.namespace === "string" && RETAIN_NAMESPACE.test(value.namespace.trim())) out.namespace = value.namespace.trim();
+  if (typeof value.approval === "string" && value.approval.length <= 600) out.approval = value.approval;
   return out;
 }
 
