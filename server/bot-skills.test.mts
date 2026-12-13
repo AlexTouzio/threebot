@@ -187,6 +187,8 @@ test("the route answers this machine's Bots and never scans another machine's fo
       skills: [{ slug: "memory", title: "memory", description: "Does memory things.", origin: "bot", source: ".pi/skills", harnesses: ["pi"], enforcement: "suggested", disabled: false }],
       shadowed: [],
       incomplete: false,
+      // No T3 settings access in this gateway: inherited skills stay read only.
+      inherited: { available: false, reason: "t3-unsupported" },
     },
   });
   assert.equal(String(answers[0].headers["cache-control"]), "no-store");

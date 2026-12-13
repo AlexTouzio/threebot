@@ -4,7 +4,17 @@ import type { IncomingMessage } from "node:http";
 import type { Bot } from "../main-bot.mts";
 import { sanitizeDisabledSkills, sanitizeSharedSkills } from "../main-bot.mts";
 import { scanBotSkills } from "../bot-skills.mts";
-import { resolveEffectiveSkills } from "../bot-skills-effective.mts";
+import { resolveEffectiveSkills, type EffectiveSkills } from "../bot-skills-effective.mts";
+import {
+  INHERITED_SKILL_STATES,
+  inheritedSkillControls,
+  inheritedSkillsTarget,
+  setInheritedSkillState,
+  supportsProjectSkillOverrides,
+  type InheritedSkillState,
+  type InheritedSkillsInfo,
+} from "../bot-skill-overrides-t3.mts";
+import { projectEntry, readT3Settings, type ProjectSettingsCall } from "../t3-project-settings.mts";
 import {
   adoptSkillToCanonical,
   deleteSharedSkill,
@@ -29,12 +39,24 @@ const REPLACE = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/replace-symlin
 const SHARED = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/shared$/;
 const PROMOTE = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/promote$/;
 const POLICY = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/policy$/;
+const INHERITED = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/skills\/inherited$/;
 const LIBRARY = /^\/api\/skills\/shared$/;
 const LIBRARY_SLUG = /^\/api\/skills\/shared\/([a-z0-9][a-z0-9-]{0,62})$/;
 
 const bad = (message: string) => Object.assign(new Error(message), { status: 400 });
 
-export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, readBody, requireJson, appDir, listBots, saveBot, onSync, home }: {
+/** Why a Bot's inherited skills can't take a switch, as the write route says it. */
+const INHERITED_BLOCKED: Record<Exclude<InheritedSkillsInfo, { available: true }>["reason"], string> = {
+  "t3-unsupported": "This T3 Code can't switch skills per project. Update T3 Code to 0.1.14 or newer.",
+  "t3-unreachable": "T3 Code didn't answer. Try again in a moment.",
+  "no-project": "This Bot has no T3 project yet.",
+  adopted: "This Bot uses an existing project's folder, so its project settings aren't only this Bot's.",
+  "shared-project": "Another Bot uses this T3 project, so a switch here would change it too.",
+  portable: "This Bot has a project on another machine too, so a switch here wouldn't follow it.",
+  remote: "Change this Bot's skills on the machine that hosts it.",
+};
+
+export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, readBody, requireJson, appDir, listBots, saveBot, onSync, home, t3Settings, localEnvironmentId }: {
   getBot: (slug: string) => Promise<Bot | null>;
   /** Whether this gateway can read that Bot's folder: it is the machine that hosts it. */
   runsHere: (bot: Bot) => Promise<boolean>;
@@ -50,6 +72,13 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
   listBots?: () => Promise<Bot[]>;
   saveBot?: (slug: string, patch: { [key: string]: unknown }) => Promise<Bot>;
   onSync?: () => void;
+  /**
+   * T3 settings calls on a machine (EnvironmentPool.call). With it, a Bot's inherited skills can take an
+   * Inherit / Enable / Disable switch in its own T3 project; without it they stay read only.
+   */
+  t3Settings?: ProjectSettingsCall;
+  /** This machine's own environment id, which names the same machine as "local". */
+  localEnvironmentId?: () => Promise<string | null>;
 }) {
   const router = createRouter();
   const sharedToggleQueues = new Map<string, Promise<unknown>>();
@@ -65,8 +94,8 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
   const sharedSlugsOf = (bot: Bot) => sanitizeSharedSkills(bot.sharedSkills);
   const disabledSlugsOf = (bot: Bot) => sanitizeDisabledSkills(bot.disabledSkills);
 
-  /** Every skill a new session loads for this Bot, and where it came from. Reads only. */
-  const effectiveFor = async (bot: Bot, state: BotSkillsSyncState) => resolveEffectiveSkills({
+  /** Every skill a new session loads for this Bot, and where it came from, read from disk only. */
+  const diskEffectiveFor = async (bot: Bot, state: BotSkillsSyncState) => resolveEffectiveSkills({
     workspaceRoot: bot.workspaceRoot,
     home,
     adopted: Boolean(await adoptedEntry(bot.slug)),
@@ -74,6 +103,43 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
       .map(({ slug, title, description }) => ({ slug, title, description })),
     disabled: disabledSlugsOf(bot),
   });
+
+  /** Whether an environment id names this machine. */
+  const thisMachine = async () => {
+    const localId = await localEnvironmentId?.().catch(() => null) ?? null;
+    return (environmentId: string | null | undefined) => !environmentId || environmentId === "local" || environmentId === localId;
+  };
+
+  /**
+   * Whether this Bot's inherited skills can take a switch in its T3 project, and T3's settings to read them
+   * from. Only the Bot's own machine is asked, and only for a project no other Bot uses.
+   */
+  const inheritedFor = async (bot: Bot): Promise<{ info: InheritedSkillsInfo; settings: Record<string, any> | null }> => {
+    if (!t3Settings) return { info: { available: false, reason: "t3-unsupported" }, settings: null };
+    const bots = listBots ? await listBots().catch(() => null) : [];
+    // Without the list of Bots, a project another Bot uses can't be ruled out.
+    if (!bots) return { info: { available: false, reason: "shared-project" }, settings: null };
+    const adopted = bot.adopted || Boolean(await adoptedEntry(bot.slug));
+    const info = inheritedSkillsTarget({ ...bot, adopted }, bots, await thisMachine());
+    if (!info.available) return { info, settings: null };
+    const settings = await readT3Settings(t3Settings, "local");
+    if (!settings) return { info: { available: false, reason: "t3-unreachable" }, settings: null };
+    if (!supportsProjectSkillOverrides(settings)) return { info: { available: false, reason: "t3-unsupported" }, settings: null };
+    return { info, settings };
+  };
+
+  /** The effective list with each row's T3 project switch, and whether this Bot can take any. */
+  const effectiveFor = async (bot: Bot, state: BotSkillsSyncState) => {
+    const effective = await diskEffectiveFor(bot, state);
+    return withInherited(effective, await inheritedFor(bot));
+  };
+
+  const withInherited = (effective: EffectiveSkills, { info, settings }: { info: InheritedSkillsInfo; settings: Record<string, any> | null }) => {
+    if (!info.available || !settings) return { ...effective, inherited: info };
+    const controls = inheritedSkillControls(effective, settings, projectEntry(settings, info.projectId));
+    const annotate = (rows: EffectiveSkills["skills"]) => rows.map((row) => ({ ...row, ...(controls.has(row) ? { t3: controls.get(row) } : {}) }));
+    return { ...effective, skills: annotate(effective.skills), shadowed: annotate(effective.shadowed), inherited: { available: true as const } };
+  };
 
   const usedByFor = (slug: string, bots: Bot[], exceptSlug?: string) => bots
     .filter((bot) => bot.slug !== exceptSlug && sanitizeSharedSkills(bot.sharedSkills).includes(slug))
@@ -245,6 +311,37 @@ export function createBotSkillsRoutes({ getBot, runsHere, adoptedEntry, send, re
       const result = await syncBotSkills({ workspaceRoot: saved.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(saved), disabledSlugs: disabledSlugsOf(saved) });
       onSync?.();
       return send(res, 200, { ...(await stateAfter(saved, result)), summary: result.summary }, { "cache-control": "no-store" });
+    });
+  });
+
+  /**
+   * Inherit / Enable / Disable one inherited skill for this Bot only, in its T3 project's settings on the
+   * machine that hosts it. Every check runs again here: the page's own view of what is editable is not trusted.
+   */
+  router.post(INHERITED, async ({ req, res, match }) => {
+    requireJson(req);
+    const botSlug = match![1];
+    if (!t3Settings) throw bad("Inherited skill switches are not available on this machine.");
+    const body = await readBody(req);
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    const state = body?.state as InheritedSkillState;
+    if (!name || name.length > 128) throw bad("Name the skill to switch.");
+    if (!INHERITED_SKILL_STATES.includes(state)) throw bad("Choose Inherit, Enable or Disable.");
+    return serializeSharedToggle(botSlug, async () => {
+      const bot = await getBot(botSlug);
+      if (!bot) return send(res, 404, { error: "Bot not found" });
+      if (!(await runsHere(bot))) return send(res, 409, { error: "Change this Bot's skills on the machine that hosts it." });
+      const inherited = await inheritedFor(bot);
+      if (!inherited.info.available || !inherited.settings) return send(res, 409, { error: INHERITED_BLOCKED[inherited.info.available ? "t3-unreachable" : inherited.info.reason], reason: inherited.info.available ? "t3-unreachable" : inherited.info.reason });
+      const adopted = await adoptedEntry(bot.slug);
+      const canonical = await inspectBotSkillsSync({ workspaceRoot: bot.workspaceRoot, adopted, appDir, sharedSlugs: sharedSlugsOf(bot), disabledSlugs: disabledSlugsOf(bot) });
+      const effective = await diskEffectiveFor(bot, canonical);
+      const controls = inheritedSkillControls(effective, inherited.settings, projectEntry(inherited.settings, inherited.info.projectId));
+      // A read-only row only ever clears a switch this project still holds for it: Inherit, nothing else.
+      const target = [...controls.values()].find((control) => control.name.toLowerCase() === name.toLowerCase() && (control.editable || (state === "inherit" && control.clearable)));
+      if (!target) return send(res, 409, { error: `Threebot can't switch ${name} for this Bot alone. Its row says why.` });
+      await setInheritedSkillState({ call: t3Settings, environmentId: "local", projectId: inherited.info.projectId, name: target.name, state });
+      return send(res, 200, { ...(await stateAfter(bot, canonical)), inheritedChanged: { name: target.name, state } }, { "cache-control": "no-store" });
     });
   });
 

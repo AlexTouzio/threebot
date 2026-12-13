@@ -37,6 +37,7 @@ import { INSTRUCTION_LIMITS, sanitizeInstructions, saveInstructions } from "./in
 import { pairedRoutesFile, readRoutes } from "./machines.mts";
 import { createMcpIcons } from "./mcp-icons.mts";
 import { createMcpServers } from "./mcp-servers.mts";
+import { aliasLocalEnvironment } from "./t3-project-settings.mts";
 import { createMcpTokenBroker } from "./mcp-token-broker.mts";
 import { listMemoryNotes, readMemoryFiles, readMemoryNote } from "./memory.mts";
 import { commitProposalToMemory, createMemoryGuardRoutes, createPendingMemoryStore } from "./memory-guard.mts";
@@ -190,6 +191,8 @@ async function localEnvironmentId() {
   const descriptor = await localDescriptor().catch(() => null);
   const id = typeof descriptor?.environmentId === "string" ? descriptor.environmentId : null;
   if (id) localIdentity = { id, at: Date.now() };
+  // Project settings writes for this machine queue together whichever of its names they use.
+  aliasLocalEnvironment(id);
   return id;
 }
 
@@ -690,6 +693,9 @@ const botSkillsRoutes = createBotSkillsRoutes({
   listBots: botWorkspace.listBots,
   saveBot: botWorkspace.saveBot,
   onSync: nodeSync.scheduleSync,
+  // Inherited skill switches go to the Bot's own T3 project on this machine (T3 Code 0.1.14+).
+  t3Settings: (environmentId, tag, payload) => environmentPool.call(environmentId, tag, payload, 10_000),
+  localEnvironmentId,
   readBody,
   requireJson,
   send,

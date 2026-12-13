@@ -1459,6 +1459,48 @@ test('mcp: the gateway manages T3 MCP servers, keeps secrets write-only and read
   } finally { await fixture.close(); }
 });
 
+test('skills: an inherited skill switch lands in the Bot\'s own T3 project and leaves Beta, T3-wide skills and MCP alone', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'mcp' });
+  const inspect = async () => (await fetch(`http://127.0.0.1:${fixture.t3Port}/fixture/interactions`)).json();
+  try {
+    // A disposable skill in the fixture's own home (the gateway's HOME), loaded only by Claude.
+    const dir = path.join(fixture.root, 'home', '.claude', 'skills', 'fixture-review');
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'SKILL.md'), '---\nname: fixture-review\ndescription: Disposable sample.\n---\n\nBody.\n');
+    const read = (await fixture.request('/api/bots/alpha/skills')).body;
+    assert.deepEqual(read.effective.inherited, { available: true });
+    const row = read.effective.skills.find((entry: Json) => entry.slug === 'fixture-review');
+    assert.deepEqual(row.t3, { name: 'fixture-review', state: 'inherit', environmentOff: false, off: false, editable: true, copies: 1 });
+    // Sent while the gateway may still be writing Alpha's own MCP tools into the same project entry.
+    const changed = await fixture.request('/api/bots/alpha/skills/inherited', 'POST', { name: 'fixture-review', state: 'disable' });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.body.effective.skills.find((entry: Json) => entry.slug === 'fixture-review').t3.off, true);
+    for (let tries = 0; !(await inspect()).settings.projectSettingsOverrides?.['project-alpha']?.mcpServers?.bot; tries++) {
+      assert.ok(tries < 200, "the gateway never wrote Alpha's bot tools");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const { settings } = await inspect();
+    assert.deepEqual(settings.projectSettingsOverrides['project-alpha'].disabledSkills, { 'fixture-review': true }, 'the skill switch survived the MCP write');
+    assert.deepEqual(settings.disabledSkills, ['fixture-off-everywhere']);
+    assert.deepEqual(settings.projectSettingsOverrides['project-beta'].disabledSkills, { 'fixture-review': false });
+    assert.equal((await fixture.request('/api/bots/beta/skills')).body.effective.skills.find((entry: Json) => entry.slug === 'fixture-review').t3.state, 'enable');
+    // Back to Inherit drops the key; the Bot's MCP tools stay.
+    assert.equal((await fixture.request('/api/bots/alpha/skills/inherited', 'POST', { name: 'fixture-review', state: 'inherit' })).status, 200);
+    const after = (await inspect()).settings.projectSettingsOverrides['project-alpha'];
+    assert.equal('disabledSkills' in after, false);
+    assert.ok(after.mcpServers.bot);
+  } finally { await fixture.close(); }
+});
+
+test('skills: an older T3 without skill settings keeps inherited skills read only', { timeout: 30000 }, async () => {
+  const fixture = await createFixture();
+  try {
+    const read = (await fixture.request('/api/bots/alpha/skills')).body;
+    assert.equal(read.effective.inherited.available, false);
+    assert.equal((await fixture.request('/api/bots/alpha/skills/inherited', 'POST', { name: 'fixture-review', state: 'disable' })).status, 409);
+  } finally { await fixture.close(); }
+});
+
 test('mcp: an older T3 without MCP settings shows nothing to manage', { timeout: 30000 }, async () => {
   const fixture = await createFixture();
   try {

@@ -134,6 +134,25 @@ test("a Claude-only workspace copy does not hide the user's Codex copy of the sa
   assert.deepEqual(demo.find((entry) => entry.origin === "bot")?.harnesses, ["claude"]);
 });
 
+test("one origin's folders that declare different names under one folder name are two rows", async () => {
+  const { workspace, home } = await lab();
+  await skill(home, ".claude/skills", "deploy");
+  await skill(home, ".codex/skills", "deploy", "prod-deploy");
+  await skill(workspace, ".claude/skills", "notes");
+  await skill(workspace, ".codex/skills", "notes", "team-notes");
+  const result = await resolveEffectiveSkills({ workspaceRoot: workspace, home });
+  const rows = (slug: string) => result.skills.filter((entry) => entry.slug === slug).map((entry) => [entry.origin, entry.title, entry.source, entry.harnesses]);
+  assert.deepEqual(rows("deploy"), [
+    ["user", "deploy", "~/.claude/skills/deploy", ["claude"]],
+    ["user", "prod-deploy", "~/.codex/skills/deploy", ["codex"]],
+  ]);
+  assert.deepEqual(rows("notes"), [
+    ["bot", "notes", ".claude/skills", ["claude"]],
+    ["bot", "team-notes", ".codex/skills", ["codex"]],
+  ]);
+  assert.deepEqual(result.shadowed, []);
+});
+
 test("turning off a managed copy lets the inherited copy behind it show through", async () => {
   const { workspace, home } = await lab();
   await skill(workspace, ".bot/skills", "demo");
