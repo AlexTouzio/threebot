@@ -1101,6 +1101,38 @@ test('gate script UI tracks scheduledTaskGateScripts, hides on webhooks, omits g
  assert.equal('gateScript' in useApp.getState().tasks[0],false);
 });
 
+test('a chain the gateway keeps: a late load never counts as removed, and saving only the chain leaves T3 alone',async()=>{
+ const chain=[{instanceId:'backup',model:'backup-model'}];
+ const puts: unknown[]=[];
+ let release=()=>{};
+ const loaded=new Promise<void>(resolve=>{release=resolve;});
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url);
+  if(path==='/api/routine-fallbacks'&&!init?.method){ await loaded; return new Response(JSON.stringify({tasks:{[original.id]:{fallbackModels:chain,updatedAt:'2026-12-14T00:00:00Z'}}}),{status:200,headers:{'content-type':'application/json'}}); }
+  if(path===`/api/routine-fallbacks/${original.id}`&&init?.method==='PUT'){ const body=JSON.parse(String(init.body)); puts.push(body.fallbackModels); return new Response(JSON.stringify({taskId:original.id,fallbackModels:body.fallbackModels}),{status:200,headers:{'content-type':'application/json'}}); }
+  return new Response('{}',{status:404});
+ };
+ useApp.setState({routineChains:{}});
+ await mount(original);
+ // Opened before the chains arrive: the draft fills in once they do, and an untouched save sends nothing.
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ await act(async()=>{release();await loaded;await new Promise(resolve=>setTimeout(resolve,0));});
+ assert.equal(document.querySelectorAll('[aria-label="Remove"]').length,1,'the loaded chain fills the untouched draft');
+ await click(button('Save'));
+ assert.deepEqual(puts,[],'nothing changed, nothing saved');
+ assert.match(host.textContent,/1 fallback model/);
+
+ // Removing it saves on the gateway only: T3's task is not touched and the editor closes.
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ await click(document.querySelector('[aria-label="Remove"]'));
+ await click(button('Save'));
+ assert.deepEqual(puts,[[]]);
+ assert.equal(upserts().length,0,'T3 is not asked to save anything');
+ assert.match(host.textContent,/No fallback models configured\./);
+ assert.ok(!button('Save'),'the editor closed');
+ assert.deepEqual(useApp.getState().routineChains[original.id],[]);
+});
+
 test('gate script capability and learned refusals are scoped per owning environment',async()=>{
  const baseMachine={status:'online' as const,lastSeenAt:null,t3Version:'0.1.16',threebotVersion:'0.1.46',laptop:false,paired:true,lastError:null};
  const localMachine={...baseMachine,environmentId:'env-local',label:'Local',local:true,route:'local' as const,scheduledTaskGateScripts:true};

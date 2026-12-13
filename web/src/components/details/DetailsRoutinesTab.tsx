@@ -8,7 +8,7 @@ import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import "../routines.css";
 import { anyAlert, effectiveAlerts, isLocalRoutineTask, observedFailureStreak, REPEATED_FAILURE_THRESHOLD, routineOwner, routinePlace } from "../../lib/routineAlerts";
-import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, parseRoutineTask, readRoutineProgress, removeRoutine, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
+import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
 import { shellWithCard } from "../../lib/t3Cards";
 import { threadKey } from "../../lib/t3";
 import { useScopedModelLabelData } from "../../lib/useModelPickerData";
@@ -435,7 +435,8 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
         useApp.setState((s) => ({ routineChains: { ...s.routineChains, [task.id]: chain } }));
       }
       const t3Patch = { ...(title === undefined ? {} : { title }), ...(prompt === undefined ? {} : { prompt }), ...(schedule === undefined ? {} : { schedule }), ...(chainOnGateway ? t3Advanced : advancedPatch ?? {}) };
-      const saved = Object.keys(t3Patch).length > 0 ? await updateRoutineDetails(baseline, t3Patch) : parseRoutineTask(useApp.getState().tasks.find((t) => t.id === task.id && (t.environmentId ?? "") === (task.environmentId ?? "")) ?? task);
+      // Only the chain changed: T3's task is untouched, so it stays as shown.
+      const saved = Object.keys(t3Patch).length > 0 ? await updateRoutineDetails(baseline, t3Patch) : task;
       if (advancedPatch && !chainOnGateway) {
         const persisted = routineAdvancedOf(saved);
         // T3 has the chain now: the gateway's older copy would otherwise run next to it.
