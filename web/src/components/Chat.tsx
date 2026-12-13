@@ -56,7 +56,6 @@ import { ListenButton, type ListenHighlight } from "./ListenButton";
 import { McpAppWidget } from "./McpAppWidget";
 import { WorkflowCard, WorkflowList } from "./WorkflowCard";
 import { SnoozeIndefinitelyButton, ThreadTagsBar } from "./ThreadTagsBar";
-import { GuestShareDialog } from "./GuestShareDialog";
 import { useHistoryPrefetch } from "../lib/historyPrefetch";
 import { useT3Feature } from "../lib/t3Extensions";
 import { MemoryTaintBanner, type MemoryTaintProposal } from "./MemoryTaintBanner";
@@ -87,6 +86,7 @@ const VoiceDock = optionalView(() => loadVoiceDock().then((module) => module.Voi
 const BotExchange = optionalView(() => import("./BotExchange").then((module) => module.BotExchange));
 const BotExportDialog = optionalView(() => import("./BotArchive").then((module) => module.BotExportDialog));
 const ShareTemplateModal = optionalView(() => import("./TemplateStore").then((module) => module.ShareTemplateModal));
+const GuestShareDialog = optionalView(() => import("./GuestShareDialog").then((module) => module.GuestShareDialog));
 
 const ConversationWork = memo(function ConversationWork({ threadId, readOnly, offline, transcriptPlanIds }: { threadId: string; readOnly: boolean; offline: boolean; transcriptPlanIds: ReadonlySet<string> }) {
   const t = useT();
@@ -148,7 +148,7 @@ function ChatActions({ bot, threadId, archived, offline }: { bot: Bot; threadId:
         <Ellipsis size={18} />
       </IconButton>
       {menuPos && <Menu x={menuPos.x} y={menuPos.y} items={items} onClose={() => setMenuPos(null)} />}
-      {guestOpen && threadId && <GuestShareDialog threadId={threadId} onClose={() => setGuestOpen(false)} />}
+      {guestOpen && threadId && <GuestShareDialog threadId={threadId} onClose={() => setGuestOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setGuestOpen(false); }} />}
       {exportOpen && <BotExportDialog bot={bot} onClose={() => setExportOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setExportOpen(false); }} />}
       {templateOpen && <ShareTemplateModal sourceBot={bot} onClose={() => setTemplateOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setTemplateOpen(false); }} />}
     </>
