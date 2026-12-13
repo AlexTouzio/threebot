@@ -103,6 +103,22 @@
             "@type": "Answer",
             "text": "On macOS or Linux run curl -fsSL https://threebot.dev/install.sh | sh. On Windows, download Threebot-Setup.exe from https://github.com/swk-tools/threebot/releases/latest or run irm https://threebot.dev/install.ps1 | iex in PowerShell. The installer fetches Node.js and T3 Code if they're missing, starts Threebot and opens it in your browser."
           }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I use T3 Code from my phone?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Threebot runs next to T3 Code on your computer and serves a phone app for your Bots over Tailscale, a Cloudflare link or your own domain. Scan the QR code from Get Threebot for mobile, add it to your Home Screen and turn on push notifications. Guide: https://threebot.dev/docs/phone-access/"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can a Bot send me a daily GitHub repo digest?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Ask a Bot for a routine that reads your repository each weekday and lists merged pull requests, new issues, failed CI runs and releases. It only reads, uses your own GitHub sign-in, and ends quiet days with (pass) so you get no notification. Guide: https://threebot.dev/docs/github-daily-digest/"
+          }
         }
       ]
     }
@@ -1180,6 +1196,8 @@ footer span { max-width: 620px; }
         <details><summary><h3>Do I need another subscription?</h3></summary><p>No. Your Bots run on the provider you already use with T3 Code, or on your own local models. Threebot has no account of its own.</p></details>
         <details><summary><h3>Where does it run?</h3></summary><p>On your own machine or server. Your Bots, their memory and your saved logins all stay there. Nothing is hosted for you.</p></details>
         <details><summary><h3>How do I install Threebot?</h3></summary><p>On macOS or Linux run <code>curl -fsSL https://threebot.dev/install.sh | sh</code>. On Windows, download <a href="https://github.com/swk-tools/threebot/releases/download/v0.1.43/Threebot-Setup-0.1.43.exe" rel="noopener" data-exe-link>Threebot-Setup.exe</a> or run <code>irm https://threebot.dev/install.ps1 | iex</code> in PowerShell. The installer fetches Node.js and T3 Code if they're missing, starts Threebot and opens it in your browser.</p></details>
+        <details><summary><h3>Can I use T3 Code from my phone?</h3></summary><p>Yes. Threebot runs next to T3 Code on your computer and serves a phone app for your Bots over Tailscale, a Cloudflare link or your own domain. Scan the QR code from <b>Get Threebot for mobile</b>, add it to your Home Screen and turn on push notifications. <a href="https://threebot.dev/docs/phone-access/">Phone guide &rarr;</a></p></details>
+        <details><summary><h3>Can a Bot send me a daily GitHub repo digest?</h3></summary><p>Yes. Ask a Bot for a routine that reads your repository each weekday and lists merged pull requests, new issues, failed CI runs and releases. It only reads, uses your own GitHub sign-in, and ends quiet days with <code>(pass)</code> so you get no notification. <a href="https://threebot.dev/docs/github-daily-digest/">Copy the prompt &rarr;</a></p></details>
         <details><summary><h3>Can I use it?</h3></summary><p>Yes, if you run T3 Code. It's free and open source: install it with the one-line installer at the top of this page, or from the <a href="https://github.com/swk-tools/threebot" rel="noopener">repository</a>. Settings then gets it onto your phone through Tailscale or a Cloudflare link in one click.</p></details>
         <details><summary><h3>Is this made by the T3 Code team?</h3></summary><p>No. Threebot is an independent project built on T3 Code. It isn't affiliated with or endorsed by its team.</p></details>
       </div>

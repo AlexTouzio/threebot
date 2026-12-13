@@ -162,13 +162,16 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a class="sub" href="#example-stateful-release-api-change-gate">Example: Stateful Release / API Change Gate</a>
     <a href="#progress-notes">Progress Notes</a>
     <a href="#inline-editing-alerts-run-history">Inline Editing, Alerts &amp; Run History</a>
+    <a href="#worked-example">Worked example</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
     <a href="/docs/routines/" aria-current="page">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
     <a href="/docs/themes/">Themes &amp; Customizability</a>
     <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
@@ -236,6 +239,8 @@ exit 0</code></pre>
 <ul><li><strong>Bot tools (<code>bot</code> MCP server):</strong><div class="sub-item">• <code>routine_progress_read</code> — read the current checkpoint at the start of a run.</div><div class="sub-item">• <code>routine_progress_save</code> — replace the entire note with the updated position (passing <code>&quot;&quot;</code> clears it).</div></li><li><strong>Guardrails:</strong> Capped at <strong>8 KB</strong> (~2,000 tokens), stripped/rejected if it contains control characters or secrets (passwords, keys, tokens belong in the Vault), and strictly scoped to the owning Bot&#39;s folder.</li><li><strong>Best practice:</strong> Store a cursor/position (<em>&quot;Triaged issues up to #264; #261 waiting on CI&quot;</em>), not a full history log — every run&#39;s report already stays in chat and routine history.</li><li><strong>Inspect &amp; clear in the UI:</strong> View or clear a routine&#39;s progress note directly in <strong>Bot Details → Routines</strong> (backed by <code>GET</code> and <code>DELETE /api/bots/&lt;slug&gt;/routines/&lt;id&gt;/progress</code>, with optimistic conflict protection if a run just updated it).</li></ul>
 <h2 id="inline-editing-alerts-run-history">Inline Editing, Alerts &amp; Run History</h2>
 <ul><li><strong>Inline editing:</strong> In <strong>Bot Details → Routines</strong>, edit a routine&#39;s <strong>title</strong>, <strong>instruction prompt</strong>, <strong>schedule</strong>, <strong>model / fallback chain</strong>, and <strong>gate script</strong> in place without deleting and recreating the task.</li><li><strong>Per-routine alerts:</strong> Own-thread and new-thread routines start with <strong>Finished</strong>, <strong>Failed</strong>, and <strong>Waiting</strong> push alerts turned off by default so enabling routines never causes alert fatigue. Toggle each alert level per routine (<code>PUT /api/routine-alerts/&lt;taskId&gt;</code>).</li><li><strong>Run history:</strong> Threebot keeps up to <strong>200 recent observations</strong> per routine in <code>threebot.db</code> (<code>GET /api/routine-history</code>), linking directly to the exact run&#39;s thread and assistant reply.</li><li><strong>Manual trigger:</strong> Click <strong>Run now</strong> to test a routine immediately without altering its schedule.</li></ul>
+<h2 id="worked-example">Worked example</h2>
+<p><a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest</a> puts these pieces together: a copyable read-only prompt, a routine in its own conversation, <code>(pass)</code> on quiet days, a progress note, and an optional gate script.</p>
     </div>
   </article>
 </main>

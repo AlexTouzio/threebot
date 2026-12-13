@@ -2,6 +2,8 @@
 
 Install Threebot as a Chrome WebAPK on Android for native app-drawer integration, rich push notifications with Bot avatars, camera/photo/file attachments, and direct Android Share Sheet support.
 
+New to using T3 Code from your phone? Start with [Use T3 Code from your phone](phone-access.md) for the short version and how to pick a link.
+
 ## Prerequisites
 
 - **Android** with **Google Chrome** (recommended for full WebAPK install, Web Push, and Share Target support).
