@@ -57,6 +57,8 @@ jobs:
           cp -R web/public/welcome/hermes _site/hermes
           cp web/public/welcome/robots.txt _site/robots.txt
           cp web/public/welcome/sitemap.xml _site/sitemap.xml
+          # IndexNow ownership proof (a deliberately public value, not a secret), at threebot.dev/indexnow.txt.
+          cp web/public/welcome/indexnow.txt _site/indexnow.txt
           cp web/public/welcome/img/favicon-32.png _site/favicon.ico
           # The one-line installers: curl -fsSL https://threebot.dev/install.sh | sh, irm https://threebot.dev/install.ps1 | iex
           cp install.sh _site/install.sh
