@@ -64,6 +64,10 @@ beforeEach(() => {
       disk[body.scope] = body.text;
       return new Response(JSON.stringify({ ok: true, revision: revision(body.text) }), { status: 200 });
     }
+    if (/^\/api\/memory\/external/u.test(String(url))) return new Response(JSON.stringify({
+      settings: { provider: "none", endpoint: "", tool: "", textArgument: "content", namespaceArgument: null, credentialId: null, timeoutMs: 5000 },
+      credentials: [], bot: { slug: "alpha", name: "Alpha", enabled: false, autoRetain: true, namespace: "bot:alpha" }, enabledBots: [],
+    }), { status: 200 });
     assert.match(String(url), /^\/api\/memory\?slug=alpha$/u);
     return new Response(JSON.stringify({
       bot: { path: "memory/MEMORY.md", text: disk.bot, revision: revision(disk.bot), snapshot: measureMemorySnapshot(disk.bot, "bot") },
