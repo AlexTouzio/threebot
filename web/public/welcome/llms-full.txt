@@ -196,11 +196,11 @@ Use this when Threebot runs on the same machine (and user account) as Hermes.
 
 1. Open Threebot, then **Settings → Apps → More (⋯) → Import from agents**. On first run, the setup wizard offers the same dialog as **Import from existing agents**.
 2. Pick the **Hermes** tab. It looks in `~/.hermes` by default; type another folder (for example `~/.hermes/profiles/coder`, or a copy of a Hermes home) and press **Look**.
-3. Check the preview: one row per Bot (the default agent and each profile) with its instructions, memory file count and skill count, and a **Skipped** list that names anything left out and why (a secret, a link, too large, over the import limit).
-4. Untick anything you don't want and press **Import**. Each Bot opens as its own T3 Code thread.
+3. Check the preview: one row per Bot (the default agent and each profile) with its instructions, memory file count and skill count, and a **Skipped** list that names anything left out and why (a secret, a link, too large, over the import limit). **Choose content** unfolds a Bot to show every skill with its description and how many files come beside it (`+5 files`), and every memory file with a plain-text **Preview** of its first lines. A search box appears for a Bot with ten skills or more; it only filters what you see and never changes what is selected.
+4. Untick a Bot to leave it out, or unfold it and untick individual skills and memory files. **Clear all** keeps nothing from that section until you tick what you want, **Select all** takes everything again, and **Restore all content** puts a Bot back to importing all of it. A Bot left with only its instructions still imports as **Instructions only**; one with no instructions and nothing selected is held back with **Nothing selected to import for this Bot** until you choose something or untick the Bot. Press **Import**. Each Bot opens as its own T3 Code thread.
 5. Do steps 6–9 of Path B for routines, MCP servers, secrets and checks. The importer does not touch those.
 
-Limits: up to 50 Bots, 400 files and 4 MB per preview or import, 256 KB per file. The folder must be inside the home folder of the user running Threebot. When you import, the limit applies only to the Bots you select — so if the preview says it reached the import limit, untick the Bots you don't need right now and import in batches (or point the importer at a single profile folder, `~/.hermes/profiles/<name>`). On completion, the dialog reports what was imported and anything skipped per Bot. Importing never overwrites a Bot; it makes new ones.
+Limits: up to 50 Bots, 400 files and 4 MB per preview or import, 256 KB per file, and 1,024 characters of preview text per memory file. The folder must be inside the home folder of the user running Threebot. When you import, the limit applies only to the Bots you select — so if the preview says it reached the import limit, untick the Bots you don't need right now and import in batches (or point the importer at a single profile folder, `~/.hermes/profiles/<name>`). What you leave out on purpose is never charged to the budget nor reported as skipped: the importer discovers every entry again, checks its key, and only reads the ones you kept. When the shared preview itself was cut short, the row says **This preview is incomplete** and **Load this Bot's content** re-reads just that Bot with the whole budget, keeping the choices you already made for the others. On completion, the dialog reports what was imported, what was skipped and how many entries you left out, per Bot. Importing never overwrites a Bot; it makes new ones.
 
 #### Path B: agent-driven migration (local, NAS or Docker)
 
@@ -243,10 +243,22 @@ Without the app (for example from a script), use the gateway API on the Threebot
 
 ```http
 POST /api/import/workspace/preview   {"source": "hermes", "root": "~/.hermes"}
+POST /api/import/workspace/preview   {"source": "hermes", "root": "~/.hermes", "keys": ["profiles/coder"]}
 POST /api/import/workspace           {"source": "hermes", "root": "~/.hermes", "keys": [".", "profiles/coder"]}
 ```
 
-`keys` are the `key` values from the preview: `.` is the default agent, `profiles/<name>` each profile.
+`keys` are the `key` values from the preview: `.` is the default agent, `profiles/<name>` each profile. Passing `keys` to the preview re-reads only those Bots with the whole budget (what **Load this Bot's content** uses).
+
+To import only part of a Bot, add `selections`. Each entry names a Bot and, per category, the opaque `key` values the preview returned for its skills and memory files: `{"mode": "all", "exclude": [...]}` keeps everything except those keys, and `{"mode": "only", "include": [...]}` keeps just those (an empty `include` keeps nothing). Omitting `selections` imports every Bot whole, as before.
+
+```json
+{"source": "hermes", "root": "~/.hermes", "keys": ["profiles/coder"],
+ "selections": [{"botKey": "profiles/coder",
+                 "skills": {"mode": "all", "exclude": ["s_…"]},
+                 "memory": {"mode": "only", "include": ["m_…"]}}]}
+```
+
+The importer never turns a key into a path: it reads the folder again, computes each entry's key and compares. A key that is no longer there answers `409 Conflict` before any Bot is created, so refresh the preview and choose again.
 
 ##### 4. Port anything the importer left out
 
