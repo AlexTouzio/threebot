@@ -79,6 +79,17 @@ function service(db: ReturnType<typeof createDatabase>, opts: Partial<Parameters
   });
 }
 
+
+/** The code under test unref()s its timeout timers; keep the event loop alive while a test waits on one. */
+async function withLiveLoop<T>(promise: Promise<T>): Promise<T> {
+  const keep = setInterval(() => {}, 1_000);
+  try {
+    return await promise;
+  } finally {
+    clearInterval(keep);
+  }
+}
+
 test("an existing feedback_proposals table gains the new columns without losing rows, idempotently", () => {
   const file = path.join(work, "legacy", "threebot.db");
   // A database from a release before this change.
@@ -268,7 +279,7 @@ test("Settings → Updates learns which pending release mentions the user's open
   // A slow update check never holds the summary.
   const slow = service(db, { getUpdateStatus: () => new Promise<UpdateStatusLike>(() => {}), updateStatusTimeoutMs: 20 });
   const started = Date.now();
-  assert.equal((await slow.shippedSummary()).pendingUpdate, null);
+  assert.equal((await withLiveLoop(slow.shippedSummary())).pendingUpdate, null);
   assert.ok(Date.now() - started < 1_000);
   db.close();
 });

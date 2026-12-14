@@ -22,6 +22,17 @@ import {
 const work = mkdtempSync(path.join(tmpdir(), "threebot-shipped-issues-test-"));
 test.after(() => rmSync(work, { recursive: true, force: true }));
 
+
+/** The code under test unref()s its timeout timers; keep the event loop alive while a test waits on one. */
+async function withLiveLoop<T>(promise: Promise<T>): Promise<T> {
+  const keep = setInterval(() => {}, 1_000);
+  try {
+    return await promise;
+  } finally {
+    clearInterval(keep);
+  }
+}
+
 test("parseClosingRefs only counts GitHub's closing keywords on this repository's issues", () => {
   assert.deepEqual(parseClosingRefs("Fixes #352."), [352]);
   assert.deepEqual(parseClosingRefs("fix: thing\n\nCloses #264\nresolved #12, fixed: #13"), [264, 12, 13]);
@@ -207,5 +218,5 @@ test("the runtime source prefers the bundled manifest, falls back to git, and ne
   const failing = createShippedIssuesSource({ serverDir: path.join(dev, "server"), version: "0.1.1", git: async () => { throw new Error("git missing"); } });
   assert.equal(await failing(), null);
   const hanging = createShippedIssuesSource({ serverDir: path.join(dev, "server"), version: "0.1.1", timeoutMs: 30, git: () => new Promise(() => {}) });
-  assert.equal(await hanging(), null);
+  assert.equal(await withLiveLoop(hanging()), null);
 });
