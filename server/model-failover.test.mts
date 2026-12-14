@@ -366,3 +366,140 @@ test("the events route filters by thread and task, newest first, without interna
     assert.deepEqual((await call("?task=task-1")).body.events.map((event: FailoverEvent) => event.id), ["2"]);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+// ---------- T3 restarts while failover works ----------
+
+async function bouncing(failures: Record<string, Error[]>) {
+  const dir = await mkdtemp(path.join(tmpdir(), "failover-bounce-"));
+  const t3 = scripted();
+  const logs: string[] = [];
+  const events: FailoverEvent[] = [];
+  const calls: string[] = [];
+  // T3 is away for the next few calls of each kind (a restart), then answers as usual.
+  const client = {
+    async call(tag: string, payload: Record<string, any>, timeoutMs?: number) {
+      calls.push(tag);
+      const next = failures[tag]?.shift();
+      if (next) throw next;
+      return t3.client.call(tag, payload);
+    },
+  };
+  const store = createFailoverStore({ file: path.join(dir, "model-failover.json"), log: () => {} });
+  const failover = createModelFailover({
+    streams: t3.streams, rpc: async () => client, store, log: (line) => logs.push(line),
+    bots: async () => [{ slug: "alpha", projectId: "p-alpha", mainThreadId: "main" }],
+    routineChain: async () => [], onEvent: (event) => events.push(event),
+    handleRetryDelaysMs: [10, 10, 10],
+  });
+  void failover.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  t3.shell({ kind: "snapshot", snapshot: { threads: [thread("main", "running")] } });
+  const usageLimited: Projection = { thread: { modelSelection: CODEX, archivedAt: null }, runs: [failedRun("r1", 1, "m1")], turnItems: [errorItem("r1", { class: "usage_limit", message: "limit" })], messages: [{ id: "m1", text: "hi" }], runtimeRequests: [] };
+  t3.projections.set("main", usageLimited);
+  const settled = async (check: () => boolean) => { for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5)); };
+  return { dir, t3, logs, events, calls, store, failover, settled, cleanup: async () => { failover.stop(); await failover.idle("main"); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); } };
+}
+
+const notOpen = () => new Error("socket not open");
+
+test("a backup choice T3 couldn't give during a restart is asked again, not cached as 'no backup'", async () => {
+  const h = await bouncing({ "server.getConfig": [notOpen(), notOpen()] });
+  try {
+    h.t3.shell({ kind: "thread.updated", thread: thread("main", "failed", { lastErrorClass: "usage_limit" }) });
+    await h.settled(() => h.events.length > 0);
+    assert.equal(h.t3.dispatched.length, 1, "moved to the backup once T3 answered");
+    assert.deepEqual(h.t3.dispatched[0].modelSelection, CLAUDE);
+    assert.equal(h.calls.filter((tag) => tag === "server.getConfig").length, 3);
+    assert.equal(h.events.length, 1);
+    assert.equal(h.logs.filter((line) => line.includes("T3 unreachable")).length, 1, `one line for the outage, not one per try: ${h.logs.join(" | ")}`);
+  } finally { await h.cleanup(); }
+});
+
+test("a retry that never reached T3 (its socket was closed) is not counted as sent, and goes out once T3 is back", async () => {
+  const h = await bouncing({ "orchestration.dispatchCommand": [notOpen()] });
+  try {
+    h.t3.shell({ kind: "thread.updated", thread: thread("main", "failed", { lastErrorClass: "usage_limit" }) });
+    await h.settled(() => h.events.length > 0);
+    assert.equal(h.t3.dispatched.length, 1);
+    assert.equal(h.t3.dispatched[0].manualContinuationOfRunId, "r1");
+    assert.equal(h.events.length, 1, "one decision, recorded once");
+    assert.equal(h.events[0]!.outcome, "retried");
+    assert.ok(!h.logs.some((line) => /counted as sent/.test(line)), "a closed socket is not 'no answer'");
+    const saved = JSON.parse(await readFile(path.join(h.dir, "model-failover.json"), "utf8"));
+    assert.deepEqual(saved.handled, ["r1"]);
+  } finally { await h.cleanup(); }
+});
+
+test("a T3 that stays away is given up on after the last retry, leaving the run unhandled for the next snapshot", async () => {
+  const h = await bouncing({ "orchestration.getThreadProjection": [notOpen(), notOpen(), notOpen(), notOpen(), notOpen()] });
+  try {
+    h.t3.shell({ kind: "thread.updated", thread: thread("main", "failed", { lastErrorClass: "usage_limit" }) });
+    await h.settled(() => h.logs.some((line) => line.includes("gave up")));
+    assert.equal(h.calls.filter((tag) => tag === "orchestration.getThreadProjection").length, 4, "the first try and three retries");
+    assert.equal(h.t3.dispatched.length, 0);
+    // The reconnect's snapshot still catches the fresh failure up.
+    h.t3.shell({ kind: "snapshot", snapshot: { threads: [thread("main", "failed", { latestRunCompletedAt: new Date().toISOString() })] } });
+    await h.settled(() => h.events.length > 0);
+    assert.equal(h.t3.dispatched.length, 1);
+  } finally { await h.cleanup(); }
+});
+
+test("the failover streams resubscribe one at a time across a T3 restart and log one line each way", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "failover-streams-"));
+  const logs: string[] = [];
+  let failing = 0, live = 0, mostLive = 0, shellSubscriptions = 0;
+  let shell: ((event: unknown) => void) | null = null;
+  let end: ((error: Error) => void) | null = null;
+  const refusedConnect = () => Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+  const handle = (onEnd?: (fail: (error: Error) => void) => void) => {
+    live += 1; mostLive = Math.max(mostLive, live);
+    let cancelled = false;
+    const done = new Promise<void>((_resolve, reject) => onEnd?.(reject));
+    done.catch(() => {});
+    return { done, cancel() { if (!cancelled) { cancelled = true; live -= 1; } } };
+  };
+  const streams = {
+    subscribeShell(onItem: (event: unknown) => void) {
+      shellSubscriptions += 1;
+      if (failing > 0) { failing -= 1; return { done: Promise.reject(refusedConnect()), cancel() {} }; }
+      shell = onItem;
+      return handle((fail) => { end = fail; });
+    },
+    subscribeTasks() { return handle(); },
+  };
+  const store = createFailoverStore({ file: path.join(dir, "model-failover.json"), log: () => {} });
+  const failover = createModelFailover({
+    streams: streams as any, rpc: async () => ({ call: async () => null }), store, log: (line) => logs.push(line),
+    bots: async () => [], routineChain: async () => [], retryMs: 5, maxRetryMs: 20,
+  });
+  try {
+    void failover.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    shell!({ kind: "snapshot", snapshot: { threads: [] } });
+    assert.equal(live, 2, "one shell and one task subscription");
+    failing = 5;
+    shell = null;
+    end!(new Error("socket closed 1006 "));
+    for (let i = 0; i < 200 && !shell; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(shellSubscriptions, 7, "the first, five refused, and the one that works");
+    assert.ok(mostLive <= 2, "no subscription left behind across reconnects");
+    shell!({ kind: "snapshot", snapshot: { threads: [] } });
+    assert.equal(logs.length, 2, logs.join("\n"));
+    assert.match(logs[0]!, /model failover: T3 stream ended: socket closed/);
+    assert.match(logs[1]!, /model failover: T3 streams back after 5 failed reconnects/);
+  } finally {
+    failover.stop();
+    assert.equal(live, 0);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a config read interrupted by T3 shutting down is retried, not cached as 'no backup'", async () => {
+  const interrupted = () => Object.assign(new Error("interrupted"), { cause: [{ _tag: "Interrupt" }] });
+  const h = await bouncing({ "server.getConfig": [interrupted()] });
+  try {
+    h.t3.shell({ kind: "thread.updated", thread: thread("main", "failed", { lastErrorClass: "usage_limit" }) });
+    await h.settled(() => h.events.length > 0);
+    assert.equal(h.t3.dispatched.length, 1);
+  } finally { await h.cleanup(); }
+});
