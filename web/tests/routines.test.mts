@@ -1060,15 +1060,17 @@ test('non-integer inherited sub-minute interval survives untouched schedule save
 
 test('gate script UI tracks scheduledTaskGateScripts, hides on webhooks, omits gateTimeoutSeconds, and clears with null',async()=>{
  const features=useApp.getState().runtimeFeatures;
- // Older T3 without scheduledTaskGateScripts: Advanced section stays hidden when routine has no gateScript.
+ // Older T3 without scheduledTaskGateScripts: no gate script. Advanced still shows for this machine's
+ // routines, because the gateway keeps their fallback chain (server/routine-fallbacks.mts).
  await mount(original);
- assert.equal(document.querySelector('[aria-label="Edit advanced options"]'),null);
+ assert.match(host.textContent,/No fallback models configured\./);
+ assert.ok(!document.querySelector('[aria-label="Gate script"]'));
 
  // Webhook routines hide gate scripts even when T3 advertises scheduledTaskGateScripts.
  const webhookTask={...original,schedule:{type:'webhook',signature:null}};
  useApp.setState({runtimeFeatures:{...features,scheduledTaskGateScripts:true}});
  await mount(webhookTask);
- assert.equal(document.querySelector('[aria-label="Edit advanced options"]'),null);
+ assert.match(host.textContent,/No fallback models configured\./,'a webhook routine has no gate script');
 
  // Timed routine on T3 with scheduledTaskGateScripts shows gate editor with no timeout control.
  transport=async(_tag,payload)=>{
@@ -1097,6 +1099,38 @@ test('gate script UI tracks scheduledTaskGateScripts, hides on webhooks, omits g
  assert.equal(upserts()[1].payload.gateScript,null);
  assert.equal('gateTimeoutSeconds' in upserts()[1].payload,false);
  assert.equal('gateScript' in useApp.getState().tasks[0],false);
+});
+
+test('a chain the gateway keeps: a late load never counts as removed, and saving only the chain leaves T3 alone',async()=>{
+ const chain=[{instanceId:'backup',model:'backup-model'}];
+ const puts: unknown[]=[];
+ let release=()=>{};
+ const loaded=new Promise<void>(resolve=>{release=resolve;});
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url);
+  if(path==='/api/routine-fallbacks'&&!init?.method){ await loaded; return new Response(JSON.stringify({tasks:{[original.id]:{fallbackModels:chain,updatedAt:'2026-12-14T00:00:00Z'}}}),{status:200,headers:{'content-type':'application/json'}}); }
+  if(path===`/api/routine-fallbacks/${original.id}`&&init?.method==='PUT'){ const body=JSON.parse(String(init.body)); puts.push(body.fallbackModels); return new Response(JSON.stringify({taskId:original.id,fallbackModels:body.fallbackModels}),{status:200,headers:{'content-type':'application/json'}}); }
+  return new Response('{}',{status:404});
+ };
+ useApp.setState({routineChains:{}});
+ await mount(original);
+ // Opened before the chains arrive: the draft fills in once they do, and an untouched save sends nothing.
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ await act(async()=>{release();await loaded;await new Promise(resolve=>setTimeout(resolve,0));});
+ assert.equal(document.querySelectorAll('[aria-label="Remove"]').length,1,'the loaded chain fills the untouched draft');
+ await click(button('Save'));
+ assert.deepEqual(puts,[],'nothing changed, nothing saved');
+ assert.match(host.textContent,/1 fallback model/);
+
+ // Removing it saves on the gateway only: T3's task is not touched and the editor closes.
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ await click(document.querySelector('[aria-label="Remove"]'));
+ await click(button('Save'));
+ assert.deepEqual(puts,[[]]);
+ assert.equal(upserts().length,0,'T3 is not asked to save anything');
+ assert.match(host.textContent,/No fallback models configured\./);
+ assert.ok(!button('Save'),'the editor closed');
+ assert.deepEqual(useApp.getState().routineChains[original.id],[]);
 });
 
 test('gate script capability and learned refusals are scoped per owning environment',async()=>{

@@ -486,3 +486,145 @@ test("disk origins share one searchable list with the existing controls, and onl
   assert.match(host.querySelector('li[data-skill-row="loose:.claude\/skills/demo"]')?.textContent ?? "", /Independent copy/);
   assert.match(text(), /1 managed copy removed\./);
 });
+
+const selectState = async (control: HTMLSelectElement, value: string) => {
+  await act(async () => {
+    control.value = value;
+    control.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+};
+
+test("an inherited Claude or Codex skill gets Inherit / Enable / Disable only where the gateway verified it, and other rows say why not", async () => {
+  const control = (name, extra = {}) => ({ name, state: "inherit", environmentOff: false, off: false, editable: true, copies: 1, ...extra });
+  const effective = (reviewState = "inherit") => ({
+    skills: [
+      { slug: "demo", title: "Demo", description: "", origin: "bot", source: ".bot/skills/demo", harnesses: ["claude", "codex"], enforcement: "enforced", disabled: false, t3: control("demo", { editable: false, readOnly: "managed" }) },
+      { slug: "review", title: "review", description: "Reviews.", origin: "user", source: "~/.claude/skills/review", harnesses: ["claude"], enforcement: "suggested", disabled: false, t3: control("review", { state: reviewState, off: reviewState === "disable", copies: 2 }) },
+      { slug: "notes", title: "notes", description: "", origin: "user", source: "~/.codex/skills/notes", harnesses: ["codex"], enforcement: "suggested", disabled: false, t3: control("notes", { environmentOff: true, off: true }) },
+      { slug: "everywhere", title: "everywhere", description: "", origin: "user", source: "~/.agents/skills/everywhere", harnesses: ["codex", "pi", "antigravity"], enforcement: "suggested", disabled: false, t3: control("everywhere", { partial: { reaches: ["codex"], untouched: ["pi", "antigravity"] } }) },
+      { slug: "pionly", title: "pionly", description: "", origin: "user", source: "~/.pi/agent/skills/pionly", harnesses: ["pi"], enforcement: "suggested", disabled: false, t3: control("pionly", { editable: false, readOnly: "other-harness" }) },
+      { slug: "plugged", title: "plugged", description: "", origin: "plugin", source: "~/.claude/plugins/x/skills", harnesses: ["claude"], enforcement: "suggested", disabled: false, t3: control("plugged", { editable: false, readOnly: "plugin" }) },
+    ],
+    shadowed: [], incomplete: false, inherited: { available: true },
+  });
+  const canonical = [{ slug: "demo", title: "Demo", description: "", targets: [] }];
+  let sent = null;
+  reply = (url, init) => {
+    if (url === "/api/bots/alpha/skills") return Response.json({ available: true, skills: [], canonical, incomplete: false, effective: effective() });
+    if (url === "/api/bots/alpha/skills/inherited") {
+      sent = JSON.parse(String(init.body));
+      return Response.json({ available: true, skills: [], canonical, incomplete: false, effective: effective("disable"), inheritedChanged: sent });
+    }
+    return new Response("{}", { status: 404 });
+  };
+
+  await openSkills();
+  assert.match(text(), /Enable lifts a T3-wide block for this Bot\./);
+  assert.match(text(), /Provider settings still apply\./);
+  const group = (slug) => host.querySelector(`li[data-skill-row="effective:user:${slug}"] select`);
+  const review = group("review");
+  assert.equal(review?.getAttribute("aria-label"), "Setting for review in this Bot");
+  assert.deepEqual([...review.options].map(item => [item.textContent, item.selected]), [["Inherit", true], ["Enable", false], ["Disable", false]]);
+  assert.doesNotMatch(review.closest("li").textContent, /Read only/);
+  assert.doesNotMatch(text(), /Switches control only this Bot/);
+  assert.match(host.querySelector('li[data-skill-row="effective:user:review"]')?.textContent ?? "", /Covers all 2 copies named review/);
+  // A T3-wide disable shows through Inherit, and Enable is how this Bot turns it back on.
+  assert.match(host.querySelector('li[data-skill-row="effective:user:notes"]')?.textContent ?? "", /Off in T3 Code for every project/);
+  // The folder Codex shares with Pi and Antigravity: a control, and the row says exactly who it reaches.
+  assert.ok(group("everywhere"));
+  assert.match(host.querySelector('li[data-skill-row="effective:user:everywhere"]')?.textContent ?? "", /Switches Codex only\. Pi and Antigravity still load it: T3 can't switch it for them\./);
+  assert.doesNotMatch(host.querySelector('li[data-skill-row="effective:user:review"]')?.textContent ?? "", /still load it/);
+  // Read only rows: no control, and a reason.
+  assert.equal(group("pionly"), null);
+  assert.match(host.querySelector('li[data-skill-row="effective:user:pionly"]')?.textContent ?? "", /Only Pi or Antigravity load a copy of pionly/);
+  assert.equal(host.querySelector('li[data-skill-row="effective:plugin:plugged"] select'), null);
+  assert.match(text(), /Claude plugin skills can't be switched for one Bot/);
+  // The managed copy keeps its own switch and gets no second control.
+  assert.equal(host.querySelector('li[data-skill-row="canonical:demo"] select'), null);
+  assert.ok(host.querySelector('li[data-skill-row="canonical:demo"] [role="switch"]'));
+
+  await selectState(review, "disable"); await settle();
+  assert.deepEqual(sent, { name: "review", state: "disable" });
+  assert.equal(group("review").value, "disable");
+  assert.match(host.querySelector('li[data-skill-row="effective:user:review"]')?.textContent ?? "", /Off for new Claude and Codex sessions/);
+  assert.match(text(), /Saved for review\. The next session T3 starts for this Bot uses it\./);
+});
+
+test("switching Bots during an inherited change releases the controls and ignores the earlier response", async () => {
+  const headingRef = { current: null };
+  const view = (slug: string) => h(SkillsView, { mode: "bot", bot: bot(slug), headingRef, onBack() {} });
+  const answerFor = (slug: string) => Response.json({
+    available: true, skills: [], canonical: [], incomplete: false,
+    effective: { skills: [{
+      slug, title: slug, description: "", origin: "user", source: "~/.codex/skills/" + slug, harnesses: ["codex"], enforcement: "suggested", disabled: false,
+      t3: { name: slug, state: "inherit", environmentOff: false, off: false, editable: true, copies: 1 },
+    }], shadowed: [], incomplete: false, inherited: { available: true } },
+  });
+  let resolveSave: (response: Response) => void;
+  const save = new Promise<Response>(resolve => { resolveSave = resolve; });
+  reply = url => url === "/api/bots/alpha/skills/inherited" ? save : answerFor(url.split("/")[3]);
+  const disable = () => host.querySelector("li[data-skill-row] select");
+  await render(view("alpha")); await settle();
+  await selectState(disable(), "disable");
+  assert.equal(disable()?.disabled, true);
+  await render(view("beta")); await settle();
+  assert.equal(disable()?.disabled, false);
+  await act(async () => { resolveSave!(answerFor("alpha")); await save; });
+  await settle();
+  assert.ok(host.querySelector('li[data-skill-row="effective:user:beta"]'));
+  assert.equal(disable()?.disabled, false);
+  assert.doesNotMatch(text(), /Saved for alpha/);
+});
+
+test("a stale project setting on a now read-only name offers Inherit alone, on the managed row too", async () => {
+  const stale = { state: "disable", environmentOff: false, off: true, editable: false, copies: 2, clearable: true };
+  const effective = (cleared = false) => ({
+    skills: [
+      { slug: "demo", title: "Demo", description: "", origin: "bot", source: ".bot/skills/demo", harnesses: ["claude", "codex", "pi", "antigravity"], enforcement: "enforced", disabled: false,
+        t3: cleared ? { name: "demo", state: "inherit", environmentOff: true, off: true, editable: false, readOnly: "managed", copies: 2 } : { name: "demo", readOnly: "managed", ...stale } },
+      { slug: "demo", title: "demo", description: "", origin: "user", source: "~/.agents/skills/demo", harnesses: ["codex", "pi", "antigravity"], enforcement: "suggested", disabled: false,
+        t3: cleared ? { name: "demo", state: "inherit", environmentOff: false, off: false, editable: false, readOnly: "managed-copy", copies: 2 } : { name: "demo", readOnly: "managed-copy", ...stale } },
+    ],
+    shadowed: [], incomplete: false, inherited: { available: true },
+  });
+  const canonical = [{ slug: "demo", title: "Demo", description: "", targets: [] }];
+  let sent = null;
+  reply = (url, init) => {
+    if (url === "/api/bots/alpha/skills") return Response.json({ available: true, skills: [], canonical, incomplete: false, effective: effective() });
+    if (url === "/api/bots/alpha/skills/inherited") {
+      sent = JSON.parse(String(init.body));
+      return Response.json({ available: true, skills: [], canonical, incomplete: false, effective: effective(true), inheritedChanged: sent });
+    }
+    return new Response("{}", { status: 404 });
+  };
+
+  await openFresh();
+  const managed = host.querySelector('li[data-skill-row="canonical:demo"]');
+  assert.ok(managed?.querySelector('[role="switch"]'), "the Managed switch stays");
+  assert.match(managed?.textContent ?? "", /This Bot's T3 project still has a setting for demo\. Choose Inherit to clear it\./);
+  assert.equal(managed.querySelector("select"), null, "can't set another override");
+  const reset = managed.querySelector('button[aria-label^="Inherit"]');
+  assert.equal(reset?.textContent, "Inherit");
+  assert.equal(reset.disabled, false);
+  assert.match(host.querySelector('li[data-skill-row="effective:user:demo"]')?.textContent ?? "", /Threebot also manages a copy named demo/);
+
+  await click(reset); await settle();
+  assert.deepEqual(sent, { name: "demo", state: "inherit" });
+  assert.equal(host.querySelector('li[data-skill-row="canonical:demo"] button[aria-label^="Inherit"]'), null, "nothing left to clear");
+  assert.match(host.querySelector('li[data-skill-row="canonical:demo"]')?.textContent ?? "", /Off in T3 Code for every project/, "a managed file can still be suppressed by T3");
+  assert.equal(host.querySelector('li[data-skill-row] select'), null);
+});
+
+test("older T3 Code or a project shared with another Bot leaves inherited skills read only, with the reason", async () => {
+  const cases: [string, RegExp][] = [["t3-unsupported", /Update T3 Code to 0\.1\.14 or newer/], ["shared-project", /Another Bot uses this T3 project/], ["adopted", /existing project's folder/]];
+  for (const [reason, note] of cases) {
+    reply = (url) => url === "/api/bots/alpha/skills"
+      ? Response.json({ available: true, skills: [], canonical: [], incomplete: false, effective: {
+        skills: [{ slug: "review", title: "review", description: "", origin: "user", source: "~/.claude/skills/review", harnesses: ["claude"], enforcement: "suggested", disabled: false }],
+        shadowed: [], incomplete: false, inherited: { available: false, reason } } })
+      : new Response("{}", { status: 404 });
+    await openFresh();
+    assert.match(text(), note);
+    assert.equal(host.querySelector('li[data-skill-row] select'), null);
+  }
+});

@@ -198,8 +198,12 @@ async function collect(harnessFolders: Record<Harness, readonly string[]>, base:
   return incomplete;
 }
 
-/** Rows group by origin and name; a turned-off copy keeps its own row so a surviving copy is never hidden. */
-const rowKey = (copy: { origin: SkillOrigin; slug: string }, off = false) => `${copy.origin}\u0000${copy.slug}${off ? "\u0000off" : ""}`;
+/**
+ * Rows group by origin, folder and declared name: two folders of one origin that declare different names (a
+ * Claude `deploy` and a Codex `prod-deploy`) stay two rows, each with its own title and source. A turned-off
+ * copy keeps its own row so a surviving copy is never hidden.
+ */
+const rowKey = (copy: { origin: SkillOrigin; slug: string; title: string }, off = false) => `${copy.origin}\u0000${copy.slug}\u0000${copy.title}${off ? "\u0000off" : ""}`;
 
 /**
  * Every skill a new session for this Bot loads, by the folders its harnesses read.

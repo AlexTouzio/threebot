@@ -28,6 +28,13 @@ if (-not (Test-Path $bundleDir)) {
   throw "Bundle directory does not exist: $bundleDir"
 }
 
+# Check the same staged app that goes into both downloads, including nightly builds.
+if ((Get-Item -LiteralPath (Join-Path $bundleDir "Threebot.exe")).VersionInfo.ProductVersion -cne $Version) {
+  throw "The launcher was not built for Threebot $Version"
+}
+& (Join-Path $bundleDir "runtime\node.exe") (Join-Path $repo "scripts\check-windows-bundle.mts") $bundleDir
+if ($LASTEXITCODE -ne 0) { throw "Windows bundle check failed ($LASTEXITCODE)" }
+
 # 2. Locate ISCC.exe
 $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {

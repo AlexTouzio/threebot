@@ -13,10 +13,36 @@ Keep changes small and include a test. Bots are T3 Code threads. Build on the ex
 
 ## What to work on
 
-[ROADMAP.md](ROADMAP.md) lists current work and ways to help. A small bug fix can go straight to a PR. For a bigger change, open a [proposal](https://github.com/swk-tools/threebot/issues/new?template=proposal.yml) for a scope decision before you build. Questions and ideas go in [Discussions](https://github.com/swk-tools/threebot/discussions).
+[ROADMAP.md](ROADMAP.md) lists active work and open ways to help. A small bug fix can go straight to a PR. For a larger change, open a [proposal](https://github.com/swk-tools/threebot/issues/new?template=proposal.yml) so the scope, boundaries and first small slice are agreed in public before you build. Questions and ideas go in [Discussions](https://github.com/swk-tools/threebot/discussions).
 
-Check [issues](https://github.com/swk-tools/threebot/issues) and [open PRs](https://github.com/swk-tools/threebot/pulls), including drafts. If someone is working on the same thing, offer a reproduction, test or review there first. For work that will take a while, a short note on the issue is enough. Say which part you're taking and link a draft or fork when you have one. An example would be “I'm handling the import limits. Could someone try a large workspace on Windows?”
+## Coordinating work
 
-If work overlaps, agree on one lead PR together. Maintainers can help bring over individual commits with their original authorship and credit the people who reported and tested the change. Link follow-up work with `Refs #123` and use `Closes #123` only when the whole issue is addressed.
+Check [issues](https://github.com/swk-tools/threebot/issues) and [open PRs](https://github.com/swk-tools/threebot/pulls), including drafts, before starting. If someone else or a maintainer is already working on the same thing, offer a reproduction, device check, review or targeted fix there first instead of opening a parallel PR.
+
+For work that will take a while, a short note on the issue is enough — no form or extra process needed. Say which slice you are taking and link a draft or fork when you have one (for example, “I'm handling the import limits. Could someone try a large workspace on Windows?”). Maintainers use that note to assign the issue, remove `help wanted` labels and keep the roadmap current so nobody duplicates your work.
+
+If work overlaps, agree on one lead PR together. Maintainers can bring over useful commits with their original authorship and credit everyone who reported, reviewed or tested the change. Link partial work with `Refs #123` and use `Closes #123` only when the whole issue is addressed.
+
+When claimed work or an open PR stalls, there is no fixed timer. Maintainers post a public heads-up on the issue or PR with a clear next step and, where practical, a handoff date before someone else picks it up. For user-facing regressions, maintainers may act sooner so users are not left blocked. Any handoff leaves your branch untouched and preserves attribution for your commits, design work, reports and testing. When maintainers fix or integrate an issue directly upstream, they link related contributor work and credit everyone involved rather than asking you to rebase a fork.
 
 PRs that are ready for review (not drafts) are reviewed, tested and merged daily. Each day's merges ship together in one release, which credits every contributor.
+
+## Roles, reviews & releases
+
+### Contributor ladder
+- **Contributor** — opens issues, reports bugs, tests changes and submits pull requests.
+- **Triage** — labels, assigns, closes duplicates and helps coordinate issues and PRs.
+- **Write collaborator** — reviews, approves and merges pull requests, and approves CI runs from external forks.
+
+### Merge rules on `main`
+- Every change lands through a pull request with all 20 required GitHub Actions checks green and at least 1 approving review.
+- New pushes dismiss stale approvals, and the last person who pushed to a PR cannot approve their own push.
+- Prefer merge commits rather than squashing so individual contributor commits and attribution stay intact.
+
+### Security boundaries
+- Changes to `.github/`, dependency manifests and build config (`package.json`, lockfiles, `.npmrc`, Vite config/plugins), installers (`install.sh`, `install.ps1`, `windows/`), release scripts, the auto-updater, vault, auth, policy, executor proxy, T3 setup, telemetry, and the `threebot.dev` landing site (`web/src/landing/`, `web/public/welcome/`) require `@n1stal` approval via [`.github/CODEOWNERS`](.github/CODEOWNERS).
+- All other feature and bugfix PRs can be reviewed and merged freely by Write collaborators.
+
+### Release cadence
+- **Stable releases:** at most **1 stable release per day** (except urgent security fixes); stable release tags (`v*`) are protected and cut by repository admins only.
+- **Nightly prereleases:** published automatically **every 4 hours** from `main` whenever new commits have landed since the last nightly, and pruned after 14 days.

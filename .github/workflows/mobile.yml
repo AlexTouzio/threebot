@@ -1,0 +1,183 @@
+name: Mobile
+
+on:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - "package.json"
+      - "web/public/icon-maskable-512.png"
+      - ".github/workflows/mobile.yml"
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "package.json"
+      - "web/public/icon-maskable-512.png"
+      - ".github/workflows/mobile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  android:
+    name: Android (JDK tests, APK, lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK 36
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT" >&2
+            exit 1
+          fi
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          gradle-version: "9.4.1"
+          cache-provider: basic
+
+      - name: Run JDK core tests, build both APKs and lint
+        working-directory: mobile/android
+        run: |
+          VERSION="$(python3 -c 'import json; print(json.load(open("../../package.json"))["version"])')"
+          echo "Building Threebot Android $VERSION (release APK stays unsigned for manual maintainer signing)"
+          gradle coreTest testDebugUnitTest assembleDebug assembleRelease lintDebug --no-daemon --console=plain --stacktrace
+          ls -lh build/outputs/apk/debug/Threebot-debug.apk build/outputs/apk/release/Threebot-release-unsigned.apk
+          sha256sum build/outputs/apk/debug/Threebot-debug.apk build/outputs/apk/release/Threebot-release-unsigned.apk
+
+      - name: Upload Android Lint report on failure
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: android-lint-report
+          path: mobile/android/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Distinct artifacts: the unsigned release APK is signed manually by a maintainer outside the repo;
+      # the debug APK uses applicationIdSuffix .debug ("Threebot Dev") and allows loopback http for testing.
+      - name: Upload unsigned Release APK
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: android-release-unsigned-apk
+          path: mobile/android/build/outputs/apk/release/Threebot-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: android-debug-apk
+          path: mobile/android/build/outputs/apk/debug/Threebot-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  ios:
+    name: iOS (ThreebotCore tests, Simulator build)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Check Xcode and Swift toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Read version from root package.json
+        id: version
+        run: |
+          RAW="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
+          MARKETING="${RAW%%-*}"
+          if ! printf '%s' "$MARKETING" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid version in package.json: $RAW" >&2
+            exit 1
+          fi
+          echo "raw=$RAW" >> "$GITHUB_OUTPUT"
+          echo "marketing=$MARKETING" >> "$GITHUB_OUTPUT"
+          echo "Root version: $RAW (iOS MARKETING_VERSION: $MARKETING)"
+
+      - name: Run ThreebotCore Swift package tests
+        working-directory: mobile/ios
+        run: swift test --package-path ThreebotCore
+
+      - name: Generate Xcode project with XcodeGen
+        working-directory: mobile/ios
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodegen generate
+
+      - name: Build iOS Simulator app (Debug & Release, unsigned)
+        working-directory: mobile/ios
+        env:
+          MARKETING_VERSION: ${{ steps.version.outputs.marketing }}
+        run: |
+          xcodebuild build \
+            -project Threebot.xcodeproj \
+            -scheme Threebot \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+          xcodebuild build \
+            -project Threebot.xcodeproj \
+            -scheme Threebot \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package Simulator Debug app for testers
+        working-directory: mobile/ios
+        env:
+          MARKETING_VERSION: ${{ steps.version.outputs.marketing }}
+        run: |
+          APP_PATH="build/Build/Products/Debug-iphonesimulator/Threebot.app"
+          test -d "$APP_PATH"
+          mkdir -p build/artifacts
+          OUT_ZIP="build/artifacts/Threebot-${MARKETING_VERSION}-ios-simulator-debug.zip"
+          ditto -c -k --keepParent "$APP_PATH" "$OUT_ZIP"
+          ls -lh "$OUT_ZIP"
+          shasum -a 256 "$OUT_ZIP"
+
+      - name: Upload iOS Simulator app artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ios-simulator-debug-app
+          path: mobile/ios/build/artifacts/Threebot-*-ios-simulator-debug.zip
+          if-no-files-found: error
+          retention-days: 14

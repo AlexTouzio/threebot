@@ -26,6 +26,11 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://threebot.dev/docs/phone-access/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://threebot.dev/docs/mobile-ios/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
@@ -37,6 +42,11 @@
   </url>
   <url>
     <loc>https://threebot.dev/docs/routines/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://threebot.dev/docs/github-daily-digest/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
@@ -87,6 +97,11 @@
   </url>
   <url>
     <loc>https://threebot.dev/docs/packaging-decision/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://threebot.dev/docs/external-memory/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>

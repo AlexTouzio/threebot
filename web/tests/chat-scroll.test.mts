@@ -99,7 +99,29 @@ test('the conversation title toggles Details and its actions menu retains comput
   }
   await act(async () => items.find(item => item.textContent.trim() === 'Open computer')!.click());
   assert.deepEqual(useApp.getState().dialog, { kind: 'computer', slug: alpha.slug });
-  useApp.setState({ dialog: null });
+  await act(async () => useApp.setState({ dialog: null }));
+});
+
+test('a browser screenshot opens the live Computer without losing the original image or chat position', async () => {
+  const id = alpha.mainThreadId;
+  const item = { ...message('screen', 2), type: 'dynamic_tool', toolName: 'preview_screenshot', outputImages: [{ type: 'image' }] };
+  data[id].items.screen = item;
+  const original = t3.call;
+  t3.call = async (method, ...rest) => method === 'assets.createUrl' ? { relativeUrl: '/images/screen.jpg' } : original(method, ...rest);
+  useApp.setState({dialog: null, threadData: data});
+  await render();
+  await readAt(270);
+  const before = position();
+  const liveButton = () => [...host.querySelectorAll('button')].find(button => button.textContent.trim() === 'Open computer');
+  assert.ok(host.querySelector('img[src$="/images/screen.jpg"]'));
+  assert.ok(liveButton());
+  await act(async () => liveButton().click());
+  assert.deepEqual(useApp.getState().dialog, { kind: 'computer', slug: alpha.slug });
+  await act(async () => useApp.setState({dialog: null}));
+  assert.deepEqual(position(), before);
+  await act(async () => useApp.setState({ threadData: { ...data, [id]: { ...data[id], stale: true } } }));
+  assert.ok(!liveButton(), 'a saved copy cannot open a live page');
+  assert.ok(host.querySelector('img[src$="/images/screen.jpg"]'));
 });
 
 test('opening a large child bounds rendered history and earlier messages remain reachable', async () => {
@@ -436,24 +458,79 @@ test('streaming the last message re-renders only its row and re-parses only its 
   assert.equal(host.querySelector('[data-chat-entry="live"] .md').innerHTML.replace(/>\s+</g, '><'), streamed);
 });
 
-test('the working phrase rotates without re-rendering the transcript', async () => {
-  const run = { id: 'run-1', ordinal: 1, status: 'running', createdAt: '2026-01-01T00:00:00Z' };
-  await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { ...data[alpha.mainThreadId], runs: { [run.id]: run } } } }));
+test('the activity line says the live step, with no timer and without re-rendering the transcript', async () => {
+  const run = { id: 'run-1', ordinal: 1, status: 'running', requestedAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z' };
+  const step = (id, ordinal, fields) => ({ id, ordinal, runId: run.id, status: 'running', updatedAt: '2026-01-01T00:00:00Z', ...fields });
+  const items = { ...data[alpha.mainThreadId].items, search: step('search', 2, { type: 'web_search' }) };
+  await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { ...data[alpha.mainThreadId], items, runs: { [run.id]: run } } } }));
   const intervals = [];
   const setInterval = window.setInterval;
   window.setInterval = ((callback: () => void, ms: number) => { intervals.push({ callback, ms }); return 0; }) as unknown as typeof window.setInterval;
   try {
     await render();
-    const ticker = intervals.find((interval) => interval.ms === 3500);
-    assert.ok(ticker, 'the working line runs its own timer');
+    const label = () => host.querySelector('.chat-activity-label')?.textContent;
+    assert.equal(label(), 'Searching the web');
+    assert.equal(intervals.filter((interval) => interval.ms < 10_000).length, 0, 'no phrase rotates on a timer');
     globalThis.rowRenders = 0;
-    const first = host.querySelector('.shimmer-text').textContent;
-    await act(async () => ticker.callback());
-    assert.notEqual(host.querySelector('.shimmer-text').textContent, first, 'the phrase moved on');
+    const next = { ...items, search: { ...items.search, status: 'completed' }, command: step('command', 3, { type: 'command_execution', title: 'rm -rf /tmp/private-token' }) };
+    await act(async () => useApp.setState((s) => ({ threadData: { ...s.threadData, [alpha.mainThreadId]: { ...s.threadData[alpha.mainThreadId], items: next } } })));
+    assert.equal(label(), 'Running a command', 'the line follows the live step');
+    assert.doesNotMatch(host.querySelector('.chat-activity').textContent, /private-token/, 'raw tool data stays out of the line');
     assert.equal(globalThis.rowRenders, 0, 'no message row re-rendered');
   } finally {
     window.setInterval = setInterval;
   }
+});
+
+test('the activity details open on demand and close with Escape', async () => {
+  const run = { id: 'run-1', ordinal: 1, status: 'running', requestedAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z' };
+  const items = {
+    ...data[alpha.mainThreadId].items,
+    edit: { id: 'edit', ordinal: 2, runId: run.id, type: 'file_change', fileName: '/generic/alpha/notes/plan.md', status: 'completed', updatedAt: '2026-01-01T00:00:00Z' },
+    search: { id: 'search', ordinal: 3, runId: run.id, type: 'web_search', status: 'running', updatedAt: '2026-01-01T00:00:00Z' },
+  };
+  await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { ...data[alpha.mainThreadId], items, runs: { [run.id]: run } } } }));
+  await render();
+  const toggle = host.querySelector('.chat-activity-toggle');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(host.querySelector('.chat-activity-details'), null, 'details stay closed until asked for');
+  await act(async () => toggle.click());
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  const details = document.getElementById(toggle.getAttribute('aria-controls'));
+  assert.ok(details, 'the toggle controls the details');
+  assert.match(details.textContent, /Recent steps/);
+  assert.match(details.textContent, /Editing files/);
+  assert.match(details.textContent, /plan\.md/);
+  assert.match(details.textContent, /Searching the web, In progress/);
+  assert.match(details.textContent, /Running for \d+:\d{2}/);
+  await act(async () => details.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, toggle, 'focus returns to the toggle');
+});
+
+test('the activity line moves to waiting for you, and a saved copy never claims progress', async () => {
+  const run = { id: 'run-1', ordinal: 1, status: 'waiting', requestedAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z' };
+  const shell = { id: alpha.mainThreadId, title: 'Alpha', status: 'waiting', activeRunId: run.id, latestRunId: run.id, pendingRuntimeRequest: { id: 'approval-1', kind: 'approval', blocking: true }, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: alpha.mainThreadId }, archivedAt: null, lastVisitedAt: null, latestVisibleMessage: null, latestUserMessageAt: null, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
+  await act(async () => useApp.setState({ threads: { [alpha.mainThreadId]: shell }, threadData: { ...data, [alpha.mainThreadId]: { ...data[alpha.mainThreadId], runs: { [run.id]: run } } } }));
+  await render();
+  const line = () => host.querySelector('.chat-activity');
+  assert.equal(line()?.dataset.phase, 'waiting-user');
+  assert.equal(host.querySelector('.chat-activity-label').textContent, 'Waiting for you');
+  assert.equal(host.querySelector('.chat-activity-label.shimmer-text'), null, 'waiting does not animate');
+  assert.match(host.querySelector('.chat-activity [role="status"]').textContent, /Waiting for you/, 'the transition is announced');
+  await act(async () => useApp.setState((s) => ({ threads: {}, threadData: { ...s.threadData, [alpha.mainThreadId]: { ...s.threadData[alpha.mainThreadId], stale: true, runs: { [run.id]: { ...run, status: 'running' } } } } })));
+  assert.equal(line()?.dataset.phase, 'catching-up');
+  assert.equal(host.querySelector('.chat-activity-label').textContent, 'Checking on progress…');
+  await act(async () => useApp.setState((s) => ({ threadData: { ...s.threadData, [alpha.mainThreadId]: { ...s.threadData[alpha.mainThreadId], stale: false, runs: { [run.id]: { ...run, status: 'completed' } } } } })));
+  assert.equal(line(), null, 'a finished run leaves no line');
+});
+
+test('an idle chat shows no activity line and opens no extra stream', async () => {
+  const opened = [];
+  t3.stream = (tag, payload) => { opened.push(JSON.stringify([tag, payload])); return { cancel() {}, done: Promise.resolve() }; };
+  await render();
+  assert.equal(host.querySelector('.chat-activity'), null);
+  assert.equal(new Set(opened).size, opened.length, 'every stream the idle chat holds is opened once');
 });
 
 test('day dividers relabel after midnight though no message changed', async () => {

@@ -6,7 +6,8 @@ import { QuickModelPicker } from "../QuickModelPicker";
 import { CodingWorkRows } from "../MachinesPane";
 import { BotExportDialog } from "../BotArchive";
 import { BotMcpSection } from "../McpServers";
-import { t3 } from "../../lib/t3";
+import { threadClient, threadTarget } from "../../lib/t3";
+import { botScopedKey } from "../../lib/botThreads";
 import { useLegacyValidatorRevision } from "../Avatar";
 import { ThreadFamily } from "../ThreadFamily";
 import { SideChatList } from "../SideChat";
@@ -103,13 +104,15 @@ export function DetailsOverviewTab({
 /** Which model answers here. Lives with the Bot's other settings rather than in the writing row. */
 function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | null }) {
   const t = useT();
-  const shell = useApp((s) => threadId ? s.threads[threadId] : undefined);
-  const project = useApp((s) => (bot.projectId ? s.projects[bot.projectId] : undefined));
-  const model = threadId === bot.mainThreadId ? chatModelFrom(bot, shell, project) : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
-  const change = (selection: ModelSelection) => (threadId && threadId !== bot.mainThreadId
-    ? t3.dispatch({ type: "thread.model-selection.set", threadId, modelSelection: selection })
+  const main = botMainThreadKey(bot);
+  const key = !threadId || threadId === bot.mainThreadId ? main : threadId;
+  const shell = useApp((s) => key ? s.threads[key] : undefined);
+  const project = useApp((s) => (bot.projectId ? s.projects[botScopedKey(bot, bot.projectId)] : undefined));
+  const model = key === main ? chatModelFrom(bot, shell, project) : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
+  const change = (selection: ModelSelection) => (key && key !== main
+    ? threadClient(key).dispatch({ type: "thread.model-selection.set", threadId: threadTarget(key).threadId, modelSelection: selection })
     : setBotModel(bot.slug, selection)).catch((error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
-  return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}><div className="flex min-h-11 items-center rounded-2xl bg-card px-2.5 py-1.5"><QuickModelPicker value={model} onModel={change} /></div></DetailsSection></div>;
+  return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}><div className="flex min-h-11 items-center rounded-2xl bg-card px-2.5 py-1.5"><QuickModelPicker threadId={key} environmentId={bot.activeEnvironmentId ?? bot.environmentId} value={model} onModel={change} /></div></DetailsSection></div>;
 }
 
 /** Which machine hosts this Bot right now, plus native T3 ThreadHandoff ("Move to machine…"). */

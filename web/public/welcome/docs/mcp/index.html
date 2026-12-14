@@ -169,9 +169,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
     <a href="/docs/routines/">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
     <a href="/docs/themes/">Themes &amp; Customizability</a>
     <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
     <a href="/docs/mcp/" aria-current="page">MCP servers: the T3 Code contract</a>
@@ -182,6 +184,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="/docs/troubleshooting/">Troubleshooting</a>
     <a href="/docs/architecture/">Architecture</a>
     <a href="/docs/packaging-decision/">Packaging decision: standalone companion app</a>
+    <a href="/docs/external-memory/">External memory: opt-in retain</a>
   </aside>
 
   <article id="top">
@@ -204,7 +207,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <h2 id="where-servers-live">Where servers live</h2>
 <ul><li><strong>Global (this machine):</strong> <code>settings.mcpServers</code>, keyed by name (<code>^[a-z][a-z0-9_-]{0,47}$</code>; <code>t3-code</code> and <code>t3-code-direct</code> are reserved). Each entry is <code>{ enabled, transport }</code>.<div class="sub-item">• <code>transport</code> is <code>{ type: &quot;stdio&quot;, command, args, env: Variable[] }</code> or <code>{ type: &quot;http&quot;, url, headers: Variable[], oauth?: { clientId, clientSecret? } }</code>. The <code>oauth</code> client is for servers that don&#39;t let a client register itself, such as Google&#39;s (#46510). Only Claude and Codex use it.</div></li><li><strong>Per project (a Bot is a project):</strong> <code>settings.projectSettingsOverrides[projectId].mcpServers</code>. An entry with a <code>transport</code> adds a server to the project, or replaces the global one with the same name. <code>{ enabled }</code> alone switches a global server on or off for the project (#45175, #45362).</li><li><strong>Agent sessions:</strong> each session gets the enabled servers next to T3&#39;s own <code>t3-code</code> server, when it next starts. T3 never edits a provider&#39;s own config. Claude, Codex, Grok, OpenCode and the ACP agents (Antigravity, Kiro) get them. ACP agents that can&#39;t use URL servers get only the command servers. Nothing syncs back from a provider&#39;s own config.</li></ul>
 <h2 id="reading-and-writing">Reading and writing</h2>
-<div class="table-wrap"><table><thead><tr><th>What</th><th>How</th></tr></thead><tbody><tr><td>Read</td><td>WS <code>server.getSettings</code> (and <code>server.getConfig().settings</code>).</td></tr><tr><td>Write global</td><td>WS `server.updateSettings { patch: { mcpServers: { [name]: entry \</td></tr><tr><td>Write per project</td><td>The same RPC with <code>patch.projectSettingsOverrides[projectId]</code>. T3 replaces the project&#39;s whole entry, so Threebot sends back the rest of the entry as it read it.</td></tr><tr><td>Effective list</td><td>WS `tools.list { projectId? \</td></tr><tr><td>Linked machine</td><td>MCP tool <code>t3_mcp_servers_read { environmentId, projectId? }</code>, forwarded by the local T3. Reads only: T3 refuses <code>t3_mcp_server_update</code> from a linked caller.</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>What</th><th>How</th></tr></thead><tbody><tr><td>Read</td><td>WS <code>server.getSettings</code> (and <code>server.getConfig().settings</code>).</td></tr><tr><td>Write global</td><td>WS `server.updateSettings { patch: { mcpServers: { [name]: entry \</td></tr><tr><td>Write per project</td><td>The same RPC with <code>patch.projectSettingsOverrides[projectId]</code>. T3 replaces the project&#39;s whole entry, so Threebot sends back the rest of the entry as it read it, and runs one write per machine and project at a time (<code>server/t3-project-settings.mts</code>), shared by the Bot&#39;s own servers, per-Bot MCP switches and per-Bot skill settings (<a href="/docs/harnesses/#where-a-skill-comes-from">Harnesses</a>).</td></tr><tr><td>Effective list</td><td>WS `tools.list { projectId? \</td></tr><tr><td>Linked machine</td><td>MCP tool <code>t3_mcp_servers_read { environmentId, projectId? }</code>, forwarded by the local T3. Reads only: T3 refuses <code>t3_mcp_server_update</code> from a linked caller.</td></tr></tbody></table></div>
 <h2 id="secrets-are-write-only-38037">Secrets are write-only (#38037)</h2>
 <p>A <code>Variable</code> is <code>{ name, value, sensitive, valueRedacted? }</code>, and an OAuth <code>clientSecret</code> has the same fields. When a <code>sensitive</code> value is saved, T3 moves it into its secret store and keeps it out of settings.json. Every answer shows it as <code>{ value: &quot;&quot;, valueRedacted: true }</code>, and sending that back keeps the stored secret. Secrets are stored under the server&#39;s name, so renaming a server means entering its keys again.</p>
 <p>Threebot&#39;s gateway adds one more layer. The browser sends a new secret as <code>{ secret }</code>, or <code>{ stored: true }</code> to keep the one T3 has. Every answer, from this machine or a linked one, shows a secret only as <code>{ stored }</code>. On a linked machine, a plain value whose name looks like a credential (auth, token, key…) is also shown as <code>{ stored }</code>, unless it only names a variable (<code>${NAME}</code>). An OAuth client secret is always treated as a secret, even when it was saved as plain text. The gateway never logs a request body. When a save that carries a secret fails, the gateway shows a fixed message instead of T3&#39;s, in case T3&#39;s message repeats the secret. Saves go one at a time, because T3 replaces a project&#39;s whole entry.</p>
@@ -239,8 +242,9 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>.</span>
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

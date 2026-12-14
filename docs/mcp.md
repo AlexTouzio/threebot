@@ -30,7 +30,7 @@ One screen for everything a Bot can use, whichever way it connects ([`web/src/co
 |---|---|
 | Read | WS `server.getSettings` (and `server.getConfig().settings`). |
 | Write global | WS `server.updateSettings { patch: { mcpServers: { [name]: entry \| null } } }`. Each entry replaces one server; `null` removes it. Needs `providers:manage`. |
-| Write per project | The same RPC with `patch.projectSettingsOverrides[projectId]`. T3 replaces the project's whole entry, so Threebot sends back the rest of the entry as it read it. |
+| Write per project | The same RPC with `patch.projectSettingsOverrides[projectId]`. T3 replaces the project's whole entry, so Threebot sends back the rest of the entry as it read it, and runs one write per machine and project at a time (`server/t3-project-settings.mts`), shared by the Bot's own servers, per-Bot MCP switches and per-Bot skill settings ([Harnesses](harnesses.md#where-a-skill-comes-from)). |
 | Effective list | WS `tools.list { projectId? \| threadId? }` gives `{ name, summary, definedBy, settingsEnabled, enabled }` for each server. |
 | Linked machine | MCP tool `t3_mcp_servers_read { environmentId, projectId? }`, forwarded by the local T3. Reads only: T3 refuses `t3_mcp_server_update` from a linked caller. |
 

@@ -8,7 +8,7 @@ import { SkillsView } from "./SkillsView";
 import { subagentStatus, threadIdentity } from "../lib/threadFamily";
 import { IconButton, Menu, Pill } from "./ui";
 import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
-import { ComputerScreen, DesktopCard, useBotTabs, useDesktop } from "./Computer";
+import { ComputerThumbnail } from "./Computer";
 import type { Bot } from "../lib/types";
 import { appendPrompt } from "../lib/chatDrafts";
 import { taskForBot } from "../lib/routineAlerts";
@@ -271,49 +271,12 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
             )}
             {tab === "library" && <DetailsLibraryTab bot={bot} />}
             {tab === "instructions" && <DetailsInstructionsTab bot={bot} />}
-            {tab === "computer" && <ComputerTab bot={bot} />}
+            {tab === "computer" && <ComputerThumbnail key={bot.slug} bot={bot} />}
             {tab === "memory" && <DetailsMemoryTab bot={bot} />}
           </div>
         </div>
       )}
       {picker && <AvatarDialog key={bot.slug} bot={bot} onClose={() => setPicker(false)} />}
     </aside>
-  );
-}
-
-function ComputerTab({ bot }: { bot: Bot }) {
-  const desktop = useDesktop();
-  return desktop ? <DesktopCard bot={bot} /> : <BrowserTab bot={bot} />;
-}
-
-function BrowserTab({ bot }: { bot: Bot }) {
-  const t = useT();
-  const threadId = botMainThreadKey(bot);
-  const tabs = useBotTabs(threadId);
-  const tab = tabs?.[tabs.length - 1];
-  const open = () => openDialog({ kind: "computer", slug: bot.slug });
-  return (
-    <div>
-      <button onClick={open} className="block w-full overflow-hidden rounded-2xl border border-line bg-card text-left">
-        {tab && threadId ? (
-          <ComputerScreen threadId={threadId} tabId={tab.tabId} interactive={false} className="pointer-events-none aspect-[16/10] w-full" />
-        ) : (
-          <div className="grid aspect-[16/10] place-items-center text-center text-[13px] text-muted">
-            <div>
-              <Monitor size={22} className="mx-auto mb-2 opacity-60" />
-              {tabs === null ? "Waking up…" : "Computer is asleep"}
-            </div>
-          </div>
-        )}
-      </button>
-      <div className="mt-2 flex items-center px-1 text-[12px] text-muted">
-        <span className="min-w-0 flex-1 truncate">{tab ? tab.title || tab.url : `${bot.name}'s screen`}</span>
-        {tab && (
-          <button onClick={open} className="ml-2 shrink-0 text-fg hover:underline">
-            {t("common.open")}
-          </button>
-        )}
-      </div>
-    </div>
   );
 }

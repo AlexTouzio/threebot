@@ -19,7 +19,7 @@ When T3 Code supports project-scoped MCP settings (`projectSettingsOverrides[pro
 | Pi | `.pi/mcp.json` (project), after project trust | Automatic, written by the gateway |
 | Antigravity | T3's Antigravity profile `mcp_config.json` (host), through the stdio bridge | Automatic, written by the gateway |
 
-All harnesses receive the `bot` server — Vault (`vault_*`), Memory (`memory_search`), Routine Progress (`routine_progress_*`), Local Docs (`threebot_docs`), and Projects (`projects_*` when enabled) — plus `executor` when configured. Memory editing itself needs no MCP tools: the Bot edits its Markdown files, and the snapshot in `AGENTS.md` works in every harness.
+All harnesses receive the `bot` server — Vault (`vault_*`), Memory (`memory_search`), Routine Progress (`routine_progress_*`), Local Docs (`threebot_docs`), Reviewed Drafts (`threebot_propose_message`), and Projects (`projects_*` when enabled) — plus `executor` when configured. Memory editing itself needs no MCP tools: the Bot edits its Markdown files, and the snapshot in `AGENTS.md` works in every harness.
 
 Global provider files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.codex/config.toml`) are not mutated by default; see [SANDBOX.md](SANDBOX.md) for workspace-scoped defaults and `THREEBOT_ALLOW_GLOBAL_CONFIG=1`.
 
@@ -54,6 +54,29 @@ The switch on a **Managed** skill controls Threebot’s copies for this Bot. Tur
 original in `.bot/skills/` or the shared library. Files you added separately stay in place, so a
 same-named skill may still be available. **Read only** identifies copies Threebot leaves alone,
 including skills from your own folders, plugins and the harness itself.
+
+With T3 Code 0.1.14 or newer, you can change inherited skills for a Bot with its own local T3 project.
+**Inherit** follows T3 Code's default. **Disable** blocks the skill in new Codex and Claude sessions.
+**Enable** lifts a T3-wide block for this project. A provider's own settings may still block the skill.
+Running sessions keep their original choices. Threebot only updates that project's
+`disabledSkills` setting. It leaves files, other projects and T3-wide settings alone.
+
+The choice covers matching copies by name. T3 Code merges names without regard to case, but the
+runtimes can require exact spelling. If two copies disagree on spelling or capitalization, the
+row stays read only. Check both the folder name and the name inside `SKILL.md`.
+
+A skill in `.agents/skills` (yours or the Bot's) can be set too, but Codex shares that folder with Pi
+and Antigravity, and T3 hands them no skill setting. The choice reaches only Codex, and Claude when it
+loads a copy with the same name. The row says so, and Pi and Antigravity keep loading the skill.
+
+These rows stay read only, with the reason shown: Claude plugin skills, a copy only Pi or Antigravity
+load (`.pi/…`, `.gemini/…`, Antigravity's own), a name Threebot also manages (use its **Managed**
+switch), a skill whose declared name differs from its folder, a Bot whose project is shared with
+another Bot, adopted from an existing project or placed on another machine, and older T3 Code. If a
+setting was saved before a name's copies changed and its row became read only, the row offers only
+**Inherit**, which clears the setting. Threebot saves skill and MCP changes one at a time for each
+project. If you also edit the same project in T3 Code at the same moment, one save can overwrite
+the other. This builds on the per-Bot effective list and **Managed** switches from #342 by @warhammered.
 
 The shared library is validated exactly like a Bot's own canonical folder (no links, size and depth
 limits, valid slugs). A Bot's own `.bot/skills/<slug>/` always wins over a shared copy of the same

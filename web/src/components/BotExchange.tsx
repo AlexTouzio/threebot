@@ -4,6 +4,8 @@ import { Avatar } from "./Avatar";
 import { DateSep, MessageTime } from "./Cards";
 import { botTextColor } from "../lib/character";
 import { BotBubble } from "./Chat";
+import { HandoffState } from "./HandoffState";
+import { threadTarget } from "../lib/t3";
 import { IconButton, Spinner } from "./ui";
 import { botMainThreadKey, openExchange, retryThread, sendMessage, useApp, watchThread } from "../store";
 import { botExchange, observedPeerStreak } from "../lib/botMessages";
@@ -15,7 +17,10 @@ const ADVISORY_STREAK = 8;
 
 export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
   useLocalCalendar();
-  const data = useApp((s) => s.threadData);
+  const leftKey = botMainThreadKey(bot);
+  const rightKey = botMainThreadKey(other);
+  const left = useApp(s => leftKey ? s.threadData[leftKey] : undefined);
+  const right = useApp(s => rightKey ? s.threadData[rightKey] : undefined);
   const offline = useApp((s) => s.offline);
   const scroller = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -24,22 +29,25 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
   const [error, setError] = useState("");
   const sending = useRef(false);
   useEffect(() => {
-    const cleanups = [bot.mainThreadId, other.mainThreadId].flatMap((id) => id ? [watchThread(id, false)] : []);
+    const cleanups = [leftKey, rightKey].flatMap((id) => id ? [watchThread(id, false)] : []);
     const previousFocus = document.activeElement;
     close.current?.focus();
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !useApp.getState().dialog) openExchange(null); };
     window.addEventListener("keydown", onKey);
     return () => { for (const cleanup of cleanups) cleanup(); window.removeEventListener("keydown", onKey); if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true }); };
-  }, [bot.mainThreadId, other.mainThreadId]);
-  const left = bot.mainThreadId ? data[bot.mainThreadId] : undefined;
-  const right = other.mainThreadId ? data[other.mainThreadId] : undefined;
-  const entries = useMemo(() => botExchange([...Object.values(left?.items ?? {}), ...Object.values(right?.items ?? {})], bot.mainThreadId ?? "", other.mainThreadId ?? ""), [left?.items, right?.items, bot.mainThreadId, other.mainThreadId]);
-  const streak = useMemo(() => observedPeerStreak([...Object.values(left?.items ?? {}), ...Object.values(right?.items ?? {})], bot.mainThreadId ?? "", other.mainThreadId ?? ""), [left?.items, right?.items, bot.mainThreadId, other.mainThreadId]);
+  }, [leftKey, rightKey]);
+  const [entries, streak] = useMemo(() => {
+    // Bare senderThreadId values are local to the machine that emitted them.
+    if (!leftKey || !rightKey || threadTarget(leftKey).environmentId !== threadTarget(rightKey).environmentId) return [[], 0] as const;
+    const items = [...Object.values(left?.items ?? {}), ...Object.values(right?.items ?? {})];
+    const pair = [bot.mainThreadId!, other.mainThreadId!] as const;
+    return [botExchange(items, ...pair), observedPeerStreak(items, ...pair)] as const;
+  }, [leftKey, rightKey, left?.items, right?.items, bot.mainThreadId, other.mainThreadId]);
   // The advisory sits at the end of the transcript, so it scrolls into view the moment it appears.
   const advisory = streak >= ADVISORY_STREAK && !!bot.mainThreadId && !dismissed;
   useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }, [entries.length, advisory]);
   const loaded = left?.loaded && right?.loaded;
-  const failed = [bot.mainThreadId && left?.loadError ? bot.mainThreadId : null, other.mainThreadId && right?.loadError ? other.mainThreadId : null].filter((id): id is string => !!id);
+  const failed = [left?.loadError && leftKey, right?.loadError && rightKey].filter((id): id is string => !!id);
   const loading = !loaded && failed.length === 0;
   const retry = () => { for (const id of failed) retryThread(id); };
   // One send at a time: a second Continue cannot post while the first is in flight.
@@ -88,6 +96,7 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
                 <div className="mb-1.5 ml-3 flex flex-wrap items-baseline gap-x-2 text-[12px]" style={{ color: botTextColor(sender.color) }}>
                   <span>{sender.name}</span>
                   <MessageTime at={entry.at} />
+                  <HandoffState sender={entry.senderThreadId} recipient={(sender === bot ? rightKey : leftKey)!} id={entry.id} />
                 </div>
                 <BotBubble text={entry.text} at={entry.at} />
               </div>

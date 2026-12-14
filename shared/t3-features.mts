@@ -46,7 +46,8 @@ export type T3FeatureSpec = {
 
 export const T3_FEATURES: Readonly<Record<T3FeatureId, T3FeatureSpec>> = {
   providerInstall: { tier: "P0", label: "Install providers from Threebot", methods: ["provider.install.list", "provider.install.start", "provider.install.status"], probe: "provider.install.list", descriptorKey: "providerInstall" },
-  providerAuth: { tier: "P0", label: "Sign in to providers from Threebot", methods: ["provider.auth.start", "provider.auth.respond", "provider.auth.complete", "provider.auth.subscribe", "provider.auth.cancel"], probe: null, descriptorKey: "providerAuth", impliedBy: "providerInstall" },
+  // Not implied by providerInstall: T3 Code 0.1.15 signs in through `provider.auth.*` with no `provider.install.list`.
+  providerAuth: { tier: "P0", label: "Sign in to providers from Threebot", methods: ["provider.auth.start", "provider.auth.respond", "provider.auth.complete", "provider.auth.subscribe", "provider.auth.cancel"], probe: null, descriptorKey: "providerAuth" },
   mcpGateway: { tier: "P0", label: "T3 MCP Gateway", methods: ["mcpGateway.servers", "mcpGateway.serverIcons", "mcpGateway.signIn.start", "mcpGateway.signIn.complete", "mcpGateway.signOut", "server.updateSettings"], probe: "mcpGateway.servers", descriptorKey: "mcpGateway" },
   agentMcpServers: { tier: "P0", label: "Import MCP servers from your agents", methods: ["tools.agentMcpServers"], probe: "tools.agentMcpServers", descriptorKey: "agentMcpServers" },
   agentSessions: { tier: "P0", label: "Import agent sessions", methods: ["agentSessions.scan", "agentSessions.import"], probe: null, descriptorKey: "agentSessions" },

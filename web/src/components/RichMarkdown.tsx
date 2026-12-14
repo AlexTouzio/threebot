@@ -29,11 +29,10 @@ import {
 } from "../lib/streamingMarkdown";
 import { Check, ImageDown, LoaderCircle } from "lucide-react";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
-import { MermaidDiagram } from "./MermaidDiagram";
+import { LazyMermaidDiagram } from "./LazyMermaidDiagram";
 import { CodeBlockPreview, isPreviewableCodeLanguage } from "./CodeBlockPreview";
 import { LazyHtmlRenderDialog } from "./LazyHtmlRenderDialog";
 import { copyTableAsPng } from "../lib/tablePngExport";
-import "./MermaidDiagram.css";
 
 export type RichMarkdownProps = {
   children: string;
@@ -155,7 +154,7 @@ function RichPre(props: ComponentPropsWithoutRef<"pre"> & ExtraProps) {
     const classes: string[] = Array.isArray(rawClasses) ? rawClasses.map(String) : typeof rawClasses === "string" ? rawClasses.split(/\s+/) : [];
     const source = literalCode(code);
     if (classes.includes("math-display")) return <MathMarkup source={source} display />;
-    if (classes.includes("language-mermaid")) return <MermaidDiagram source={source.replace(/\n$/, "")} streaming={streamingMermaid} />;
+    if (classes.includes("language-mermaid")) return <LazyMermaidDiagram source={source.replace(/\n$/, "")} streaming={streamingMermaid} />;
     const langClass = classes.find((cls) => cls.startsWith("language-"));
     const language = langClass ? langClass.slice("language-".length) : null;
     if (language && isPreviewableCodeLanguage(language)) {

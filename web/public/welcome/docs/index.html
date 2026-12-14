@@ -31,7 +31,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.53",
+      "softwareVersion": "0.1.55",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -229,9 +229,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-sep"></div>
     <div class="toc-title">Guides</div>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
     <a href="/docs/routines/">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
     <a href="/docs/themes/">Themes &amp; Customizability</a>
     <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
@@ -242,6 +244,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="/docs/troubleshooting/">Troubleshooting</a>
     <a href="/docs/architecture/">Architecture</a>
     <a href="/docs/packaging-decision/">Packaging decision: standalone companion app</a>
+    <a href="/docs/external-memory/">External memory: opt-in retain</a>
     <div class="toc-sep"></div>
     <a href="/catalog/">Catalog: connectors &amp; templates</a>
     <a href="/roadmap/">Roadmap</a>
@@ -280,14 +283,19 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <div class="guide-group">
         <div class="guide-group-title">Mobile</div>
         <div class="guide-grid">
+          <a class="guide-card" href="/docs/phone-access/">
+            <span class="guide-card-title">Use T3 Code from your phone with a self-hosted Bot</span>
+            <span class="guide-card-summary">Use Threebot to chat with T3 Code Bots, approve actions and get alerts on iPhone or Android while agents run on your own computer.</span>
+            <span class="guide-card-slug">/docs/phone-access/</span>
+          </a>
           <a class="guide-card" href="/docs/mobile-ios/">
             <span class="guide-card-title">Mobile Setup — iOS</span>
-            <span class="guide-card-summary">Install Threebot on your iPhone or iPad as a Home Screen PWA with iOS 16.4+ Web Push notifications, secure remote access over Tailscale or Cloudflare Access, phone MCP OAuth sign-in, and share workflows.</span>
+            <span class="guide-card-summary">Install Threebot on your iPhone or iPad as a Home Screen PWA with iOS 16.4+ Web Push notifications, secure remote access over Tailscale or Cloudflare Access, phone MCP OAuth sign-in, and share workflows. A native iPhone app is also in early beta for testers with a Mac (see Secti…</span>
             <span class="guide-card-slug">/docs/mobile-ios/</span>
           </a>
           <a class="guide-card" href="/docs/mobile-android/">
             <span class="guide-card-title">Mobile Setup — Android</span>
-            <span class="guide-card-summary">Install Threebot as a Chrome WebAPK on Android for native app-drawer integration, rich push notifications with Bot avatars, camera/photo/file attachments, and direct Android Share Sheet support.</span>
+            <span class="guide-card-summary">Install Threebot as a Chrome WebAPK on Android for native app-drawer integration, rich push notifications with Bot avatars, camera/photo/file attachments, and direct Android Share Sheet support. A native Android app is also in early beta for testers (see Section 6). For everyday…</span>
             <span class="guide-card-slug">/docs/mobile-android/</span>
           </a>
         </div>
@@ -299,6 +307,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
             <span class="guide-card-title">Routines</span>
             <span class="guide-card-summary">Automate recurring Bot work on top of T3 Code&#39;s scheduler — with natural-language schedules, quiet (pass) runs, Fallback Model Chains, Zero-Token Gate Scripts, persistent progress notes, and inline editing.</span>
             <span class="guide-card-slug">/docs/routines/</span>
+          </a>
+          <a class="guide-card" href="/docs/github-daily-digest/">
+            <span class="guide-card-title">Schedule a daily GitHub repo digest with a self-hosted Bot</span>
+            <span class="guide-card-summary">Schedule a read-only GitHub digest with Threebot on T3 Code. Get merged PRs, issues, failed checks and releases, with quiet days when nothing changes.</span>
+            <span class="guide-card-slug">/docs/github-daily-digest/</span>
           </a>
         </div>
       </div>
@@ -374,6 +387,16 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
             <span class="guide-card-title">Packaging decision: standalone companion app</span>
             <span class="guide-card-summary">Threebot stays a standalone companion application, not a T3 Code plugin or extension.</span>
             <span class="guide-card-slug">/docs/packaging-decision/</span>
+          </a>
+        </div>
+      </div>
+      <div class="guide-group">
+        <div class="guide-group-title">Guides</div>
+        <div class="guide-grid">
+          <a class="guide-card" href="/docs/external-memory/">
+            <span class="guide-card-title">External memory: opt-in retain</span>
+            <span class="guide-card-summary">Threebot&#39;s own memory is plain Markdown that you and the Bot curate (memory notes are declarative and stay separate). Some people run a memory service next to Threebot — Hindsight, Mem0, Graphiti, Supermemory, or something homegrown — and want finished turns kept there automatic…</span>
+            <span class="guide-card-slug">/docs/external-memory/</span>
           </a>
         </div>
       </div>
@@ -463,7 +486,7 @@ npm start</code></pre>
         <li><strong>Cloudflare Tunnel (one click):</strong> after setting a password, creates a public <code>trycloudflare.com</code> link that works anywhere without a Cloudflare account.</li>
         <li><strong>Custom domain with Google sign-in:</strong> put Threebot behind Cloudflare Access using the <a href="/docs/cloudflare-access/">Cloudflare Access guide</a>.</li>
       </ul>
-      <p>Follow the dedicated mobile guides for <a href="/docs/mobile-ios/">iOS (Safari PWA &amp; iOS 16.4+ Web Push)</a> and <a href="/docs/mobile-android/">Android (Chrome WebAPK &amp; Share Target)</a>.</p>
+      <p>Start with <a href="/docs/phone-access/">Use T3 Code from your phone</a> (QR code, link types, what works from the phone), then follow the dedicated mobile guides for <a href="/docs/mobile-ios/">iOS (Safari PWA &amp; iOS 16.4+ Web Push)</a> and <a href="/docs/mobile-android/">Android (Chrome WebAPK &amp; Share Target)</a>.</p>
     </section>
 
     <section id="features">
@@ -472,7 +495,7 @@ npm start</code></pre>
         <li><strong>Messaging app (PWA):</strong> Built for phones and desktop with push notifications, Share Target, search, voice/file attachments, and <code>@</code> mentions between Bots.</li>
         <li><strong>Always-current local docs &amp; <code>threebot_docs</code> MCP:</strong> Bundled offline Markdown guides at <code>/api/docs</code> and a read-only MCP tool so Bots never guess Threebot setup or troubleshooting steps.</li>
         <li><strong>Persistent Markdown memory &amp; <code>memory_search</code>:</strong> Per-Bot <code>memory/MEMORY.md</code>, topic notes, and shared memory with snapshot budget warnings and ranked search.</li>
-        <li><strong>Routines:</strong> Natural-language schedules, quiet <code>(pass)</code> runs, Fallback Model Chains (up to 6 models / 3 provider families), Zero-Token Gate Scripts, progress notes, and inline editing. See <a href="/docs/routines/">Routines</a>.</li>
+        <li><strong>Routines:</strong> Natural-language schedules, quiet <code>(pass)</code> runs, Fallback Model Chains (up to 6 models / 3 provider families), Zero-Token Gate Scripts, progress notes, and inline editing. See <a href="/docs/routines/">Routines</a>, or start from a worked example: <a href="/docs/github-daily-digest/">a daily GitHub repo digest</a>.</li>
         <li><strong>Themes &amp; customizability:</strong> Open VSX theme browser, VS Code Theme JSON import, 100 KB sanitized custom CSS, typography/density, per-Bot accent tinting, and Match T3 Code theme. See <a href="/docs/themes/">Themes</a>.</li>
         <li><strong>MCP Store, T3 Labs MCP Gateway &amp; Templates:</strong> Curated catalog (<code>swk-tools/threebot-catalog</code>), <code>threebot-template-v2</code> sharing, and importers for MCP configs, sessions, OpenClaw, and Hermes Agent. See <a href="/docs/catalog-templates/">MCP Store &amp; Templates</a>.</li>
         <li><strong>Encrypted Vault &amp; Connected Apps:</strong> AES-256-GCM Vault filled through T3 secure requests, plus Gmail, Calendar, GitHub, Linear, Slack, Notion, and Stripe via <a href="https://executor.sh/" rel="noopener">Executor</a>.</li>
@@ -530,8 +553,9 @@ npm start</code></pre>
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>.</span>
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

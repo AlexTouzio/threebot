@@ -30,6 +30,14 @@ import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
+function composerBlocked(el: HTMLTextAreaElement | null): boolean {
+  if (!el || useApp.getState().dialog || el.closest("[inert]")) return true;
+  for (const modal of el.ownerDocument.querySelectorAll('[data-bot-modal], [aria-modal="true"], dialog[open]')) {
+    if (!modal.contains(el)) return true;
+  }
+  return false;
+}
+
 export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[] }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
@@ -194,8 +202,10 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     }
     setMention(null);
   }, [setText]);
+  const focusRef = useRef(focus);
+  focusRef.current = focus;
   useEffect(() => {
-    focus.onEntry(ta.current);
+    focus.onEntry(ta.current, { blocked: composerBlocked(ta.current) });
   }, [draft, focus]);
   const replying = !!replyTo;
   useEffect(() => {
@@ -218,17 +228,17 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
       if (!el || !restored || el.value.trim() || draft.getSnapshot().attachments.length) return false;
       setText(restored);
       // Phones keep the keyboard down until the user taps, as everywhere else in the composer.
-      if (!mobile) requestAnimationFrame(() => { el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); });
+      if (!mobile) requestAnimationFrame(() => { if (composerBlocked(el)) return; el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); });
       return true;
     };
     return () => { restoreTo.current = null; };
   }, [restoreTo, draft, mobile, setText]);
   useEffect(() => {
-    if (!replying || !ta.current) return;
+    if (!replying || !ta.current || composerBlocked(ta.current)) return;
     // Choosing Reply is the explicit request for the keyboard.
-    focus.onPointerDown(ta.current);
+    focusRef.current.onPointerDown(ta.current);
     ta.current.focus({ preventScroll: true });
-  }, [replying, focus]);
+  }, [replying]);
   useEffect(() => {
     const el = ta.current;
     if (el) {

@@ -1028,6 +1028,8 @@ if (args[0] === "serve") {
   const port = Number(flag("--port") || 4774);
   const baseDir = flag("--base-dir") || process.cwd();
   mkdirSync(baseDir, { recursive: true });
+  // Self-expire well past the test window so cleanup never signals a possibly reused PID.
+  setTimeout(() => process.exit(0), 60_000).unref();
   const srv = http.createServer((_req, res) => { res.writeHead(503); res.end(); });
   srv.listen(port, "127.0.0.1", () => writeFileSync(path.join(baseDir, "started"), String(process.pid)));
   const shutdown = () => { srv.close(() => process.exit(0)); srv.closeAllConnections?.(); };
@@ -1042,7 +1044,6 @@ if (args[0] === "serve") {
   const startedPath = path.join(inflightDir, "t3-data", "started");
   await waitFor(async () => (await readFile(startedPath, "utf8").catch(() => "")).trim() !== "", "In-flight provisioning child did not start");
   const inflightPid = Number((await readFile(startedPath, "utf8")).trim());
-  t.after(() => { try { process.kill(inflightPid, "SIGKILL"); } catch { /* already gone */ } });
 
   mgr.stop();
 

@@ -1,4 +1,5 @@
 import { environmentT3, uuid } from "./t3";
+import { botScopedKey } from "./botThreads";
 import { tagTask } from "./remoteTasks";
 import { validFailureCount } from "./routineAlerts";
 import { useApp } from "../store";
@@ -88,7 +89,7 @@ export function parseRoutineTask(value: unknown): RoutineTask {
 }
 export function routineInput({ task, bot, title, prompt, schedule, commandId }: { task?: ScheduledTask; bot: Bot; title: string; prompt: string; schedule: RoutineSchedule; commandId: string }): RoutineInput {
   const existing = task ? parseRoutineTask(task) : null;
-  const thread = bot.mainThreadId ? useApp.getState().threads[bot.mainThreadId] : undefined;
+  const thread = bot.mainThreadId ? useApp.getState().threads[botScopedKey(bot, bot.mainThreadId)] : undefined;
   const modelSelection = existing?.modelSelection ?? thread?.modelSelection ?? bot.model;
   if (!modelSelection || !bot.projectId) throw new Error("This Bot needs a project and model before creating a routine.");
   // A schedule the routine already runs on is kept as T3 stored it, even when an older T3 accepted a value this form no longer offers.
@@ -195,7 +196,7 @@ export function chatModelFrom(bot: Bot, thread: ThreadShell | undefined, project
 }
 export function chatModelSelection(bot: Bot): ModelSelection | null {
   const state = useApp.getState();
-  return chatModelFrom(bot, bot.mainThreadId ? state.threads[bot.mainThreadId] : undefined, bot.projectId ? state.projects[bot.projectId] : undefined);
+  return chatModelFrom(bot, bot.mainThreadId ? state.threads[botScopedKey(bot, bot.mainThreadId)] : undefined, bot.projectId ? state.projects[botScopedKey(bot, bot.projectId)] : undefined);
 }
 /**
  * Sets the model this routine runs on. T3 models belong to threads, so picking a model for a routine
@@ -213,7 +214,7 @@ export async function setRoutineModel(task: ScheduledTask, bot: Bot, selection: 
     if (sameModel(selection, chatModel)) return null;
     if (!bot.projectId) throw new Error("This Bot needs a T3 project before a routine can have its own conversation.");
     // Keep what the routine could do yesterday: a bound run uses the chat's modes, not the task's snapshot.
-    const chat = bot.mainThreadId ? useApp.getState().threads[bot.mainThreadId] : undefined;
+    const chat = bot.mainThreadId ? useApp.getState().threads[botScopedKey(bot, bot.mainThreadId)] : undefined;
     const runtimeMode = (chat?.runtimeMode as RoutineTask["runtimeMode"] | undefined) ?? existing.runtimeMode;
     const interactionMode = (chat?.interactionMode as RoutineTask["interactionMode"] | undefined) ?? existing.interactionMode;
     // The id marks it as the routine's own conversation, so the chat knows whose runs to report.
@@ -276,7 +277,26 @@ export async function changeRoutineFreshSession(task: ScheduledTask, bot: Bot, f
 }
 export async function changeRoutineEnabled(task: ScheduledTask, enabled: boolean) { const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.setEnabled", { id: task.id, enabled })); return reconcile(parseRoutineTask(result.task), task.environmentId); }
 export async function testRoutine(task: ScheduledTask) { if (task.schedule.type === "webhook") throw new Error("Webhook routines run when their sender calls the private URL."); const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.runNow", { id: task.id })); return reconcile(parseRoutineTask(result.task), task.environmentId); }
-export async function removeRoutine(task: ScheduledTask) { const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.delete", { id: task.id })); if (result.id !== task.id) throw new Error("The server did not confirm deletion"); useApp.setState((s) => ({ tasks: s.tasks.filter((t) => !sameTask(t, task)) })); }
+export async function removeRoutine(task: ScheduledTask) {
+  const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.delete", { id: task.id }));
+  if (result.id !== task.id) throw new Error("The server did not confirm deletion");
+  useApp.setState((s) => ({ tasks: s.tasks.filter((t) => !sameTask(t, task)) }));
+  // This machine's routine may have a chain on the gateway; it goes with the routine.
+  if (!task.environmentId) await forgetRoutineChain(task.id);
+}
+/** Reads the chains this gateway keeps into the store. A failed read keeps what was there. */
+export async function loadRoutineChains() {
+  try { useApp.setState({ routineChains: await (await import("./routineChains")).gatewayRoutineChains() }); } catch { /* The editor keeps the last known chains. */ }
+}
+/** Drops a deleted routine's chain from the gateway and the store. */
+export async function forgetRoutineChain(taskId: string) {
+  await (await import("./routineChains")).deleteGatewayRoutineChain(taskId);
+  useApp.setState((s) => {
+    if (!(taskId in s.routineChains)) return {};
+    const { [taskId]: _gone, ...rest } = s.routineChains;
+    return { routineChains: rest };
+  });
+}
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export function scheduleText(task: Pick<ScheduledTask, "schedule">, zone = "auto") {
   const s = task.schedule;

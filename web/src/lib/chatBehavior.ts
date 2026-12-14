@@ -7,12 +7,16 @@ type ComposerTarget = Pick<HTMLTextAreaElement, "readOnly" | "focus" | "blur">;
 export function composerFocusBehavior(requiresTap: boolean) {
   let state: "idle" | "tapped" | "editing" = "idle";
   return {
-    onEntry(target: ComposerTarget | null) {
+    onEntry(target: ComposerTarget | null, options?: { blocked?: boolean }) {
       state = "idle";
       if (!target) return;
       target.readOnly = requiresTap;
-      if (requiresTap) target.blur();
-      else target.focus();
+      if (requiresTap) {
+        const element = typeof Element !== "undefined" && target instanceof Element ? target : null;
+        if (!element || !element.ownerDocument || element.ownerDocument.activeElement === element) target.blur();
+      } else if (!options?.blocked) {
+        target.focus();
+      }
     },
     onPointerDown(target: ComposerTarget) {
       if (!requiresTap) return;

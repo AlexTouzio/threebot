@@ -160,6 +160,16 @@ input.settings-input { height: 34px; }
 .usage-bar i { display: block; height: 100%; min-width: 3px; border-radius: 2px; background: var(--accent); }
 .usage-bar-warn i { background: var(--usage-warn); }
 .usage-reset { color: var(--fg-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Settings → Models quota rows: the account and window wrap instead of truncating, and the usage details take their own line above the meter when they don't fit beside them. */
+.usage-line-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; row-gap: 2px; font-size: 13px; line-height: 18px; }
+.usage-line-who { display: flex; flex: 1 1 auto; align-items: baseline; gap: 6px; min-width: 0; font-weight: 500; }
+.usage-line-icon { align-self: center; }
+.usage-line-label { min-width: 0; overflow-wrap: anywhere; }
+.usage-line-window { font-weight: 400; color: var(--fg-muted); }
+.usage-line-stats { display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 12px; min-width: 0; max-width: 100%; margin-inline-start: auto; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.usage-line-stats > span { overflow-wrap: anywhere; }
+[data-provider-limits] [data-reset-credit] { height: auto; min-height: 2rem; max-width: 100%; white-space: normal; overflow-wrap: anywhere; padding-block: 0.375rem; }
 .usage-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
 .usage-big { font-size: 26px; font-weight: 400; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .usage-sub { color: var(--fg-muted); margin-top: 4px; font-size: 13.5px; }

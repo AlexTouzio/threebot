@@ -246,7 +246,7 @@ test("actual app build precaches core shell on install and caches optional asset
   const bytes = js.reduce((sum, entry) => sum + gzipSync(app.files.get(decodeURIComponent(entry.url.slice(1)))).length, 0);
   assert.ok(bytes <= 512 * 1024, `Core JavaScript is ${bytes} gzip bytes. Keep it within 512 KiB.`);
   // Views most sessions never open stay out of the core shell and load on first use.
-  for (const view of ["Details", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog"]) {
+  for (const view of ["Details", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog", "MermaidDiagram", "GuestShareDialog"]) {
     const chunks = app.manifest.entries.filter((entry) => new RegExp(`/${view}-[^/]+\\.js$`).test(entry.url));
     assert.equal(chunks.length, 1, `${view} has its own chunk`);
     assert.equal(chunks[0].optional, true, `${view} is optional`);

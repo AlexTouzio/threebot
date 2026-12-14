@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const channels = [];
 globalThis.MessageChannel = class extends MessageChannel { constructor() { super(); channels.push(this); } };
 const window = domWindow(new Window({ url: "https://chat-actions.test/", width: 390, height: 844, settings: { navigation: { disableChildFrameNavigation: true }, enableImageFileLoading: false } }));
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Text", "NodeFilter", "Event", "MouseEvent", "PointerEvent", "KeyboardEvent", "IntersectionObserver", "localStorage", "requestAnimationFrame", "cancelAnimationFrame", "history"]) Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
+for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Text", "NodeFilter", "Event", "MouseEvent", "PointerEvent", "KeyboardEvent", "IntersectionObserver", "localStorage", "requestAnimationFrame", "cancelAnimationFrame", "history", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "MutationObserver", "location", "DOMRect"]) Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,13 +32,19 @@ const bundle = await buildOnce({
     load: (id) => id === "\0chat-actions-tests" ? `
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
-      export { EntryView, AttachmentList } from ${JSON.stringify(chat)};
+      export { ChatActions, EntryView, AttachmentList } from ${JSON.stringify(chat)};
       export { Sidebar } from ${JSON.stringify(`${src}components/Sidebar.tsx`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
+      export { resetT3Features, t3Extensions } from ${JSON.stringify(`${src}lib/t3Extensions.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};
       export { resetAssetCopies } from ${JSON.stringify(`${src}lib/assetCopies.ts`)};
       export { resetCacheForTest } from ${JSON.stringify(`${src}lib/threadCache.ts`)};` : undefined,
-    transform: (code, id) => isModule(id, chat) ? { code: `${code}\nexport { EntryView, AttachmentList };`, map: null } : undefined,
+    transform(code, id) {
+      if (!isModule(id, chat)) return;
+      const guest = 'import("./GuestShareDialog")';
+      const guarded = code.replace(guest, `(globalThis.guestChunkAvailable() ? ${guest} : Promise.reject(new TypeError("Chunk unavailable")))`);
+      return { code: `${guarded}\nexport { ChatActions, EntryView, AttachmentList };`, map: null };
+    },
   }], ssr: { noExternal: true }, build: { ssr: "virtual:chat-actions-tests", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const entry = entryChunk(bundle);
@@ -46,7 +52,7 @@ assert.ok(entry);
 const directory = await mkdtemp(join(tmpdir(), "bot-chat-actions-"));
 const filename = join(directory, "components.mjs");
 await writeFile(filename, entry.code);
-const { createElement: h, act, createRoot, EntryView, AttachmentList, Sidebar, useApp, t3, resetAssetCopies, resetCacheForTest } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, ChatActions, resetT3Features, t3Extensions, EntryView, AttachmentList, Sidebar, useApp, t3, resetAssetCopies, resetCacheForTest } = await import(pathToFileURL(filename).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 
 const bot = { slug: "example", name: "Example", mainThreadId: "main", workspaceRoot: "/workspace/example", shape: "blob", color: "gray" };
@@ -744,4 +750,36 @@ test("a quoted reply chip keeps its visible quote as the accessible name and onl
   assert.equal(legacy.tagName, "P", "a quote without a stored origin is not a button");
   assert.equal(legacy.textContent, "Legacy quote");
   assert.doesNotMatch(host.textContent, /Original message unavailable/, "a non-clickable chip announces nothing");
+});
+
+test("an unavailable guest dialog leaves the chat intact and retries only when reopened", async (t) => {
+  resetT3Features({ guestShare: "supported" });
+  let attempts = 0;
+  globalThis.guestChunkAvailable = () => ++attempts > 1;
+  t.after(() => { delete globalThis.guestChunkAvailable; resetT3Features(); });
+  const shares = mock.method(t3Extensions, "guestShares", async () => ({ supported: true, links: [] }));
+  await act(async () => {
+    root.render(h("div", null, h("textarea", { defaultValue: "Unsent" }),
+      h(ChatActions, { bot, threadId: "main", archived: false, offline: false })));
+  });
+  const draft = host.querySelector("textarea");
+  const openMenu = () => click(host.querySelector(".chat-actions"));
+  await openMenu();
+  assert.equal(attempts, 0);
+  const silence = mock.method(console, "error", () => {});
+  try { await click(button("Share with a guest")); } finally { silence.mock.restore(); }
+  assert.equal(attempts, 1);
+  assert.equal(shares.mock.callCount(), 0);
+  assert.match(useApp.getState().toast, /needs a connection/u);
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+
+  await openMenu();
+  await click(button("Share with a guest"));
+  assert.equal(attempts, 2);
+  assert.deepEqual(shares.mock.calls.map((call) => call.arguments[0]), ["main"]);
+  assert.ok(button("Create link"));
+  assert.equal(host.querySelector("textarea"), draft);
+  assert.equal(draft.value, "Unsent");
+  assert.deepEqual(commands, []);
+  assert.deepEqual(fetches, []);
 });

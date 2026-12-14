@@ -1,6 +1,8 @@
 # Mobile Setup — iOS
 
-Install Threebot on your iPhone or iPad as a Home Screen PWA with iOS 16.4+ Web Push notifications, secure remote access over Tailscale or Cloudflare Access, phone MCP OAuth sign-in, and share workflows.
+Install Threebot on your iPhone or iPad as a Home Screen PWA with iOS 16.4+ Web Push notifications, secure remote access over Tailscale or Cloudflare Access, phone MCP OAuth sign-in, and share workflows. A native iPhone app is also in early beta for testers with a Mac (see [Section 7](#7-native-iphone-app-beta)). For everyday use, start with the Home Screen web app below.
+
+New to using T3 Code from your phone? Start with [Use T3 Code from your phone](phone-access.md) for the short version and how to pick a link.
 
 ## Prerequisites
 
@@ -85,3 +87,71 @@ Because iOS Safari does not yet add `manifest.webmanifest` `share_target` entrie
 - **Swipe to reply:** Swipe a message bubble to quote-reply cleanly on small screens.
 - **Work** shows the number of requests that need you. Tap it in the sidebar to approve tool calls, answer questions or handle secret requests across all Bots.
 - **Memory & Instructions:** On phones, open a Bot's header to reach **Memory**, **Instructions**, **Skills**, and **Routines** from the details sheet.
+
+## 7. Native iPhone App (Beta)
+
+The beta app opens your Threebot gateway in its own window, with the same Bots and web app you use in Safari plus a few native touches. It runs on iPhone with iOS 17 or newer. Most people should stay with the Home Screen web app from Section 1 and try the beta only to help test it.
+
+> **Beta status:** There is no App Store or TestFlight release. CI builds the app for the iOS Simulator on a Mac, not for iPhone hardware. To run it on your own iPhone, build it in Xcode with your own Apple Developer team.
+
+### What the Native App Covers
+
+- **Connect once.** Enter your gateway address. The app checks that it is a Threebot gateway before saving it and accepts only `https://` addresses. If the gateway is offline or Tailscale is off, tap **Use This Address Anyway**. **Change Server…** in Settings switches to another gateway.
+- **Switch Bots.** Tap or swipe the slim handle on the right edge to open the Bot list. It uses your existing sign-in. Your main and pinned Bots come first, and search also finds hidden Bots. Share or copy a Bot's link from the list, or touch and hold its row.
+- **App links.** `threebot://open` opens your gateway and `threebot://open?bot=<slug>` opens a Bot's chat, which is handy in Apple Shortcuts.
+- **Files and media.** **`+`** uses the iOS photo, camera and file pickers. Downloads open the iOS share sheet so you can Save to Files, Save Image or AirDrop. Original files open in a viewer inside the app. Voice input asks for microphone access once, and the camera asks each time.
+- **Stays inside Threebot.** Only your gateway and its sign-in pages open in the app. Other links open in Safari, Mail or Phone. If iOS closes the page to free memory, it reloads by itself.
+
+### What the Home Screen PWA Still Covers (and Fallback)
+
+Keep the Home Screen web app installed next to the beta app. Both use the same gateway and Bots, and the web app still handles the following.
+
+- **Push notifications.** iOS doesn't allow web notifications inside apps like this one, and the beta has no push service of its own. **Settings → Notifications** in the app explains this and has an **Open in Safari** button.
+- **iPad and sharing from other apps.** The beta is iPhone only and doesn't appear in the iOS Share Sheet. Use the Home Screen web app on iPad and the Shortcut from [Section 5](#5-pwa-share-target-on-ios) to share. Widgets and Home Screen quick actions aren't available either.
+- **Google sign-in.** Google and some other providers block sign-in inside apps like this one, for example behind Cloudflare Access. Use Tailscale, a Cloudflare Access one-time PIN, GitHub or a compatible work login, or switch to Safari. Connect Apps sign-ins open in Safari. If one doesn't finish, complete it in Safari or the Home Screen web app.
+- **Quick switch.** Open the right-edge handle, tap the gear icon, then **Open in Safari**.
+
+### Build, Test, and Try on macOS
+
+You need a Mac with Xcode 15.3 or newer (Xcode 16 recommended), an iOS 17+ Simulator runtime and [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.38 or newer (`brew install xcodegen`). Run these from `mobile/ios/`.
+
+```sh
+# Rule tests on the Mac (no Simulator needed)
+swift test --package-path ThreebotCore
+
+# Generate the Xcode project and build an unsigned Debug app for the Simulator
+xcodegen generate
+xcodebuild build -project Threebot.xcodeproj -scheme Threebot -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+```
+
+Debug builds also accept `http://127.0.0.1` and allow Safari's Web Inspector. For a Release build, use `-configuration Release`, which accepts only `https://` gateways.
+
+#### Try the iOS Simulator Build
+
+Use your local build at `build/Build/Products/Debug-iphonesimulator/Threebot.app`, or download one from CI.
+
+1. Open the [Mobile workflow](https://github.com/swk-tools/threebot/actions/workflows/mobile.yml) and pick a recent successful run. Downloading requires a GitHub sign-in, and files are kept for 14 days.
+2. Download the `ios-simulator-debug-app` artifact. Inside is `Threebot-<version>-ios-simulator-debug.zip`.
+3. Unzip that file with `ditto -x -k <zip> .` to get `Threebot.app` with its permissions intact.
+
+This build runs only in the Simulator on a Mac. It cannot be installed on an iPhone.
+
+Start a gateway on your Mac (`npm start` or `threebot up`), or use any `https://` gateway, then install and launch the app.
+
+```sh
+xcrun simctl boot "iPhone 16" 2>/dev/null || true
+open -a Simulator
+xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/Threebot.app
+xcrun simctl launch booted dev.threebot.mobile
+# Enter http://127.0.0.1:3780 in the app, then try an app link
+xcrun simctl openurl booted "threebot://open?bot=<slug>"
+```
+
+For the CI build, replace the path with your unzipped `Threebot.app`. If `iPhone 16` isn't installed, pick a device from `xcrun simctl list devices available`.
+
+#### Run on a Physical iPhone
+
+1. Run `xcodegen generate` in `mobile/ios/` and open `Threebot.xcodeproj` in Xcode.
+2. Select the `Threebot` target, open **Signing & Capabilities** and choose your Apple Developer team. With a personal team you may need to change the bundle identifier.
+3. Connect your iPhone and press **Run**. On a real iPhone the app needs an `https://` gateway address, such as Tailscale or Cloudflare.

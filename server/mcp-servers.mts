@@ -7,6 +7,7 @@ import { McpVerifyError, verifyMcpServer as probeMcpServer, type VerifyServer, t
 import { safeMcpIcon } from "../shared/mcp-icon.mts";
 import { readSignInComplete, readSignInStart } from "../shared/mcp-sign-in.mts";
 import { isT3Timeout } from "./t3rpc.mts";
+import { updateProjectSettingsEntry } from "./t3-project-settings.mts";
 
 /** A value as the app sees it: plain text, or a secret it can only know is there. */
 export type McpValue = string | { stored: boolean };
@@ -345,23 +346,29 @@ const viewProjectServers = (servers: T3Servers = {}) =>
   const saveProject = (projectId: string, name: string, input: McpServerInput | null, environmentId?: string | null) => serial(async () => {
     checkName(name);
     if (!/^[\w:.-]{1,256}$/.test(projectId)) throw failure("Invalid project.");
-    const value = await settings(environmentId);
-    if (!supported(value)) throw failure("This T3 Code can't manage MCP servers. Update T3 Code first.", 409);
-    const current = own(value.projectSettingsOverrides, projectId) ?? {};
-    let entry: T3Entry | null = null;
-    if (input && (input.command !== undefined || input.url !== undefined)) entry = toT3Entry(input, own(current.mcpServers, name));
-    else if (input) {
-      if (input.args !== undefined || input.env !== undefined || input.headers !== undefined || input.oauth !== undefined) throw failure("Give a command or URL, or only enabled to switch the global server.");
-      if (!own(value.mcpServers, name)) throw failure("There's no server by that name to switch.");
-      entry = { enabled: input.enabled !== false };
-    }
-    const servers = { ...(current.mcpServers ?? {}) };
-    if (entry) servers[name] = entry; else delete servers[name];
-    // T3 replaces a project's whole entry, so the rest of it goes back as read (secrets stay redacted, which keeps them).
-    let saved;
-    try { saved = await callRpc(environmentId, "server.updateSettings", { patch: { projectSettingsOverrides: { [projectId]: { ...current, mcpServers: servers } } } }); }
-    catch (error) { throw cleanError(error, secretsIn(input), `T3 Code didn't save ${name}`); }
-    return { supported: true, servers: viewProjectServers(saved?.projectSettingsOverrides?.[projectId]?.mcpServers ?? {}) };
+    // Read and write in one turn for this machine's project, shared with the Bot's own servers and its skill switches.
+    const result = await updateProjectSettingsEntry({
+      call: (environment, tag, payload) => callRpc(environment, tag, payload),
+      environmentId,
+      projectId,
+      writeFailure: (error) => cleanError(error, secretsIn(input), `T3 Code didn't save ${name}`),
+      change: (value, current) => {
+        if (!value) throw failure("T3 Code didn't answer. Try again in a moment.", 503);
+        if (!supported(value)) throw failure("This T3 Code can't manage MCP servers. Update T3 Code first.", 409);
+        let entry: T3Entry | null = null;
+        if (input && (input.command !== undefined || input.url !== undefined)) entry = toT3Entry(input, own(current.mcpServers, name));
+        else if (input) {
+          if (input.args !== undefined || input.env !== undefined || input.headers !== undefined || input.oauth !== undefined) throw failure("Give a command or URL, or only enabled to switch the global server.");
+          if (!own(value.mcpServers, name)) throw failure("There's no server by that name to switch.");
+          entry = { enabled: input.enabled !== false };
+        }
+        const servers = { ...(current.mcpServers ?? {}) };
+        if (entry) servers[name] = entry; else delete servers[name];
+        // T3 replaces a project's whole entry, so the rest of it goes back as read (secrets stay redacted, which keeps them).
+        return { write: true, entry: { ...current, mcpServers: servers } };
+      },
+    });
+    return { supported: true, servers: viewProjectServers(result.saved?.projectSettingsOverrides?.[projectId]?.mcpServers ?? {}) };
   });
 
   /** What a project's (or thread's) sessions get. Null when this T3 Code can't say (`tools.list` is newer). */

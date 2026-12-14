@@ -76,13 +76,21 @@ export function createT3ExtensionRoutes(options: T3ExtensionRoutesOptions) {
   router.get(new RegExp(`^/api/t3/providers/install/${ID}$`), safe(async ({ url, match }) =>
     ({ install: await rpc.providerInstall.status(match![1], url.searchParams.get("provider") ?? "") })));
 
+  // `instanceId` picks the account (T3 provider instance) to sign in; without it the driver's default
+  // instance is used. `local: true` says the browser runs on T3's machine, so the provider's localhost
+  // callback can reach T3; anything else gets the paste-back flow, which works from any device.
   router.post("/api/t3/providers/auth/start", safe(async ({ req }) => {
     const value = await body(req);
     const provider = text(value.provider, "a provider", 60);
     const method = typeof value.method === "string" && /^[a-z-]{1,30}$/.test(value.method) ? value.method : undefined;
-    try { return { supported: true, session: await auth.start(provider, method) }; }
-    catch (error) {
+    const instanceId = typeof value.instanceId === "string" && value.instanceId.trim() ? text(value.instanceId, "an account", 64) : undefined;
+    const methodId = typeof value.methodId === "string" && value.methodId.trim() ? text(value.methodId, "a sign-in method", 128) : undefined;
+    try {
+      return { supported: true, session: await auth.start({ provider, instanceId, method, methodId, callbackMode: value.local === true ? "server" : "client" }) };
+    } catch (error) {
       if (isFeatureUnsupported(error)) return { supported: false, fallback: providerCliFallback(provider) };
+      // T3 has sign-in, but not for this provider (or the account isn't set up there): the manual steps.
+      if ((error as { manualSetup?: unknown }).manualSetup === true) return { supported: false, reason: "provider", message: String((error as Error).message), fallback: providerCliFallback(provider) };
       throw error;
     }
   }));
@@ -91,8 +99,11 @@ export function createT3ExtensionRoutes(options: T3ExtensionRoutesOptions) {
     if (!session) throw bad("That sign-in has ended. Start again.", 404);
     return { session };
   }));
-  router.post(new RegExp(`^/api/t3/providers/auth/${ID}/respond$`), safe(async ({ req, match }) =>
-    ({ session: await auth.respond(match![1], String((await body(req, 16 * 1024)).value ?? "")) })));
+  // `value` (a key, code or terminal line), `values` (named credentials) or `action` (accept/decline the browser step).
+  router.post(new RegExp(`^/api/t3/providers/auth/${ID}/respond$`), safe(async ({ req, match }) => {
+    const value = await body(req, 64 * 1024);
+    return { session: await auth.respond(match![1], { value: value.value ?? (value.values || value.action ? undefined : ""), values: value.values, action: value.action }) };
+  }));
   router.post(new RegExp(`^/api/t3/providers/auth/${ID}/complete$`), safe(async ({ req, match }) => {
     const callbackUrl = (await body(req, 32 * 1024)).callbackUrl;
     return { session: await auth.complete(match![1], typeof callbackUrl === "string" && callbackUrl.trim() ? callbackUrl.trim() : undefined) };

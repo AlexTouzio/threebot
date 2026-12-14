@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { BETA_DEFAULTS, betaSettings, patchBeta, settleBetaDefaults, type BetaSettings, type SavedSettings } from "../beta.mts";
+import { EXTERNAL_MEMORY_DEFAULTS, externalMemorySettings, type ExternalMemorySettings } from "../../shared/external-memory.mts";
 import { normalizeBotBudget, type BotBudgetConfig, type BotSpendBudget } from "../bot-budget.mts";
 import type { CodingWork } from "../bot-template.mts";
 import { accountsFromBuckets, usageDays } from "../bot-usage.mts";
@@ -53,6 +54,8 @@ export type GatewaySettings = {
   updateChannel: ReleaseChannel;
   budgets: BotBudgetConfig | null;
   showToolActivity: boolean;
+  /** Opt-in external memory retain; `provider: "none"` is off, which is the default. */
+  externalMemory: ExternalMemorySettings;
   [key: string]: unknown;
 };
 
@@ -152,6 +155,7 @@ export function createSettingsStore({
     updateChannel: defaultUpdateChannel,
     budgets: null,
     showToolActivity: false,
+    externalMemory: { ...EXTERNAL_MEMORY_DEFAULTS },
   };
 
   let cachedUpdateChannel: ReleaseChannel = defaultUpdateChannel;
@@ -184,6 +188,7 @@ export function createSettingsStore({
       budgets: raw.budgets && typeof raw.budgets === "object" && !Array.isArray(raw.budgets)
         ? (raw.budgets as BotBudgetConfig)
         : null,
+      externalMemory: externalMemorySettings(raw.externalMemory),
     };
   }
 
@@ -456,6 +461,8 @@ export function createSettingsRoutes({
         }
       }
       if ("budgets" in patch) next.budgets = normalizeBudgetsPatch(patch.budgets);
+      // External memory has its own route: it validates the provider and restarts the retain worker.
+      if ("externalMemory" in patch) return send(res, 400, { error: "Change external memory in the Memory tab." });
       if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
       if ("starReminderDismissed" in patch && typeof patch.starReminderDismissed !== "boolean") return send(res, 400, { error: "starReminderDismissed must be true or false" });
       if ("showToolActivity" in patch && typeof patch.showToolActivity !== "boolean") return send(res, 400, { error: "showToolActivity must be true or false" });

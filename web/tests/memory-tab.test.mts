@@ -26,13 +26,14 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { MemoryTab } from ${JSON.stringify(`${src}components/Memory.tsx`)};
-      export { useApp } from ${JSON.stringify(`${src}store.ts`)};` : undefined }],
+      export { useApp } from ${JSON.stringify(`${src}store.ts`)};
+      export { environmentT3, t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:memory-tab-tests", write: false },
 });
 const testDir = await mkdtemp(join(tmpdir(), "bot-memory-tab-"));
 const testEntry = join(testDir, "components.mjs");
 await writeFile(testEntry, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, MemoryTab, useApp } = await import(pathToFileURL(testEntry).href);
+const { createElement: h, act, createRoot, MemoryTab, useApp, environmentT3, t3 } = await import(pathToFileURL(testEntry).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(testDir, { recursive: true }); });
 
 const bot = { slug: "alpha", name: "Alpha", mainThreadId: "t-alpha" };
@@ -63,6 +64,10 @@ beforeEach(() => {
       disk[body.scope] = body.text;
       return new Response(JSON.stringify({ ok: true, revision: revision(body.text) }), { status: 200 });
     }
+    if (/^\/api\/memory\/external/u.test(String(url))) return new Response(JSON.stringify({
+      settings: { provider: "none", endpoint: "", tool: "", textArgument: "content", namespaceArgument: null, credentialId: null, timeoutMs: 5000 },
+      credentials: [], bot: { slug: "alpha", name: "Alpha", enabled: false, autoRetain: true, namespace: "bot:alpha" }, enabledBots: [],
+    }), { status: 200 });
     assert.match(String(url), /^\/api\/memory\?slug=alpha$/u);
     return new Response(JSON.stringify({
       bot: { path: "memory/MEMORY.md", text: disk.bot, revision: revision(disk.bot), snapshot: measureMemorySnapshot(disk.bot, "bot") },
@@ -285,6 +290,71 @@ test("the tidy model row keeps its own conversation and shows the chosen model",
   assert.match(host.textContent ?? "", /Tidy model/u);
   assert.match(host.textContent ?? "", /Runs in its own conversation on this model/u);
   assert.match(host.textContent ?? "", /tidy-model/u);
+});
+
+test("a linked machine's tidy routine: the picker lists that machine's accounts only, and the change is written there", async () => {
+  // End to end through a real caller: Memory tab -> ModelPicker -> provider data -> setRoutineModel.
+  const opus = { slug: "claude-opus-5-5", name: "Claude Opus 5.5" };
+  const sonnet = { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" };
+  const localClaude = { instanceId: "claude-local", driver: "claudeAgent", displayName: "Claude (Local)", enabled: true, status: "ready", models: [opus, sonnet] };
+  const task = {
+    id: "tidy-r", environmentId: "remote-mac", title: "Tidy memory", prompt: "Tidy.", projectId: "p-alpha", enabled: true, threadId: "t-tidy",
+    schedule: { type: "fixed_time", timeOfDay: "03:30" }, workspaceStrategy: { type: "root" }, runtimeMode: "full-access", interactionMode: "default", runCount: 0,
+    modelSelection: { instanceId: "remote-claude", model: opus.slug },
+  };
+  const memoryFetch = globalThis.fetch;
+  // The linked machine's own reachability check is not under test.
+  globalThis.fetch = (async (url: string, init?: RequestInit) => String(url).startsWith("/t3/") ? new Response("{}", { status: 404 }) : memoryFetch(url, init)) as typeof fetch;
+  const local: string[] = [];
+  const remoteCalls: Array<[string, Record<string, unknown>]> = [];
+  const saved = { call: t3.call, dispatch: t3.dispatch, stream: t3.stream };
+  t3.call = (async (tag: string) => { local.push(tag); throw new Error("local T3 must not be asked"); }) as typeof t3.call;
+  t3.dispatch = (async (command: { type: string }) => { local.push(command.type); throw new Error("local T3 must not be written"); }) as typeof t3.dispatch;
+  t3.stream = ((tag: string) => { local.push(tag); return { cancel() {}, done: new Promise(() => {}), live: () => true }; }) as typeof t3.stream;
+  const remote = environmentT3("remote-mac");
+  remote.call = (async (tag: string, payload: Record<string, unknown> = {}) => {
+    remoteCalls.push([tag, payload]);
+    if (tag === "server.getConfig") return {
+      providers: [
+        { instanceId: "remote-claude", driver: "claudeAgent", displayName: "Claude (Mac Studio)", enabled: true, status: "ready", models: [opus, sonnet] },
+        { instanceId: "remote-codex", driver: "codex", displayName: "Codex (Mac Studio)", enabled: true, status: "unavailable", auth: { status: "unauthenticated" }, models: [] },
+      ],
+      settings: {},
+    };
+    if (tag === "scheduledTasks.upsert") return { task: { ...task, ...payload } };
+    return {};
+  }) as typeof remote.call;
+  remote.stream = (() => ({ cancel() {}, done: new Promise(() => {}), live: () => true })) as typeof remote.stream;
+  remote.dispatch = (async (command: Record<string, unknown>) => { remoteCalls.push(["dispatch", command]); return { sequence: 1 }; }) as typeof remote.dispatch;
+  try {
+    await act(async () => useApp.setState({ tasks: [task], threads: {}, providers: [localClaude], allProviders: [localClaude], machines: null, toast: null }));
+    await act(async () => root.render(h(MemoryTab, { bot: { ...bot, projectId: "p-alpha", environmentId: "remote-mac", memoryTidyRoutineId: "tidy-r" } })));
+    await settle();
+    // The row names the routine's model from its own machine (watched while the tab is open).
+    assert.match(host.textContent ?? "", /Opus 5\.5/u);
+    assert.doesNotMatch(host.textContent ?? "", /claude-opus-5-5/u, "not a bare slug");
+    await click(host.querySelector(".model-trigger") ?? undefined);
+    const text = document.body.textContent ?? "";
+    assert.match(text, /Claude \(Mac Studio\)/u);
+    assert.doesNotMatch(text, /Claude \(Local\)/u, "no local accounts on a linked machine's routine");
+    assert.doesNotMatch(text, /Add provider/u, "no local sign-in or provider writes from here");
+    const row = [...document.querySelectorAll(".model-row")].find((candidate) => candidate.textContent?.includes("Claude Sonnet 4.5"));
+    await click(row);
+    await settle();
+    const sonnetPick = { instanceId: "remote-claude", model: sonnet.slug };
+    const dispatched = remoteCalls.find(([tag]) => tag === "dispatch")?.[1];
+    assert.equal(dispatched?.type, "thread.model-selection.set");
+    assert.equal(dispatched?.threadId, "t-tidy", "the remote client gets the raw thread id");
+    const { instanceId, model } = dispatched?.modelSelection as { instanceId: string; model: string };
+    assert.deepEqual({ instanceId, model }, sonnetPick);
+    const upsert = remoteCalls.find(([tag]) => tag === "scheduledTasks.upsert")?.[1];
+    assert.equal((upsert?.modelSelection as { model?: string })?.model, sonnet.slug);
+    assert.deepEqual(local, [], "nothing reached this machine's T3");
+    assert.match(useApp.getState().toast ?? "", /^Tidy runs on (Claude )?Sonnet 4\.5\.$/u, "named from the linked machine's accounts");
+  } finally {
+    Object.assign(t3, saved);
+    globalThis.fetch = memoryFetch;
+  }
 });
 
 test("each file says how much of it a new session loads, above its content", async () => {

@@ -83,7 +83,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.49",
+      "softwareVersion": "0.1.55",
       "codeRepository": "https://github.com/swk-tools/threebot",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -221,14 +221,14 @@ API_SERVER_HOST=0.0.0.0</code></pre>
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent MIT-licensed project (built on <a href="https://t3.codes/" rel="noopener">T3 Code</a>, with standalone Hermes gateway support in <a href="https://github.com/swk-tools/threebot/pull/316" rel="noopener">#316</a>), and isn't affiliated with its team or with Nous Research.</span>
+  <span>Threebot is an independent MIT-licensed project (built on <a href="https://t3.codes/" rel="noopener">T3 Code</a>, with standalone Hermes gateway support in <a href="https://github.com/swk-tools/threebot/pull/316" rel="noopener">#316</a>), and isn't affiliated with its team or with Nous Research. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
 
 <script>
 // Copy buttons: shown only when the clipboard can be reached; the text stays selectable without them.
 const copyFrom = (button, code, label) => async () => {
-  try { await navigator.clipboard.writeText(code.textContent); button.textContent = "Copied"; button.classList.add("done"); }
+  try { await navigator.clipboard.writeText(code.textContent); button.textContent = "Copied"; button.classList.add("done"); if (/install\.(sh|ps1)|git clone [^\n]*swk-tools\/threebot/.test(code.textContent)) window.threebotCount?.("install_copy"); }
   catch { getSelection().selectAllChildren(code); button.textContent = "Press Ctrl+C"; }
   setTimeout(() => { button.textContent = label; button.classList.remove("done"); }, 1800);
 };
@@ -247,5 +247,6 @@ if (navigator.clipboard) {
   }
 }
 </script>
+<script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

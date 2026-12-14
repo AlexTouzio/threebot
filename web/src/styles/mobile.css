@@ -67,6 +67,7 @@
   .chat-header .chat-header-actions { position: static; margin-left: auto; flex-shrink: 0; }
   .chat-title-text { font-size: 17px; }
   .chat-header .chat-actions { width: 44px; height: 44px; border: 1px solid var(--border-strong); background: var(--bg-elevated); }
+  .chat-header .computer-return { width: 44px; height: 44px; }
   .chat-messages { padding: 82px 16px 24px; }
   .chat-view .bubble { font-size: 17px; line-height: 25px; padding: 10px 14px; border-radius: 21px; max-width: 90%; }
   .chat-view .stack-left { gap: 7px; }
@@ -143,7 +144,7 @@
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .bot-details { width: 100% !important; } }
 
-@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .usage-legend { grid-template-columns: minmax(0, 1fr); } .usage-prov { grid-template-columns: 26px minmax(0, 1fr) 44px; } .usage-prov .usage-bar { grid-column: 2 / 4; grid-row: 2; } }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .usage-legend { grid-template-columns: minmax(0, 1fr); } .usage-prov { grid-template-columns: 26px minmax(0, 1fr) 44px; } .usage-prov .usage-bar { grid-column: 2 / 4; grid-row: 2; } .usage-prov .usage-name { white-space: normal; flex-wrap: wrap; } .usage-prov .usage-name-text { overflow-wrap: anywhere; } .usage-prov .usage-reset { white-space: normal; } }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   /* The search and Refresh share one row: the field takes what is left, both stay 44px tall. */

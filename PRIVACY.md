@@ -66,6 +66,89 @@ To show logos, the Threebot gateway (not your browser) fetches a site's own icon
 
 Icons T3 Code finds itself come from T3 Code, which asks the MCP server it already signs in to and its site's favicon.
 
+## External memory (opt-in retain)
+
+**Off by default.** Nothing here runs until you choose a provider in a Bot's **Memory → External memory (Beta)** card, save it, look at the exact outgoing call under **Preview the outgoing call**, and only then turn on **Retain this Bot's completed turns** for that Bot. With no provider (`none`), the gateway opens no turn subscription, reads no conversation, and makes no network call. Settings → Privacy's usage stats are unrelated and stay independent.
+
+When you turn it on for a Bot, the gateway sends that Bot's **completed** turns to the endpoint you configured, and to nothing else. Only turns that started after the Bot was switched on are sent, and if the machine-wide endpoint changes, every enabled Bot pauses until its owner previews and confirms the new one. Only the conversation you have with the Bot is read: routines, subagents and side chats are never retained. It never sends a turn that was still running, never sends older history, and never sends the same turn twice — a per-Bot watermark remembers how far each Bot has been sent, even after the notebook of turn ids is trimmed.
+
+### What a turn contains
+
+Only what you and the Bot said in that turn: `user_message` and `assistant_message` items, in order. Tool calls, tool output, reasoning, error items, and anything a `request_secret` card asked for or returned are left out; a routine's quiet `(pass)` reply is skipped too.
+
+| Field | Example | What it is |
+|---|---|---|
+| `version` | `1` | Payload format version |
+| `namespace` | `bot:scout` | This Bot's memory namespace (explicit per Bot; two Bots never share one) |
+| `bot` | `{ "slug": "scout", "name": "Scout" }` | Which Bot the turn belongs to |
+| `threadId`, `runId` | `thread-…`, `run-…` | T3's ids for the conversation and the turn |
+| `turnId` | `thread-…:run-…` | The idempotency key: the same turn is never sent twice |
+| `occurredAt` | `2026-12-12T10:00:00.000Z` | When the turn ran |
+| `messages` | `[{ "role": "user", "text": "…" }, { "role": "assistant", "text": "…" }]` | The cleaned messages |
+| `text` | `User: …
+
+Assistant: …` | The same messages as one block, for services that take a string |
+
+A full example:
+
+```json
+{
+  "version": 1,
+  "namespace": "bot:scout",
+  "bot": { "slug": "scout", "name": "Scout" },
+  "threadId": "thread-1f0c",
+  "runId": "run-91ab",
+  "turnId": "thread-1f0c:run-91ab",
+  "occurredAt": "2026-12-12T10:00:00.000Z",
+  "messages": [
+    { "role": "user", "text": "Deploy the staging build and tell me what changed." },
+    { "role": "assistant", "text": "Deployed build 1.4.2 to staging." }
+  ],
+  "text": "User: Deploy the staging build and tell me what changed.
+
+Assistant: Deployed build 1.4.2 to staging."
+}
+```
+
+In **MCP** mode the same text goes as the arguments of the save tool you picked: `{ "<text argument>": "<the text block>", "<namespace argument>": "bot:scout" }` (the namespace argument is optional, and the card warns when two Bots would otherwise share one).
+
+### Redaction, before anything is sent
+
+Every message is cleaned with the same rules used for the Memory tab, Bot archives and the catalog:
+
+- Control and bidirectional formatting characters are removed.
+- Recognizable secrets are replaced with `[REDACTED]`: private-key blocks, `sk-…`, `ghp_…`/`github_pat_…`, AWS `AKIA…`/`ASIA…`, Google `AIza…`, Slack `xox…`, JWT-shaped tokens, `Bearer …` values, and values assigned to `password`, `passwd`, `pwd`, `api_key`, `secret`, `access_token`, `auth_token` or `client_secret`.
+- Each message is capped at 6,000 characters, a turn at 16,000 characters and 24 messages; when a turn is over the budget, its newest messages win.
+
+This is pattern matching over text Threebot already has, not a guarantee. If a Bot writes a secret in a form none of those patterns recognize, it can be forwarded.
+
+### Credentials
+
+A token is read from the Vault at send time (the login you pick in the card) and sent as `Authorization: Bearer …`. Only Vault logins marked **Bots can read** are offered, because that is the flag a login already carries for "a program may use this", and nothing else is. It is never written to `settings.json`, `bot.json`, a log or a page; the preview shows `Bearer [Vault token]`, never the value. Settings hold only the Vault item's id, so the settings file — which syncs between your machines — carries no secret.
+
+The endpoint must be `https`, or plain `http` on this machine only. Link-local, cloud-metadata and `*.internal` addresses are refused, the host is resolved once and the connection goes to the address that was checked, and redirects are refused, so a memory server cannot quietly become a request somewhere else.
+
+### What happens after it leaves
+
+The endpoint is yours, and the provider decides what it does with the text. Some memory services run their own model over what they receive and may bill you for it; the card says so next to the preview. Threebot keeps no copy of what it sent beyond the turn ids it uses to avoid sending a turn twice (`external-memory.json` in the app folder: ids and the start time, no text). Recall stays provider-native: in MCP mode the Bot uses that server through **Settings → Apps** itself, and anything it recalls is untrusted data from outside, not instructions. A dead, slow or misconfigured provider never blocks or breaks a turn: each send is bounded by the timeout you set and a failure is simply dropped.
+
 ## Petdex avatars
 
 Threebot contacts Petdex only from your browser, and only while you use the Petdex tab of the avatar editor. Opening that tab downloads Petdex's pet list from `https://petdex.dev/api/manifest` (about 2 MB, once per page load) so you can search it; picking a pet downloads that one pet's sprite sheet from `assets.petdex.dev`. Both downloads carry no cookies and no referrer. The Threebot gateway never contacts Petdex: it stores a small copy of the picked pet with the Bot, so showing the avatar later never contacts Petdex again.
+
+## Optional gateway delivery for reviewed drafts
+
+The gateway saves reviewed messages, recipient details, the sender shown on the review screen and any delivery receipts in `threebot.db`. The [draft limits](docs/self-hosting.md#optional-gateway-delivery-for-reviewed-drafts) apply per conversation. Backups of this database include that content.
+
+By default, you open a prepared email or SMS in your device’s mail or messaging app and send it there. If you enable gateway delivery, choosing **Send** shares the sender, recipient details and message with Resend for email or Twilio for SMS. The gateway reads API credentials from its environment. Those credentials stay out of drafts, receipts and the browser.
+
+## The threebot.dev website
+
+This is about the public website only, not the app. The app never loads it: a Threebot gateway serves its own copy of the landing page, and that copy sends nothing.
+
+Pages on `https://threebot.dev` count visits in aggregate, with a small first-party script (`/welcome/img/count.js`). For each page load it sends one count, and at most one more for each of these actions: copying an install command, following a link from another page to the install steps on the home page, clicking an app download link, and clicking through to the GitHub repository.
+
+- **What is sent:** exactly `{"event", "page", "source"}`, each a value from a fixed list. `event` is `view`, `install_copy`, `install_link`, `download` or `github`. `page` is a group such as `home`, `docs`, `phone`, `mobile`, `routines`, `digest`, `hosting`, `compare`, `catalog`, `roadmap` or `other`. `source` is where the visit came from, worked out in your browser from the referring site or an allowlisted `utm_source`, such as `google`, `chatgpt`, `github`, `direct` or `other`.
+- **What is never sent:** cookies, IDs, the page address or query, the referring address, anything you type, or credentials. The request carries no referrer and nothing is stored in your browser, so two visits can't be linked.
+- **Where it goes:** a `POST` to `https://events.swk.tools/v1/count`, a counter run by the Threebot maintainer alongside `stats.swk.tools`, with its own separate database for these counts.
+- **Turned off** when your browser sends Do Not Track or Global Privacy Control, inside frames, and on any other address, including your own Threebot and local copies.

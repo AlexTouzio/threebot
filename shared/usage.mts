@@ -57,6 +57,22 @@ export function isUsageWarning(percent: number | null | undefined): boolean {
   return typeof percent === "number" && Number.isFinite(percent) && percent >= USAGE_WARN_PERCENT;
 }
 
+/** Meter state: `exhausted` only once the window is really at 100%, so the warning always matches the shown percentage. */
+export type UsageLevel = "ok" | "warning" | "exhausted";
+
+export function usageLevel(percent: number | null | undefined): UsageLevel {
+  if (typeof percent !== "number" || !Number.isFinite(percent)) return "ok";
+  if (percent >= 100) return "exhausted";
+  return isUsageWarning(percent) ? "warning" : "ok";
+}
+
+/** Whole percent to show: rounded, but a window that isn't used up never reads 100%. */
+export function usageDisplayPercent(percent: number | null | undefined): number {
+  if (typeof percent !== "number" || !Number.isFinite(percent) || percent <= 0) return 0;
+  if (percent >= 100) return 100;
+  return Math.min(99, Math.round(percent));
+}
+
 export const USAGE_LAB_ORDER: readonly UsageLabId[] = ["anthropic", "google", "openai", "xai", "other"];
 
 export const USAGE_LABS: Readonly<Record<UsageLabId, UsageLabMeta>> = {
@@ -253,6 +269,10 @@ export type ProviderLimitGroupRow = {
 
 export type ProviderLimitGroup = {
   title: string;
+  /** Which card this is, so the page can label it in the reader's language. */
+  kind?: "session" | "weekly" | "provider";
+  /** The account a per-provider card belongs to. */
+  providerName?: string;
   rows: ProviderLimitGroupRow[];
 };
 
@@ -304,28 +324,42 @@ export function formatTokens(n: number): string {
   return `${Math.round(safe)}`;
 }
 
-/** The native reset wording: the time left, in its largest whole unit. */
-export function resetsIn(iso: string, now = Date.now()): string {
+export type CountdownUnit = "day" | "hour" | "minute";
+export type CountdownPart = { value: number; unit: CountdownUnit };
+
+/** The time left in its largest whole unit, or `null` once it is due. */
+export function resetsInPart(iso: string, now = Date.now()): CountdownPart | null {
   const minutes = Math.ceil((Date.parse(iso) - now) / 60_000);
-  if (!Number.isFinite(minutes) || minutes <= 0) return "Resets soon";
-  const [count, unit] = minutes >= 2880
-    ? [Math.round(minutes / 1440), "day"]
-    : minutes >= 90
-      ? [Math.round(minutes / 60), "hour"]
-      : [minutes, "minute"];
-  return `Resets in ${count} ${unit}${count === 1 ? "" : "s"}`;
+  if (!Number.isFinite(minutes) || minutes <= 0) return null;
+  if (minutes >= 2880) return { value: Math.round(minutes / 1440), unit: "day" };
+  if (minutes >= 90) return { value: Math.round(minutes / 60), unit: "hour" };
+  return { value: minutes, unit: "minute" };
 }
 
-/** Compact countdown: "2d 4h", "3h 12m", "8m", "now". */
-export function formatCountdown(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "now";
+/** The native reset wording: the time left, in its largest whole unit. */
+export function resetsIn(iso: string, now = Date.now()): string {
+  const part = resetsInPart(iso, now);
+  if (!part) return "Resets soon";
+  return `Resets in ${part.value} ${part.unit}${part.value === 1 ? "" : "s"}`;
+}
+
+/** Compact countdown parts: [2 day, 4 hour], [3 hour, 12 minute], [8 minute]; empty once due. */
+export function countdownParts(ms: number): CountdownPart[] {
+  if (!Number.isFinite(ms) || ms <= 0) return [];
   const minutes = Math.ceil(ms / 60_000);
   const days = Math.floor(minutes / 1440);
   const hours = Math.floor((minutes % 1440) / 60);
   const rest = minutes % 60;
-  if (days) return `${days}d ${hours}h`;
-  if (hours) return `${hours}h ${rest}m`;
-  return `${rest}m`;
+  if (days) return [{ value: days, unit: "day" }, { value: hours, unit: "hour" }];
+  if (hours) return [{ value: hours, unit: "hour" }, { value: rest, unit: "minute" }];
+  return [{ value: rest, unit: "minute" }];
+}
+
+/** Compact countdown: "2d 4h", "3h 12m", "8m", "now". */
+export function formatCountdown(ms: number): string {
+  const parts = countdownParts(ms);
+  if (!parts.length) return "now";
+  return parts.map((part) => `${part.value}${part.unit[0]}`).join(" ");
 }
 
 /** Infer a canonical T3 driver icon key when a flat usage-limits payload omits `driver`. */
@@ -856,8 +890,8 @@ export function groupProviderLimits(providers: readonly ParsedProviderLimit[]): 
   }
 
   const cards: ProviderLimitGroup[] = [];
-  if (session.length) cards.push({ title: "Session limits", rows: session });
-  if (weekly.length) cards.push({ title: "Weekly limits", rows: weekly });
-  for (const [providerName, rows] of others) cards.push({ title: `${providerName} limits`, rows });
+  if (session.length) cards.push({ title: "Session limits", kind: "session", rows: session });
+  if (weekly.length) cards.push({ title: "Weekly limits", kind: "weekly", rows: weekly });
+  for (const [providerName, rows] of others) cards.push({ title: `${providerName} limits`, kind: "provider", providerName, rows });
   return cards;
 }

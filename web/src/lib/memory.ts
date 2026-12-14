@@ -38,3 +38,49 @@ export const memoryApi = {
     return result.body;
   },
 };
+
+/** External memory retain, as the Memory tab sees it: the provider settings, this Bot's switch, and the exact call. */
+export type ExternalMemorySettings = import("../../../shared/external-memory.mts").ExternalMemorySettings;
+export type ExternalMemoryPreview = {
+  transport: "http-webhook" | "mcp";
+  method: "POST";
+  url: string;
+  headers: Record<string, string>;
+  tool?: string;
+  arguments?: Record<string, string>;
+  body?: unknown;
+  note: string;
+};
+export type ExternalMemoryBotState = {
+  slug: string; name: string; enabled: boolean; autoRetain: boolean; namespace: string;
+  /** False once the machine-wide destination changed since this Bot's owner confirmed it (paused). */
+  approved: boolean;
+};
+export type ExternalMemoryState = {
+  settings: ExternalMemorySettings;
+  /** The endpoint keeps each Bot apart in its own path, so no namespace argument is needed. */
+  carriesNamespace?: boolean;
+  credentials: { id: string; title: string }[];
+  bot: ExternalMemoryBotState | null;
+  enabledBots: { slug: string; namespace: string }[];
+};
+export type RetainTool = { name: string; description: string; arguments: { name: string; type: string; required: boolean }[] };
+
+async function externalMemoryRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, { ...init, headers: init.body ? { "content-type": "application/json" } : undefined, cache: "no-store" });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(body?.error ?? body?.message ?? `HTTP ${res.status}`), { status: res.status });
+  return body as T;
+}
+
+export const externalMemoryApi = {
+  get: (slug: string) => externalMemoryRequest<ExternalMemoryState>(`/api/memory/external?slug=${encodeURIComponent(slug)}`),
+  save: (settings: ExternalMemorySettings) =>
+    externalMemoryRequest<{ settings: ExternalMemorySettings }>("/api/memory/external", { method: "PUT", body: JSON.stringify({ settings }) }).then((body) => body.settings),
+  /** The call itself, plus the identifier a confirmation must quote back. */
+  preview: (slug: string) => externalMemoryRequest<{ preview: ExternalMemoryPreview; confirmation: string }>("/api/memory/external/preview", { method: "POST", body: JSON.stringify({ slug }) }),
+  /** Discovery reads the endpoint named in the saved settings: a token never goes to a URL from the page. */
+  tools: () => externalMemoryRequest<{ tools: RetainTool[]; suggestion: { tool: string; textArgument: string } | null }>("/api/memory/external/tools"),
+  setBot: (slug: string, input: { enabled: boolean; namespace?: string; autoRetain?: boolean; confirm?: boolean; confirmation?: string }) =>
+    externalMemoryRequest<{ bot: ExternalMemoryBotState }>(`/api/bots/${encodeURIComponent(slug)}/external-memory`, { method: "PUT", body: JSON.stringify(input) }).then((body) => body.bot),
+};

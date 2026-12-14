@@ -37,6 +37,7 @@ import { INSTRUCTION_LIMITS, sanitizeInstructions, saveInstructions } from "./in
 import { pairedRoutesFile, readRoutes } from "./machines.mts";
 import { createMcpIcons } from "./mcp-icons.mts";
 import { createMcpServers } from "./mcp-servers.mts";
+import { aliasLocalEnvironment } from "./t3-project-settings.mts";
 import { createMcpTokenBroker } from "./mcp-token-broker.mts";
 import { listMemoryNotes, readMemoryFiles, readMemoryNote } from "./memory.mts";
 import { commitProposalToMemory, createMemoryGuardRoutes, createPendingMemoryStore } from "./memory-guard.mts";
@@ -53,6 +54,10 @@ import { sameOriginRequest } from "./request-origin.mts";
 import { createRooms } from "./rooms.mts";
 import { createRoutineAlertRoutes, createRoutinePrefs } from "./routine-alerts.mts";
 import { createRoutineHistoryRoutes } from "./routine-history.mts";
+import { createRoutineFallbackRoutes, createRoutineFallbacks } from "./routine-fallbacks.mts";
+import { createFailoverStore, createModelFailover, createModelFailoverRoutes } from "./model-failover.mts";
+import { createExternalMemoryWorker } from "./external-memory.mts";
+import { createExternalMemoryRoutes } from "./routes/external-memory.mts";
 import { createAuthRoutes } from "./routes/auth.mts";
 import { createBotSkillsRoutes } from "./routes/bot-skills.mts";
 import { createBotRoutes } from "./routes/bots.mts";
@@ -67,6 +72,8 @@ import { createClusterPeerRoutes, createMachineRoutes } from "./routes/machines.
 import { createMcpRoutes } from "./routes/mcp.mts";
 import { createOAuthProxyRoutes } from "./routes/oauth-proxy.mts";
 import { createProfileRoutes } from "./routes/profiles.mts";
+import { createReviewedActions } from "./reviewed-actions.mts";
+import { createReviewRoutes, reviewTools } from "./routes/reviewed-actions.mts";
 import { createPushRoutes } from "./routes/push.mts";
 import { createReadAloudRoutes } from "./routes/read-aloud.mts";
 import { createGatewayRooms } from "./routes/rooms.mts";
@@ -190,6 +197,8 @@ async function localEnvironmentId() {
   const descriptor = await localDescriptor().catch(() => null);
   const id = typeof descriptor?.environmentId === "string" ? descriptor.environmentId : null;
   if (id) localIdentity = { id, at: Date.now() };
+  // Project settings writes for this machine queue together whichever of its names they use.
+  aliasLocalEnvironment(id);
   return id;
 }
 
@@ -333,6 +342,9 @@ const rooms = createRooms({ file: path.join(appDir, "rooms.json"), onChange: () 
 const siteIcons = createSiteIcons({ dir: path.join(appDir, "site-icons") });
 const threadMeta = createThreadMeta({ file: path.join(appDir, "thread-meta.json") });
 const routinePrefs = createRoutinePrefs({ file: path.join(appDir, "routine-alerts.json") });
+// Fallback chains T3 Code doesn't store yet, and the record of every failover (see model-failover.mts).
+const routineFallbacks = createRoutineFallbacks({ file: path.join(appDir, "routine-fallbacks.json") });
+const failoverStore = createFailoverStore({ file: path.join(appDir, "model-failover.json") });
 const pushStore = createPushStore({ file: path.join(appDir, "push.json"), maskText: secretMasker.maskText, locale: () => settingsStore.resolveLocale() });
 
 // ---------- executor, bot workspaces, environments & cluster ----------
@@ -418,10 +430,14 @@ const feedbackService = createFeedbackService({
 });
 const feedbackTools = createFeedbackTools({ service: feedbackService, log: (line) => console.log(line) });
 const feedbackRoutes = createFeedbackRoutes({ service: feedbackService, send, readBody, requireJson });
+const actions = createReviewedActions({
+  db, pool: environmentPool, listBots: botWorkspace.listBots, changed: (source) => events.emit("drafts", source),
+});
+const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
   appDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
-  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, recordAudit,
+  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });
 
 const serveStatic = createStaticServer(cfg.staticDir);
@@ -641,6 +657,18 @@ const routineHistoryRoutes = createRoutineHistoryRoutes({
   rpc: t3rpc, streams: localStreams, readProjection: environmentPool.observeThreadProjectionForClient,
   file: path.join(appDir, "routine-history.json"), db, maskObject: secretMasker.maskObject,
 });
+// External memory retain: idle until a provider is chosen and a Bot opts in (see external-memory.mts).
+const externalMemory = createExternalMemoryWorker({
+  rpc: t3rpc, streams: localStreams, readProjection: environmentPool.observeThreadProjectionForClient,
+  getSettings: () => settingsStore.getSettings(), listBots: botWorkspace.listBots, vault,
+  file: path.join(appDir, "external-memory.json"),
+});
+const externalMemoryRoutes = createExternalMemoryRoutes({
+  settingsStore, listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, saveBot: botWorkspace.saveBot, vault,
+  worker: externalMemory, send, readBody, requireJson,
+});
+const routineFallbackRoutes = createRoutineFallbackRoutes({ store: routineFallbacks, readBody });
+const modelFailoverRoutes = createModelFailoverRoutes({ store: failoverStore });
 const routineAlertRoutes = createRoutineAlertRoutes({ store: routinePrefs, botExists: async (slug) => (await botWorkspace.getBot(slug)) !== null, readBody });
 const routineProgressRoutes = createRoutineProgressRoutes({
   getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
@@ -690,6 +718,9 @@ const botSkillsRoutes = createBotSkillsRoutes({
   listBots: botWorkspace.listBots,
   saveBot: botWorkspace.saveBot,
   onSync: nodeSync.scheduleSync,
+  // Inherited skill switches go to the Bot's own T3 project on this machine (T3 Code 0.1.14+).
+  t3Settings: (environmentId, tag, payload) => environmentPool.call(environmentId, tag, payload, 10_000),
+  localEnvironmentId,
   readBody,
   requireJson,
   send,
@@ -756,6 +787,13 @@ const pushNotifier = createPushNotifier({
   routines: { alerts: (taskId) => routinePrefs.get(taskId) },
   maskText: secretMasker.maskText, locale: () => settingsStore.resolveLocale(),
 });
+// Moves a Bot turn or routine run that failed on capacity to its backup model (Settings → Models, or the routine's chain).
+const modelFailover = createModelFailover({
+  streams: localStreams, rpc: t3rpc, bots: botWorkspace.listBots, store: failoverStore,
+  routineChain: (taskId) => routineFallbacks.get(taskId), maskText: secretMasker.maskText,
+  onEvent: (event) => events.emit("failover", { threadId: event.threadId, taskId: event.taskId }),
+  onTasksDeleted: (taskIds) => { void routineFallbacks.prune(taskIds).catch((error) => console.error("routine fallbacks:", (error as Error).message)); },
+});
 let pushNotifierStarted = false;
 function activateLocalT3(nextToken: string) {
   const trimmed = nextToken.trim();
@@ -767,11 +805,11 @@ function activateLocalT3(nextToken: string) {
   usageDashboardRoutes.clearCache();
   secretMasker.addSecret(trimmed);
   if (!remoteOnly) { provisioner?.stop(); provisioner = createLocalProvisioner(); }
-  if (!remoteOnly && !pushNotifierStarted) { pushNotifierStarted = true; pushNotifier.start(); }
+  if (!remoteOnly && !pushNotifierStarted) { pushNotifierStarted = true; pushNotifier.start(); modelFailover.start(); }
   events.emit("machines", { action: "connected" });
   void monitors.scanWatchdog();
 }
-if (!remoteOnly && localToken) { pushNotifierStarted = true; pushNotifier.start(); }
+if (!remoteOnly && localToken) { pushNotifierStarted = true; pushNotifier.start(); modelFailover.start(); }
 const setupRoutes = createSetupRoutes({
   t3Url: cfg.t3Url, tokenFile: setupTokenFile, hasLocalToken: () => Boolean(localToken),
   remoteOnly, secondaryProfile, isLocalRequest: (req) => isLocalProfileRequest(req, profileId, cfg.port),
@@ -781,10 +819,11 @@ const setupRoutes = createSetupRoutes({
 // ---------- HTTP server & WebSocket upgrades ----------
 const authenticatedHandlers = [
   machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
+  reviewRoutes.handle,
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
-  settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle,
-  routineAlertRoutes.handle, routineProgressRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
+  settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,
+  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
   memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle,
 ];
@@ -909,6 +948,7 @@ function stopGateway() {
   server.closeAllConnections();
   for (const socket of auth.upgraded) socket.destroy();
   pushNotifier.stop();
+  modelFailover.stop();
   routineHistoryRoutes.close();
   localStreams.close();
   monitors.stopTimers();
@@ -939,6 +979,8 @@ onProfileDisconnect = stopGateway;
 
 await updateRoutes.boot();
 if (!secondaryProfile) monitors.telemetry.start();
+// Idle unless a provider is configured and a Bot opted in; it never backfills history.
+void externalMemory.refresh().catch((error) => console.error("external memory:", error instanceof Error ? error.message : error));
 
 const onListening = () => {
   console.log(`bot gateway on http://${cfg.host}:${cfg.port} → T3 ${cfg.t3Url}, bots in ${cfg.botsRoot}`);

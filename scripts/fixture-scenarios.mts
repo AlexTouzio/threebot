@@ -991,7 +991,8 @@ export function seedWork({ threads, items, runs, model, routineDelegated = false
 }
 
 // T3 Code's MCP server settings (late 2026): `mcpServers` and each project's `projectSettingsOverrides[id].mcpServers`,
-// `tools.list`, and `provider.mcpSignIn.*`. Like T3, a sensitive value moves to a secret store and every
+// `tools.list`, and `provider.mcpSignIn.*`. The same T3 Code (0.1.14+) has `disabledSkills`, skill names off for every
+// project, and each project's `disabledSkills` map (`true` off, `false` back on, a missing name inherits). Like T3, a sensitive value moves to a secret store and every
 // answer shows it as `{ value: "", valueRedacted: true }`. Every value here is a dummy.
 export const MCP_DUMMY_SECRET = 'fixture-mcp-dummy-secret';
 export const MCP_SIGN_IN_URL = 'https://auth.fixture.invalid/approve?client=fixture';
@@ -1020,7 +1021,8 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
     title: 'MCP startup warning', message: 'MCP client for `tracker` failed to start: MCP startup failed: handshaking with MCP server failed: Transport [sample::worker] HTTP 500: Internal Server Error',
     startedAt: stamp, completedAt: stamp, updatedAt: stamp, parentItemId: null });
   const vault = new Map<string, string>([['docs/Authorization', `Bearer ${MCP_DUMMY_SECRET}`], ['tracker/TRACKER_TOKEN', MCP_DUMMY_SECRET]]);
-  const settings: { mcpServers: Record<string, McpEntry>; projectSettingsOverrides: Record<string, { mcpServers?: Record<string, McpEntry> } & Record<string, unknown>> } = {
+  const settings: { mcpServers: Record<string, McpEntry>; disabledSkills: string[]; projectSettingsOverrides: Record<string, { mcpServers?: Record<string, McpEntry>; disabledSkills?: Record<string, boolean> } & Record<string, unknown>> } = {
+    disabledSkills: ['fixture-off-everywhere'],
     mcpServers: {
       docs: { enabled: true, transport: { type: 'http', url: 'https://docs.example.invalid/mcp', headers: [{ name: 'Authorization', value: '', sensitive: true, valueRedacted: true }] } },
       tracker: { enabled: true, transport: { type: 'stdio', command: 'npx', args: ['-y', 'sample-tracker-mcp'], env: [{ name: 'TRACKER_TOKEN', value: '', sensitive: true, valueRedacted: true }, { name: 'TRACKER_REGION', value: 'eu', sensitive: false }] } },
@@ -1029,7 +1031,7 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
     },
     // Beta keeps the work servers off; Gamma adds one of its own.
     projectSettingsOverrides: {
-      'project-beta': { mcpServers: { docs: { enabled: false }, tracker: { enabled: false } } },
+      'project-beta': { mcpServers: { docs: { enabled: false }, tracker: { enabled: false } }, disabledSkills: { 'fixture-review': false } },
       'project-gamma': { mcpServers: { printer: { enabled: true, transport: { type: 'stdio', command: 'sample-printer-mcp', args: ['--port', '7125'], env: [] } } } },
     },
   };

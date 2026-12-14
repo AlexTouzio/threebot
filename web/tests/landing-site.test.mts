@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { landingPath } from '../../server/exposure.mts';
 import { assertSafeSvgContent } from '../../scripts/catalog-svg.mts';
+import { currentVersion } from '../../server/release.mts';
 
 const site = fileURLToPath(new URL('../public/welcome/', import.meta.url));
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -121,11 +122,14 @@ test('the comparison pages carry an app and an FAQ, and are linked from the land
   }
 });
 
-test('the comparison tables describe Threebot v0.1.43 and stay honest', () => {
+test('the comparison tables describe the current release and stay honest', () => {
+  const version = currentVersion(repo);
   for (const page of ['index.html', ...VS_PAGES]) {
     const table = read(page).match(/<div class="compare[^"]*">([\s\S]*?)<\/table>/)?.[1] ?? '';
     // The column names the release it describes; the deploy keeps that label on the latest release.
     has(table, /<th scope="col" class="us">[\s\S]*?Threebot <small class="ver">v\d+\.\d+\.\d+<\/small>/, `${page} labels the Threebot column with a version`);
+    assert.ok(table.includes(`Threebot <small class="ver">v${version}</small>`), `${page} labels the column with package.json's ${version} (node scripts/sync-docs.mts)`);
+    has(table, /Opt-in Nightly every 4 hours/, `${page} release cadence`);
     has(table, /Windows <code>\.exe<\/code>[\s\S]*?1&ndash;3 step first run/, `${page} install & first run`);
     has(table, /Settings &rarr; Apps/, `${page} unified Settings → Apps`);
     has(table, /18 brand-logo connectors/, `${page} brand-logo catalog`);
@@ -133,7 +137,7 @@ test('the comparison tables describe Threebot v0.1.43 and stay honest', () => {
   }
   for (const page of VS_PAGES) {
     const html = read(page);
-    has(html, /"softwareVersion": "0\.1\.43"/, page);
+    assert.ok(html.includes(`"softwareVersion": "${version}"`), `${page} carries package.json's ${version} (node scripts/sync-docs.mts)`);
     has(html, /<code>\.bot\/skills\/<\/code>/, `${page} cross-harness skills`);
     has(html, /8 (?:built-in )?languages/, `${page} languages`);
     has(html, /HTML and Mermaid/, `${page} visualizations`);
@@ -208,6 +212,40 @@ test('the roadmap page shows upcoming Soon™ work and dated shipped releases wi
   has(html, /https:\/\/github\.com\/swk-tools\/threebot\/releases\/tag\/v0\.1\.0/, 'v0.1.0 release link');
   has(html, /<span data-star-count>\d+(?:\.\d+)?[KMBT]?<\/span>/, 'roadmap star badge');
   has(html, /https:\/\/api\.github\.com\/repos\/swk-tools\/threebot["']/, 'roadmap live star fetch');
+  // The timeline draws its spine from the first row to the last: one is-first (the first upcoming item), one is-last (v0.1.0).
+  const rows = [...html.matchAll(/<article class="rm-row([^"]*)" data-status="([^"]+)"/g)];
+  assert.deepEqual(rows.filter((r) => /is-first/.test(r[1])).map((r) => r.index), [rows[0].index]);
+  assert.deepEqual(rows.filter((r) => /is-last/.test(r[1])).map((r) => r.index), [rows.at(-1)?.index]);
+  assert.equal(rows[0][2], 'upcoming');
+  assert.ok(html.slice(rows.at(-1)?.index).includes('releases/tag/v0.1.0"'), 'v0.1.0 closes the timeline');
+  // Every upcoming row comes before every shipped one.
+  assert.ok(rows.findIndex((r) => r[2] === 'shipped') > rows.findLastIndex((r) => r[2] === 'upcoming'));
+});
+
+test('the roadmap and the landing page follow release-notes/ and lead with what is next', () => {
+  const roadmap = read('roadmap/index.html');
+  const landing = read('index.html');
+  // Every stable release since the notes began has a row, newest first, and the newest is also on the landing page.
+  const notes = readdirSync(repo + 'release-notes')
+    .map((name) => /^v(\d+)\.(\d+)\.(\d+)\.md$/.exec(name))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .sort((a, b) => Number(b[1]) - Number(a[1]) || Number(b[2]) - Number(a[2]) || Number(b[3]) - Number(a[3]))
+    .map((m) => `${m[1]}.${m[2]}.${m[3]}`);
+  const shipped = roadmap.slice(roadmap.indexOf('<!-- sync:shipped-releases:start -->'), roadmap.indexOf('<!-- sync:shipped-releases:end -->'));
+  assert.deepEqual([...shipped.matchAll(/releases\/tag\/v(\d+\.\d+\.\d+)/g)].map((m) => m[1]), notes, 'run node scripts/sync-docs.mts');
+  const recent = landing.slice(landing.indexOf('<!-- sync:recent-releases:start -->'), landing.indexOf('<!-- sync:recent-releases:end -->'));
+  assert.deepEqual([...recent.matchAll(/releases\/tag\/v(\d+\.\d+\.\d+)/g)].map((m) => m[1]), notes.slice(0, 3));
+  lacks(shipped + recent, /\*\*|\]\(|href="#"/, 'release rows render Markdown, not raw asterisks or link syntax');
+  assert.ok(roadmap.includes(`"softwareVersion": "${currentVersion(repo)}"`) && landing.includes(`<b data-release-name>Threebot ${currentVersion(repo)}</b>`));
+  // What is next: the selector redesign looking for an owner, the sandboxed desktop and the standalone Hermes client.
+  for (const html of [roadmap, landing]) {
+    has(html, /Redesign the model &amp; effort selector[\s\S]*?issues\/365[\s\S]*?help wanted/, '#365 with help wanted');
+    has(html, /Sandboxed desktop per Bot[\s\S]*?one shared VM or one per Bot/, '#37 with VM sizing');
+    has(html, /Standalone Hermes gateway client[\s\S]*?pull\/316/, '#316');
+  }
+  has(roadmap, /Filter project tasks by owner[\s\S]*?issues\/335/, '#335');
+  has(roadmap, /1Password as an optional Vault source/, '1Password');
+  lacks(landing, /Multi-machine phase 2|remote project Bots/, 'remote project Bots shipped long ago');
 });
 
 test('every call to action offers Download and the GitHub source', () => {
@@ -290,7 +328,7 @@ test('the catalog page browses connectors and templates and submits through GitH
   const html = read('catalog/index.html');
   // Data: relative ./index.json so it works at /catalog/ and /welcome/catalog/, and nothing from a CDN.
   has(html, /new URL\("index\.json", location\.href\)/, 'loads ./index.json');
-  lacks(html, /<script[^>]+src=|<link[^>]+stylesheet[^>]+https?:/, 'no external runtime dependencies');
+  lacks(html, /<script[^>]+src="(?!\/welcome\/img\/count\.js")|<link[^>]+stylesheet[^>]+https?:/, 'no external runtime dependencies');
   has(html, /`icons\/\$\{c\.id\}\.svg`/, 'renders bundled brand icons');
   has(html, /referrerpolicy: "no-referrer"/, 'icons load without a referrer');
   // Browse: tabs with counts, search, category and trust filters, shareable URLs.
@@ -427,4 +465,58 @@ test('the deploy workflow publishes the pages, the llms files and both installer
   assert.ok(workflow.includes('node scripts/catalog-svg.mts "$icon"'), 'fetched icons pass the catalog SVG allowlist');
   assert.ok(workflow.indexOf('Write in the live catalog') < workflow.indexOf('upload-pages-artifact'), 'the catalog is written before upload');
   for (const file of ['llms.txt', 'llms-full.txt']) assert.match(read(file), /threebot\.dev\/install\.sh/);
+});
+
+test('the task guides answer "daily GitHub digest" and "T3 Code from your phone" directly and are linked from every entry point', () => {
+  const guides = {
+    'github-daily-digest': { title: 'Schedule a daily GitHub repo digest with a self-hosted Bot', source: 'docs/github-daily-digest.md' },
+    'phone-access': { title: 'Use T3 Code from your phone with a self-hosted Bot', source: 'docs/phone-access.md' },
+  } as const;
+  const landing = read('index.html');
+  const hub = read('docs/index.html');
+  const llms = read('llms.txt');
+  const full = read('llms-full.txt');
+  const sitemap = read('sitemap.xml');
+  for (const [slug, { title, source }] of Object.entries(guides)) {
+    const url = `https://threebot.dev/docs/${slug}/`;
+    const page = read(`docs/${slug}/index.html`);
+    has(page, new RegExp(`<title>${title} — Threebot Docs</title>`), `${slug} title`);
+    has(page, new RegExp(`<link rel="canonical" href="${url.replace(/[.]/g, '\\.')}"`), `${slug} canonical`);
+    // A complete, front-loaded sentence: the summary is the guide's first paragraph, and a long one gets clipped with "…".
+    has(page, /<meta name="description" content="[^"…]{60,200}[.!?]"/, `${slug} description is one short complete sentence`);
+    has(page, /<meta property="og:description" content="[^"…]{60,200}[.!?]"/, `${slug} social description is complete`);
+    has(page, /<h2 id="short-answer">Short answer<\/h2>/, `${slug} leads with a short answer`);
+    has(page, /<a class="btn" href="\/#install">Install Threebot<\/a>/, `${slug} offers the install as the first step`);
+    has(sitemap, new RegExp(`<loc>${url.replace(/[.]/g, '\\.')}</loc>`), `sitemap lists ${slug}`);
+    assert.ok(landing.includes(`href="${url}"`), `the landing FAQ links ${slug}`);
+    assert.ok(hub.includes(`href="/docs/${slug}/"`), `the docs hub links ${slug}`);
+    assert.ok(llms.includes(`[${title}](${url})`), `llms.txt lists ${slug}`);
+    assert.ok(full.includes(url), `llms-full.txt links ${slug}`);
+    assert.ok(existsSync(repo + source), `${source} is the canonical source`);
+  }
+  // The landing FAQ answers both questions in the page and in its FAQPage data.
+  const faq = jsonLd(landing).flatMap((doc) => doc['@graph'] ?? [doc]).find((node: { '@type': string }) => node['@type'] === 'FAQPage');
+  const names = faq.mainEntity.map((q: { name: string }) => q.name);
+  for (const question of ['Can I use T3 Code from my phone?', 'Can a Bot send me a daily GitHub repo digest?']) {
+    assert.ok(names.includes(question), `FAQPage has "${question}"`);
+    assert.ok(landing.includes(`<h3>${question}</h3>`), `the visible FAQ has "${question}"`);
+  }
+  // The digest guide is a working recipe: read-only prompt, example output, quiet days, and honest limits.
+  const digest = readFileSync(repo + 'docs/github-daily-digest.md', 'utf8');
+  has(digest, /Read only\..*\r?\nNever comment, review, label, assign, merge, close, push, re-run jobs or edit anything\./, 'digest prompt is read-only');
+  has(digest, /ends with \(pass\)/, 'digest prompt passes quietly');
+  has(digest, /routine_progress_read[\s\S]*routine_progress_save/, 'digest prompt keeps its place');
+  has(digest, /## What a digest looks like/, 'digest shows an example');
+  has(digest, /made-up repository/, 'the example is labeled as an example');
+  has(digest, /"Read only" is an instruction, not a sandbox/, 'digest is honest about permissions');
+  // The phone guide routes to the existing platform and remote-access guides instead of repeating them.
+  const phone = readFileSync(repo + 'docs/phone-access.md', 'utf8');
+  for (const link of ['mobile-ios.md', 'mobile-android.md', 'cloudflare-access.md', 'self-hosting.md#reaching-it-from-your-phone']) {
+    assert.ok(phone.includes(`(${link}`), `phone guide links ${link}`);
+  }
+  has(phone, /Get Threebot for mobile/, 'phone guide names the QR dialog');
+  for (const guide of ['mobile-ios.md', 'mobile-android.md', 'self-hosting.md']) {
+    assert.ok(readFileSync(repo + 'docs/' + guide, 'utf8').includes('(phone-access.md)'), `${guide} points to the phone guide`);
+  }
+  assert.ok(readFileSync(repo + 'docs/routines.md', 'utf8').includes('(github-daily-digest.md)'), 'routines.md points to the digest');
 });

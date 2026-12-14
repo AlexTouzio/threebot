@@ -1,18 +1,16 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Check, Copy, Download, Maximize, LoaderCircle, RotateCcw } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Download, Maximize } from "lucide-react";
 import type { MermaidConfig } from "mermaid";
-import { copyText } from "../lib/t3";
+import { MermaidCard, type MermaidSource } from "./MermaidCard";
 import type { HtmlRenderThemeTokens } from "../lib/htmlRenderProtocol";
 import { useHtmlRenderTheme } from "../lib/useHtmlRenderTheme";
 import { buildMermaidConfig } from "../lib/mermaidTheme";
 import { usePinchZoom } from "../lib/pinchZoom";
 import { MermaidExportBar } from "./MermaidExportBar";
 import { Modal } from "./ui";
-import "./MermaidDiagram.css";
 
 type Theme = "light" | "dark";
 type DiagramState = { source: string; themeKey: string } & ({ kind: "loading" } | { kind: "ready"; svg: string } | { kind: "error" });
-type CopyState = "idle" | "copying" | "copied" | "error";
 let queue: Promise<unknown> = Promise.resolve();
 
 // Mermaid has process-wide mutable configuration; serialize initialization and render.
@@ -65,7 +63,8 @@ export function renderMermaid(source: string, theme: Theme | HtmlRenderThemeToke
   return result;
 }
 
-export function MermaidDiagram({ source, streaming = false }: { source: string; streaming?: boolean }) {
+export function MermaidDiagram({ streaming = false, ...card }: MermaidSource & { streaming?: boolean }) {
+  const { source } = card;
   const reactId = useId();
   const id = `bot-mermaid-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const renderTheme = useHtmlRenderTheme();
@@ -74,7 +73,6 @@ export function MermaidDiagram({ source, streaming = false }: { source: string; 
   const themeKey = `${renderTheme.themeId}:${renderTheme.colorScheme}:${renderTheme.accent}:${renderTheme.background}:${renderTheme.surface}:${renderTheme.foreground}`;
   const [rendered, setState] = useState<DiagramState>({ kind: "loading", source, themeKey });
   const state: DiagramState = rendered.source === source && rendered.themeKey === themeKey ? rendered : { kind: "loading", source, themeKey };
-  const [sourceVisible, setSourceVisible] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [zoom, setZoom] = useState(1);
   const zoomRef = useRef(zoom);
@@ -127,8 +125,6 @@ export function MermaidDiagram({ source, streaming = false }: { source: string; 
   };
   useEffect(() => { setPreviewOpen(false); setZoom(1); }, [source]);
   const [attempt, setAttempt] = useState(0);
-  const [copyState, setCopyState] = useState<CopyState>("idle");
-  const copyOperation = useRef<symbol | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     setState({ kind: "loading", source, themeKey });
@@ -140,39 +136,15 @@ export function MermaidDiagram({ source, streaming = false }: { source: string; 
     }, 180);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [source, themeKey, id, attempt, streaming]);
-  useLayoutEffect(() => {
-    copyOperation.current = null; setCopyState("idle");
-    return () => { copyOperation.current = null; };
-  }, [source]);
-  useEffect(() => {
-    if (copyState !== "copied") return;
-    const timer = window.setTimeout(() => setCopyState("idle"), 2000);
-    return () => window.clearTimeout(timer);
-  }, [copyState]);
-  const copy = async () => {
-    if (copyOperation.current) return;
-    const operation = Symbol(); copyOperation.current = operation; setCopyState("copying");
-    try {
-      await copyText(source);
-      if (copyOperation.current === operation) { copyOperation.current = null; setCopyState("copied"); }
-    } catch { if (copyOperation.current === operation) { copyOperation.current = null; setCopyState("error"); } }
-  };
-  const copyLabel = copyState === "copied" ? "Copied" : copyState === "copying" ? "Copying…" : "Copy diagram source";
-  return <section className="mermaid-card" aria-label="Mermaid diagram" data-diagram-state={state.kind}>
-    <div className="mermaid-toolbar">
-      <span>Diagram</span>
-      <button type="button" aria-pressed={sourceVisible} onClick={() => setSourceVisible(!sourceVisible)}>Source</button>
-      <button type="button" aria-label={copyLabel} title={copyLabel} aria-disabled={copyState === "copying"} onClick={copy}>
-        {copyState === "copied" ? <Check size={14} aria-hidden="true" /> : copyState === "copying" ? <LoaderCircle size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-      </button>
-      {state.kind === "ready" && <MermaidExportBar svg={state.svg} background={renderTheme.background} />}
-    </div>
-    {!sourceVisible && (state.kind === "ready" ? <button type="button" className="mermaid-canvas" aria-label="Open diagram preview" onClick={() => { setZoom(1); setPreviewOpen(true); }}><span role="img" aria-label="Rendered diagram" dangerouslySetInnerHTML={{ __html: state.svg }} /></button>
-      : state.kind === "loading" ? <div className="mermaid-status" role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> Rendering diagram…</div>
-      : <div className="mermaid-status" role="alert">{navigator.onLine === false ? "Diagrams need a connection the first time. Reload once you're back online." : "Couldn't render this diagram."}<button type="button" onClick={() => setAttempt((value) => value + 1)}><RotateCcw size={13} aria-hidden="true" /> Try again</button></div>)}
-    {(sourceVisible || state.kind === "error") && <pre className="mermaid-source"><code>{source}</code></pre>}
-    {copyState === "error" && <div className="mermaid-copy-error" role="alert">Couldn't copy source. Try again.</div>}
-    <span role="status" className="sr-only">{copyState === "copied" ? "Diagram source copied." : ""}</span>
+  return <>
+    <MermaidCard
+      {...card}
+      kind={state.kind}
+      onRetry={() => setAttempt((value) => value + 1)}
+      actions={state.kind === "ready" && <MermaidExportBar svg={state.svg} background={renderTheme.background} />}
+    >
+      {state.kind === "ready" && <button type="button" className="mermaid-canvas" aria-label="Open diagram preview" onClick={() => { setZoom(1); setPreviewOpen(true); }}><span role="img" aria-label="Rendered diagram" dangerouslySetInnerHTML={{ __html: state.svg }} /></button>}
+    </MermaidCard>
     {previewOpen && state.kind === "ready" && <Modal title="Diagram" onClose={() => setPreviewOpen(false)} className="mermaid-preview">
       <div className="mermaid-preview-tools">
         <button type="button" aria-label="Zoom out" disabled={zoom <= .5} onClick={() => setZoom((value) => Math.max(.5, value - .25))}>−</button>
@@ -187,5 +159,5 @@ export function MermaidDiagram({ source, streaming = false }: { source: string; 
         <div className="mermaid-preview-drawing" style={{ width: `${zoom * 100}%` }} role="img" aria-label="Rendered diagram" dangerouslySetInnerHTML={{ __html: state.svg }} />
       </div>
     </Modal>}
-  </section>;
+  </>;
 }
