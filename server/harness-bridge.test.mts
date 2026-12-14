@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { createBotWorkspace, type BotWorkspaceDeps } from "./bot-workspace.mts";
-import { antigravityBridgeStatus, antigravityConfigPath, installAntigravityBridge, syncT3AntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
+import { antigravityBridgeStatus, antigravityBridgeStatusLines, antigravityConfigPath, BRIDGE_COMMAND_MISSING, installAntigravityBridge, syncT3AntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
 
 async function fixture() {
   const home = await mkdtemp(path.join(tmpdir(), "threebot-harness-bridge-"));
@@ -191,4 +191,69 @@ test("no T3 Antigravity profile means nothing is written, and a broken file is l
   assert.deepEqual(await syncT3AntigravityBridge(options), { changed: [profile("good")], failed: [...(posix ? [profile("dangling")] : []), profile("bad")] });
   assert.equal(await readFile(profile("bad"), "utf8"), "{ nope");
   await rm(root, { recursive: true, force: true });
+});
+
+async function entryFixture(command: string) {
+  const { home, configPath, bridgePath } = await fixture();
+  await writeFile(configPath, JSON.stringify({ mcpServers: { threebot: { command, args: [bridgePath] } } }));
+  return { home, configPath, bridgePath };
+}
+
+test("status reports the command the installed entry runs and whether it resolves", async () => {
+  const { home } = await fixture();
+  const bridgePath = path.join(home, "bridge.mjs");
+  const missing = await antigravityBridgeStatus({ home, bridgePath });
+  assert.equal(missing.command, null);
+  assert.equal(missing.commandResolves, false);
+
+  const installed = await installAntigravityBridge({ home, bridgePath, command: process.execPath });
+  assert.equal(installed.status.command, process.execPath);
+  assert.equal(installed.status.commandResolves, true);
+});
+
+test("an absolute command that no longer exists is flagged, and install heals it", async () => {
+  const { home, bridgePath } = await fixture();
+  const keg = path.join(home, "Cellar", "node", "26.0.0", "bin", "node");
+  const { configPath } = await entryFixture(keg);
+  const status = await antigravityBridgeStatus({ home, env: { PATH: "" }, configPath, bridgePath });
+  assert.equal(status.command, keg);
+  assert.equal(status.commandResolves, false);
+  assert.deepEqual(antigravityBridgeStatusLines(status), [
+    `Command: ${keg}`,
+    'Status: installed, but the command no longer exists — run "threebot bridge install" to point it at this node.',
+  ]);
+
+  const healed = await installAntigravityBridge({ home, configPath, bridgePath, command: process.execPath });
+  assert.equal(healed.changed, true);
+  assert.equal(healed.status.command, process.execPath);
+  assert.equal(healed.status.commandResolves, true);
+  assert.deepEqual(antigravityBridgeStatusLines(healed.status), [`Command: ${process.execPath}`, "Status: installed"]);
+});
+
+test("a bare command is looked up on the injected PATH", async () => {
+  const { home, bridgePath } = await fixture();
+  const bin = path.join(home, "bin");
+  const name = process.platform === "win32" ? "node.exe" : "node";
+  await mkdir(bin, { recursive: true });
+  await writeFile(path.join(bin, name), "");
+
+  const { configPath } = await entryFixture("node");
+  const found = await antigravityBridgeStatus({ home, env: { PATH: bin }, configPath, bridgePath });
+  assert.equal(found.command, "node");
+  assert.equal(found.commandResolves, true);
+
+  const absent = await antigravityBridgeStatus({ home, env: { PATH: path.join(home, "empty") }, configPath, bridgePath });
+  assert.equal(absent.commandResolves, false);
+  assert.deepEqual(antigravityBridgeStatusLines(absent), ["Command: node", BRIDGE_COMMAND_MISSING]);
+});
+
+test("status lines name the command and keep the plain status when nothing is wrong", async () => {
+  const { home, bridgePath } = await fixture();
+  const status = await antigravityBridgeStatus({ home, bridgePath });
+  assert.deepEqual(antigravityBridgeStatusLines(status), ["Status: not installed"]);
+  assert.deepEqual(
+    antigravityBridgeStatusLines({ ...status, installed: true, command: "node", commandResolves: true }),
+    ["Command: node", "Status: installed"]
+  );
+  assert.deepEqual(antigravityBridgeStatusLines({ ...status, installed: false, bridgeExists: false }), ["Status: not installed (bridge file missing)"]);
 });

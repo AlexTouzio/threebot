@@ -15,7 +15,7 @@ import { terminalQr } from "./qr.mts";
 import { randomBytes } from "node:crypto";
 import { addLocalProfile, addProfile, defaultT3SecretsDir, editProfile, profileConnections, profileDirectory, readProfiles, removeProfile, renewProfileToken } from "./profiles.mts";
 import { createAccessStore, createTailscale, findCloudflared, hashPassword, installCloudflared, MIN_PASSWORD, pickServePort, serveOwner, tailnetUrl, type AccessState } from "./remote-access.mts";
-import { antigravityBridgeStatus, BRIDGE_FILE, installAntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
+import { antigravityBridgeStatus, antigravityBridgeStatusLines, BRIDGE_FILE, installAntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
 import { findT3, isHeadless, isLoopbackT3Url, probeT3, setupT3, startT3Service } from "./t3-setup.mts";
 import { openBrowser, shouldOpenBrowser } from "./open-browser.mts";
 
@@ -710,7 +710,7 @@ async function bridgeCommand(args: string[]) {
   const { status } = result;
   say(`Antigravity config: ${status.configPath}`);
   say(`Bridge: ${status.bridgePath}`);
-  say(`Status: ${status.installed ? "installed" : "not installed"}${status.bridgeExists ? "" : " (bridge file missing)"}`);
+  for (const line of antigravityBridgeStatusLines(status)) say(line);
   if (status.otherServers.length) say(`Other MCP servers kept: ${status.otherServers.join(", ")}`);
   if (result.backup) say(`Backup: ${result.backup}`);
   if (action === "install" && result.changed) say("Restart Antigravity or start a new T3 thread to load it.");
