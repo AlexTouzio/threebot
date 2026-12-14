@@ -126,7 +126,7 @@ test("the gateway replaces a versioned Node command with the stable PATH entry",
   const botDir = path.join(botsRoot, "example");
   await mkdir(botDir, { recursive: true });
   const expected = {
-    command: path.join(bin, node), args: [path.join(root, "threebot-mcp-bridge.mts")],
+    command: path.join(bin, node), args: [path.join(root, "threebot-mcp-bridge.mjs")],
   };
   await workspace.writeMcpConfig(botDir, "example");
   assert.deepEqual((await read(configPath)).mcpServers.threebot, expected);

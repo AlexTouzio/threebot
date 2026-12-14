@@ -141,7 +141,7 @@ equivalent is:
   "mcpServers": {
     "threebot": {
       "command": "node",
-      "args": ["/absolute/path/to/threebot/server/threebot-mcp-bridge.mts"]
+      "args": ["/absolute/path/to/threebot/server/threebot-mcp-bridge.mjs"]
     }
   }
 }
@@ -176,7 +176,7 @@ cd ~/.threebot/bots/<slug>
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-  | node /absolute/path/to/threebot/server/threebot-mcp-bridge.mts
+  | node /absolute/path/to/threebot/server/threebot-mcp-bridge.mjs
 ```
 
 It should print one JSON line listing tools such as `bot__vault_list`. If it prints an empty

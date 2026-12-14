@@ -102,6 +102,7 @@ import { createThreadLinkResolver } from "./thread-link.mts";
 import { createThreadMeta, createThreadPreviews } from "./thread-meta.mts";
 import { withTimeout } from "./timeout.mts";
 import { createVault } from "./vault.mts";
+import { startLogRotation } from "./log-rotate.mts";
 import { handleMcpHttp } from "./vault-mcp.mts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -936,6 +937,9 @@ const maintenanceTimers = [
   setInterval(settleBots, 60_000),
 ];
 for (const timer of maintenanceTimers) timer.unref();
+// gateway.log, update.log and t3-serve.log only ever grow; keep each to 10 MiB plus three copies, so a
+// small VPS disk never fills up. Profiles share the main gateway's logs folder, so only it rotates.
+if (!secondaryProfile) startLogRotation(path.join(dataRoot, "logs"));
 
 botWorkspace.refreshAllAgentsMd().catch((e) => console.error("refreshing AGENTS.md failed", e));
 botWorkspace.startMemoryWatcher();

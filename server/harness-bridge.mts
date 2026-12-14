@@ -25,6 +25,12 @@ export type HarnessBridgeStatus = {
   otherServers: string[];
 };
 
+/**
+ * The bridge file every harness config points at: plain JavaScript, so each per-Bot process skips
+ * Node's TypeScript stripper (threebot-mcp-bridge.mts only re-exports it for older configs).
+ */
+export const BRIDGE_FILE = "threebot-mcp-bridge.mjs";
+
 type McpConfig = { mcpServers?: Record<string, unknown>; [key: string]: unknown };
 
 function geminiHome(home: string | undefined, env: NodeJS.ProcessEnv): string {

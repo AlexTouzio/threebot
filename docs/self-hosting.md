@@ -10,6 +10,7 @@ The installer and the `threebot` command work like T3 Code's `install.sh` and `t
 curl -fsSL https://raw.githubusercontent.com/swk-tools/threebot/main/install.sh | sh
 threebot up            # token from T3 Code, background service, address
 threebot status        # version, service, remote access
+threebot doctor        # memory, disk, Node, service, linger, T3 Code, remote access, with fixes
 threebot update        # newest release; rolls back if it doesn't start
 threebot rollback      # the version before the last update
 ```
@@ -31,15 +32,53 @@ threebot rollback      # the version before the last update
 
   It asks GitHub (through `gh`) for the generated notes between the two tags and for each PR's author. Pass `--auto-previous` with a single `<new tag>` to resolve the previous stable release automatically, `--target <ref>` when the new tag isn't pushed yet, and `--repo owner/name` for another repository.
 - **Layout:** `~/.threebot/runtime/versions/<version>` holds each installed version, `runtime/current` links to the one running, and `runtime/previous` to the one before. `~/.local/bin/threebot` runs `current`.
-- **Service:** launchd agent `tools.threebot.gateway` on macOS, systemd user unit `threebot.service` on Linux. Both run `threebot serve`, which reads `~/.threebot/.env`. Logs are in `~/.threebot/logs/`. On a headless Linux server, run `loginctl enable-linger $USER` so it keeps running after you log out. On Linux, `t3 service protect` (T3 Code 0.1.6 or newer) also keeps the T3 server alive when a Bot's commands fill the machine's memory.
+- **Service:** launchd agent `tools.threebot.gateway` on macOS, systemd user unit `threebot.service` on Linux (root gets a system unit, below). Both run `threebot serve`, which reads `~/.threebot/.env`. Logs are in `~/.threebot/logs/`; the gateway keeps `gateway.log`, `update.log` and `t3-serve.log` to 10 MiB each plus three rotated copies. On Linux, `threebot up` turns on systemd linger for you so the service keeps running after you log out, and prints the `sudo loginctl enable-linger` command when the system doesn't allow it. `t3 service protect` (T3 Code 0.1.6 or newer) also keeps the T3 server alive when a Bot's commands fill the machine's memory.
 - **Standalone headless setup (Linux VPS, Docker, no systemd):**
   - If T3 Code is not yet installed, `threebot up` (and the in-app Setup Guide) can automatically install T3 Code's official standalone release (`https://t3.codes/install.sh` / `install.ps1` into `~/.t3/runtime/versions/`), start `t3 serve`, and issue a session token.
-  - On systemd Linux servers, run `sudo loginctl enable-linger $USER` so both `t3` and `threebot.service` survive SSH logout, and run `t3 service protect` (T3 Code 0.1.6+) so runaway Bot builds don't OOM-kill T3.
+  - On systemd Linux servers, `threebot up` enables linger so both `t3` and `threebot.service` survive SSH logout (if it can't, run the `sudo loginctl enable-linger <user>` it prints), and `t3 service protect` (T3 Code 0.1.6+) keeps runaway Bot builds from OOM-killing T3.
   - On minimal Linux VPS, containers, or WSL **without systemd**, run `threebot up --no-service` to write `~/.threebot/.env` and `~/.threebot/t3-token` without touching systemd, then run `threebot serve` alongside `t3 serve --no-browser` under your supervisor (`tmux`, `supervisord`, `s6`, `pm2`, or Docker).
   - For a gateway that connects exclusively to remote paired T3 machines with no local `t3 serve`, set `THREEBOT_REMOTE_ONLY=1` and configure linked routes.
 - **Security hardening:** Threebot issues scoped, revocable per-Bot MCP tokens (`tb_mcp_...` via `server/mcp-token-broker.mts`), avoids mutating global provider configs (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) by default unless `THREEBOT_ALLOW_GLOBAL_CONFIG=1` is set, restricts `/mcp/bot` strictly to loopback callers with no proxy/forwarding headers, and supports dedicated OS-user or Docker isolation (`THREEBOT_SANDBOX_MODE=user|docker`). See [Bot Isolation & Sandboxing](SANDBOX.md) for details.
 - **Always-current local docs:** The running Threebot build bundles its matching Markdown docs offline at `GET /api/docs` (and `GET /api/docs/:slug`), and exposes them to every Bot via the read-only `threebot_docs` MCP tool. See [Troubleshooting](troubleshooting.md) when diagnosing setup or runtime issues.
 - **Installer settings:** `THREEBOT_VERSION`, `THREEBOT_HOME`, `THREEBOT_INSTALL_BIN_DIR` and `THREEBOT_RELEASE_BASE_URL` (a mirror holding `v<version>/` folders).
+
+## Linux VPS quick start (Ubuntu / Debian / Docker / Caddy)
+
+Most people run Threebot on a small always-on Linux server. On a fresh Ubuntu 22.04+ or Debian 12+ VPS with 2 GiB of RAM or more:
+
+```sh
+# Node.js 22.18+ (here: Node 24 from NodeSource)
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs git
+curl -fsSL https://raw.githubusercontent.com/swk-tools/threebot/main/install.sh | sh
+threebot up --tunnel     # installs T3 Code, starts both, asks for a password, prints an HTTPS link + QR code
+threebot doctor          # checks the server and prints a fix for anything wrong
+```
+
+`threebot up --tunnel` opens a Cloudflare quick tunnel and prints its `https://*.trycloudflare.com` link with a QR code in your SSH terminal, so you can open Threebot on your phone right away. The link changes when Threebot restarts; for a fixed address use Tailscale (`threebot tailscale on`), a named tunnel with [Cloudflare Access](cloudflare-access.md), or your own domain behind Caddy (below). Without `--tunnel` or `--tailscale`, `threebot up` prints the exact `ssh -L 3780:127.0.0.1:3780 <user>@<host>` command to open it from your computer instead.
+
+- **Keep it running after you log out.** Without linger, systemd stops your user services, Threebot's and T3 Code's, the moment your last SSH session closes. `threebot up` and `threebot service install` turn it on for you; when polkit refuses, they print `sudo loginctl enable-linger <user>` in a warning. `threebot doctor` shows `Linger: yes/no`.
+- **Logged in as root?** A fresh VPS often only has root, and root's `systemctl --user` usually has no session bus. As root, `threebot up` installs a system unit, `/etc/systemd/system/threebot.service` (`WantedBy=multi-user.target`), and `threebot service status|restart|uninstall` manage it. Pass `--system` or `--user` to choose explicitly. Under `sudo` from another account it stops and asks you to choose, so a user install never turns into a root one by accident. A dedicated non-root user (`adduser threebot`) is still the safer choice.
+- **Unattended restarts.** The unit sets `StartLimitIntervalSec=0`, so a boot-time race or a port clash never leaves the service permanently stopped, and `KillMode=mixed` with `TimeoutStopSec=20` for a clean stop.
+- **2–4 GiB of RAM.** Add swap: it's the difference between a slow build and an OOM kill. `threebot doctor` warns at 2 GiB or less with no swap and prints these commands:
+
+  ```sh
+  sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+  sudo mkswap /swapfile && sudo swapon /swapfile
+  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+  ```
+
+  On a host with 4 GiB or less, the service runs the gateway with `--max-old-space-size=384`, so V8 collects garbage before it grows into memory the Bots' tools need. Set `THREEBOT_MAX_OLD_SPACE_MB` (`0` turns it off) before `threebot up` to choose another cap, or set `--max-old-space-size` in `NODE_OPTIONS` yourself. Each active Bot on Antigravity or Pi also runs a small stdio MCP bridge; it is plain JavaScript on `node:http`, about 55–60 MB of RSS each on Linux.
+- **Docker.** [`deploy/docker/`](https://github.com/swk-tools/threebot/tree/main/deploy/docker) runs Threebot and T3 Code in one container as an unprivileged user, with all state in one named volume, a healthcheck on `/api/health`, and the port published on the host's loopback only. It requires a password:
+
+  ```sh
+  git clone https://github.com/swk-tools/threebot && cd threebot
+  export THREEBOT_PASSWORD='a long passphrase'
+  docker compose -f deploy/docker/docker-compose.yml up -d --build
+  docker compose -f deploy/docker/docker-compose.yml exec threebot claude auth login
+  ```
+
+  Update by pulling and rebuilding (`git pull` and the same `up -d --build`); `threebot update` doesn't apply inside the image.
+- **Your own domain (Caddy or nginx).** Keep `HOST=127.0.0.1`, set a password with `threebot password`, and put a reverse proxy on the same server in front of `127.0.0.1:3780`. [`deploy/reverse-proxy/Caddyfile`](https://github.com/swk-tools/threebot/blob/main/deploy/reverse-proxy/Caddyfile) gets a certificate automatically; [`nginx.conf`](https://github.com/swk-tools/threebot/blob/main/deploy/reverse-proxy/nginx.conf) works with certbot. Both pass WebSocket upgrades, keep the original `Host` and set `X-Forwarded-For` and `X-Forwarded-Proto`. Threebot only trusts `X-Forwarded-For` from a proxy on the same machine. Set `APP_URL=https://your-domain` in `~/.threebot/.env` so the links Bots share are absolute.
 
 ## Keep a Bot running from a checkout
 
