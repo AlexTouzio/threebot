@@ -148,7 +148,7 @@ export function createSettingsStore({
     desktop: null,
     // The web app's one-time "Star Threebot on GitHub" reminder, once starred or closed.
     starReminderDismissed: false,
-    // Settings → Labs: Bot-suggested GitHub issues for Threebot ("ask" | "background" | "off").
+    // Settings → General: Bot-suggested GitHub issues for Threebot ("ask" | "background" | "off").
     githubFeedback: "ask",
     locale: "en",
     themePreferences: normalizeThemePreferences(DEFAULT_THEME_PREFERENCES),

@@ -32,6 +32,7 @@ import { createGatewayCluster, createGatewayNodeSync } from "./gateway-cluster.m
 import { createStaticServer, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, writeJson } from "./gateway-http.mts";
 import { createGatewayMcpServices, createGatewayMonitors } from "./gateway-services.mts";
 import { createFeedbackService, createFeedbackTools } from "./github-feedback.mts";
+import { createShippedIssuesSource } from "./shipped-issues.mts";
 import { agentLabel, safeFileName, validateSkillFiles } from "./importers.mts";
 import { INSTRUCTION_LIMITS, sanitizeInstructions, saveInstructions } from "./instructions.mts";
 import { pairedRoutesFile, readRoutes } from "./machines.mts";
@@ -425,9 +426,17 @@ const feedbackService = createFeedbackService({
     events.emit("feedback", { action: "mode", mode });
   },
   version,
+  getChannel: settingsStore.getUpdateChannel,
+  // Offline: the manifest bundled with this release (or built from a development checkout's git history).
+  shippedIssues: createShippedIssuesSource({ serverDir: here, version, log: (line) => console.log(line) }),
+  // The updater's answer (cached unless a check is due), for "Includes your report #N" in Settings → Updates;
+  // the feedback service waits on it for at most 1.5s.
+  getUpdateStatus: () => updateRoutes.checkUpdates(),
   onChange: (event) => events.emit("feedback", event),
   recordAudit,
 });
+// Notice reports whose fix shipped in this version as soon as the gateway starts (no GitHub call).
+setTimeout(() => void feedbackService.reconcileShipped(), 5_000).unref();
 const feedbackTools = createFeedbackTools({ service: feedbackService, log: (line) => console.log(line) });
 const feedbackRoutes = createFeedbackRoutes({ service: feedbackService, send, readBody, requireJson });
 const actions = createReviewedActions({

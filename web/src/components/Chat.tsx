@@ -559,7 +559,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {threadId && !archived && <PendingMemoryTaint bot={bot} threadId={threadId} items={items} runCount={runs.length} />}
           {threadId && <ConversationWork threadId={threadId} readOnly={archived} offline={offline} transcriptPlanIds={transcriptPlanIds} />}
           {threadId && <WatchdogNotice bot={bot} threadId={threadId} currentThreadId={threadId} active={!offline && data?.stale !== true && (working || !!shell?.pendingRuntimeRequest)} />}
-          {threadId && <ThreadFeedbackCards threadId={threadId} readOnly={archived} />}
+          {threadId && <ThreadFeedbackCards threadId={threadId} readOnly={archived} bot={bot} />}
           {threadId && <ReviewCards visible={visibleEntries} />}
           {threadId && !archived && <ChildApprovals bot={bot} threadId={threadId} />}
           {threadId && <ForceStop threadId={threadId} items={items} readOnly={archived} />}

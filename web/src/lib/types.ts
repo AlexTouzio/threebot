@@ -107,7 +107,7 @@ export type Settings = {
   desktop?: { url: string; howTo: string } | null;
   /** The "Star Threebot on GitHub" reminder was starred or closed: it never shows again. */
   starReminderDismissed?: boolean;
-  /** Settings → Beta: Bot-suggested GitHub issues for Threebot ("ask" | "background" | "off"). */
+  /** Settings → General: Bot-suggested GitHub issues for Threebot ("ask" | "background" | "off"). */
   githubFeedback?: GithubFeedbackMode;
   /** Settings → Appearance: show grouped tool/command activity rows in Bot chats (default false). */
   showToolActivity?: boolean;
