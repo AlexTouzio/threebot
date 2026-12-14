@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,8 +28,10 @@ import {
   readLink,
   readWindowsUpdateRecord,
   rollback,
+  run,
   runtimePaths,
   startUpdateChecks,
+  startUpdater,
   switchVersion,
   tarCommand,
   WINDOWS_UPDATE_RECORD,
@@ -1136,4 +1139,48 @@ test("a Windows installer update remembers itself, so the next start reports upd
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("run() defaults windowsHide to true and allows explicit override", async () => {
+  const seen: SpawnOptions[] = [];
+  const fakeSpawn = ((_command: string, _args: readonly string[], options: SpawnOptions) => {
+    seen.push(options);
+    const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter };
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    queueMicrotask(() => {
+      child.stdout.emit("data", "ok\n");
+      child.emit("close", 0);
+    });
+    return child as unknown as ChildProcess;
+  }) as unknown as typeof import("node:child_process").spawn;
+
+  assert.equal(await run("tailscale", ["status", "--json"], { timeout: 5000 }, fakeSpawn), "ok\n");
+  assert.equal(seen[0]?.windowsHide, true);
+  assert.deepEqual(seen[0]?.stdio, ["ignore", "pipe", "pipe"]);
+  assert.equal(seen[0]?.timeout, 5000);
+
+  assert.equal(await run("tailscale", ["status"], { windowsHide: false }, fakeSpawn), "ok\n");
+  assert.equal(seen[1]?.windowsHide, false);
+
+  assert.equal(await run("tailscale", ["status"], { windowsHide: undefined }, fakeSpawn), "ok\n");
+  assert.equal(seen[2]?.windowsHide, true);
+});
+
+test("startUpdater() spawns detached background updates with windowsHide: true", () => {
+  const calls: Array<{ command: string; args: readonly string[]; options: SpawnOptions }> = [];
+  let unrefCount = 0;
+  const fakeSpawn = ((command: string, args: readonly string[], options: SpawnOptions) => {
+    calls.push({ command, args, options });
+    return { unref() { unrefCount++; } } as unknown as ChildProcess;
+  }) as unknown as typeof import("node:child_process").spawn;
+
+  startUpdater("0.1.56", { platform: "win32", cli: "C:\\Threebot\\cli.mjs", env: { THREEBOT_HOME: "C:\\Users\\me\\.threebot" }, spawnImpl: fakeSpawn });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.command, process.execPath);
+  assert.deepEqual(calls[0]?.args, ["C:\\Threebot\\cli.mjs", "update", "--yes", "0.1.56"]);
+  assert.equal(calls[0]?.options.detached, true);
+  assert.equal(calls[0]?.options.stdio, "ignore");
+  assert.equal(calls[0]?.options.windowsHide, true);
+  assert.equal(unrefCount, 1);
 });

@@ -100,7 +100,7 @@ export function within(parent: string, child: string) {
 export type Git = (cwd: string, args: string[]) => Promise<string>;
 /** Runs the machine's git. Errors carry git's exit code, or ENOENT when git isn't installed. */
 export const runGit: Git = (cwd, args) => new Promise((resolve, reject) => {
-  execFile("git", ["-C", cwd, ...args], { timeout: 15_000, maxBuffer: 8 << 20, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, (error, stdout) => error ? reject(error) : resolve(stdout));
+  execFile("git", ["-C", cwd, ...args], { timeout: 15_000, maxBuffer: 8 << 20, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, (error, stdout) => error ? reject(error) : resolve(stdout));
 });
 
 /** The repo around `dir`: its exclude file and `dir`'s path inside it. Null when `dir` isn't in a git repo. */
