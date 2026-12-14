@@ -3,6 +3,7 @@ import { Pencil, RefreshCw, Sparkles, TriangleAlert } from "lucide-react";
 import { Pill, Spinner } from "./ui";
 import { RichMarkdown } from "./RichMarkdown";
 import { selectThread, setDetailsOpen, toast, useApp } from "../store";
+import { useCanManageBot, useMember } from "./useTeam";
 import { appendPrompt } from "../lib/chatDrafts";
 import { memoryApi, type MemoryFile, type MemoryFiles, type TidyFrequency } from "../lib/memory";
 import { measureMemorySnapshot, type MemoryProximity, type MemoryScope, type MemorySnapshotStats, type MemoryTruncation } from "../../../shared/memory-snapshot.mts";
@@ -19,6 +20,9 @@ const REFRESH_MS = 5_000;
 
 /** Details › Memory: the Bot's memory file and the shared one, as Markdown that both of you edit. */
 export function MemoryTab({ bot }: { bot: Bot }) {
+  // Team members edit only their own Bots' memory; the shared file, external memory and tidy routines are the admins'.
+  const member = useMember();
+  const manage = useCanManageBot(bot.slug);
   const [files, setFiles] = useState<MemoryFiles | null>(null);
   const [error, setError] = useState("");
   const [notes, setNotes] = useState<string[]>([]);
@@ -119,6 +123,7 @@ export function MemoryTab({ bot }: { bot: Bot }) {
         editing={editing === "bot"}
         locked={editing === "shared"}
         scope="bot"
+        readOnly={!manage}
         onEdit={(on) => setEditing(on ? "bot" : null)}
         onSave={(text, expectedRevision) => memoryApi.save({ slug: bot.slug, scope: "bot", text, expectedRevision })}
         onSaved={() => void load(true)}
@@ -140,13 +145,14 @@ export function MemoryTab({ bot }: { bot: Bot }) {
         editing={editing === "shared"}
         locked={editing === "bot"}
         scope="shared"
+        readOnly={member}
         onEdit={(on) => setEditing(on ? "shared" : null)}
         onSave={(text, expectedRevision) => memoryApi.save({ slug: bot.slug, scope: "shared", text, expectedRevision })}
         onSaved={() => void load(true)}
         botName={bot.name}
       />
 
-      <ExternalMemoryCard bot={{ slug: bot.slug, name: bot.name }} />
+      {!member && <ExternalMemoryCard bot={{ slug: bot.slug, name: bot.name }} />}
 
       <div className="memory-tidy mt-1 rounded-xl border border-line bg-card p-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -156,7 +162,7 @@ export function MemoryTab({ bot }: { bot: Bot }) {
           </div>
           <Pill variant="soft" onClick={tidy}><Sparkles size={13} aria-hidden="true" /> Ask {bot.name} to tidy</Pill>
         </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+        {!member && <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
           <div className="min-w-0 flex-1">
             <div className="text-[13px]">Tidy automatically</div>
             <div className="text-[12px] text-muted">{tidyScheduleText(frequency)}{frequency !== "off" && frequency !== "custom" && " · in its own conversation"}</div>
@@ -168,8 +174,8 @@ export function MemoryTab({ bot }: { bot: Bot }) {
               </Pill>
             ))}
           </div>
-        </div>
-        {routine && <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+        </div>}
+        {!member && routine && <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-3">
           <div className="min-w-0 flex-1">
             <div className="text-[13px]">Tidy model</div>
             <p id="tidy-model-note" className="text-[12px] text-muted">Runs in its own conversation on this model.</p>
@@ -205,8 +211,10 @@ function TopicNote({ slug, name }: { slug: string; name: string }) {
   </details>;
 }
 
-function MemoryFileCard({ title, file, empty, editing, locked, scope, onEdit, onSave, onSaved, botName }: {
+function MemoryFileCard({ title, file, empty, editing, locked, scope, readOnly = false, onEdit, onSave, onSaved, botName }: {
   title: string;
+  /** Shown but not editable (a team member looking at a file only an owner or admin may change). */
+  readOnly?: boolean;
   file: MemoryFile;
   empty: string;
   editing: boolean;
@@ -267,7 +275,7 @@ function MemoryFileCard({ title, file, empty, editing, locked, scope, onEdit, on
   return <section className="mb-5" aria-label={title}>
     <div className="mb-1.5 flex items-center gap-2 px-1">
       <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted">{title} · <span className="font-mono text-[11.5px]">{file.path}</span></span>
-      {!editing && <Pill variant="soft" className="h-7 px-2.5 text-[12px]" disabled={locked} title={locked ? "Save or cancel the other file first" : undefined} onClick={start}><Pencil size={12} /> Edit</Pill>}
+      {!editing && !readOnly && <Pill variant="soft" className="h-7 px-2.5 text-[12px]" disabled={locked} title={locked ? "Save or cancel the other file first" : undefined} onClick={start}><Pencil size={12} /> Edit</Pill>}
     </div>
     {editing ? <div className="rounded-xl border border-line bg-card p-2">
       {stats.truncated && <div id={noticeId} className="mx-1 mb-2 rounded-xl border border-line bg-elevated px-3 py-2.5 text-[12.5px] leading-relaxed text-fg">
@@ -317,7 +325,7 @@ function MemoryFileCard({ title, file, empty, editing, locked, scope, onEdit, on
       </div>}
       {file.text.trim()
         ? <div className="memory-view md rounded-xl border border-line bg-card px-3.5 py-3 text-[13.5px] leading-[21px] break-words"><RichMarkdown>{file.text}</RichMarkdown></div>
-        : <button type="button" onClick={start} disabled={locked} className="w-full rounded-xl border border-dashed border-line px-3 py-2.5 text-left text-[12.5px] text-muted hover:bg-hover disabled:cursor-default disabled:hover:bg-transparent">{empty}</button>}
+        : <button type="button" onClick={start} disabled={locked || readOnly} className="w-full rounded-xl border border-dashed border-line px-3 py-2.5 text-left text-[12.5px] text-muted hover:bg-hover disabled:cursor-default disabled:hover:bg-transparent">{empty}</button>}
     </>}
   </section>;
 }

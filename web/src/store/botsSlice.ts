@@ -10,7 +10,8 @@ import { isLocalRoutineTask, loadRoutineAlerts, loadRoutineRuns, saveRoutineAler
 import { keepTasksOf, mergeTasks } from "../lib/remoteTasks";
 import { dispatchThread, environmentT3, t3, threadClient, threadTarget, uuid, type StreamHandle } from "../lib/t3";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, ScheduledTask, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
-import { deadline, GATEWAY_PATIENCE_MS, get, keepBoot, PREVIEWS_KEY, set, storeShared, useApp, type BotStatus, type State } from "./context";
+import { deadline, GATEWAY_PATIENCE_MS, get, keepBoot, memberSignedIn, PREVIEWS_KEY, set, storeShared, useApp, type BotStatus, type State } from "./context";
+import { teamApi, writeMemberPrefs, type BotVisibility } from "../lib/team";
 import { signedOut } from "./authSlice";
 import { forgetThreadCopy, interrupt, sendMessage, threadArrives } from "./threadsSlice";
 import { select } from "./uiSlice";
@@ -18,6 +19,8 @@ import { select } from "./uiSlice";
 // ---------- routine alerts & runs ----------
 /** Per-routine records from the gateway. A failure leaves the cached copy and the legacy rules in place. */
 export async function refreshRoutineAlerts(): Promise<void> {
+  // Routine records are an admin read; a member's routines still come from T3 (filtered to their Bots).
+  if (memberSignedIn()) return;
   const routineAlerts = await loadRoutineAlerts().catch(() => null);
   if (routineAlerts) set({ routineAlerts });
 }
@@ -35,6 +38,7 @@ const routineRunSequences = new Map<string, number>();
 let routineRunSequence = 0;
 /** Newest observed run per routine, from the gateway's persisted refs; no T3 projection is opened. */
 export async function refreshRoutineRuns(taskIds: string[]): Promise<void> {
+  if (memberSignedIn()) return;
   const ids = [...new Set(taskIds)].filter((id) => /^[\w:%.-]{1,600}$/.test(id)).sort();
   if (!ids.length) return;
   const state = get();
@@ -99,6 +103,30 @@ export async function refreshBots() {
   set({ bots: Object.fromEntries(bots.map((b) => [b.slug, b])) });
   if (historical) set({ historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
   keepBoot({ botsRoot: get().botsRoot, executorUrl: get().executorUrl, settings: get().settings, bots, historical: historical ?? Object.values(get().historicalBots) });
+  void refreshTeamBots();
+}
+
+/** Who owns each visible Bot and whether it's shared: the sharing switch and the sidebar badges. */
+export async function refreshTeamBots() {
+  if (!get().team) {
+    if (Object.keys(get().teamBots).length) set({ teamBots: {} });
+    return;
+  }
+  const teamBots = await teamApi.bots().catch(() => null);
+  if (teamBots) set({ teamBots });
+}
+
+/** Shares a Bot with the team or makes it private to its owner. */
+export async function setBotVisibility(slug: string, visibility: BotVisibility) {
+  const before = get().teamBots[slug];
+  if (before) set((s) => ({ teamBots: { ...s.teamBots, [slug]: { ...before, visibility } } }));
+  try {
+    const { access } = await teamApi.setBotVisibility(slug, visibility);
+    set((s) => ({ teamBots: { ...s.teamBots, [slug]: { ...(s.teamBots[slug] ?? { ownerName: "", mine: false }), ...access } } }));
+  } catch (error) {
+    if (before) set((s) => ({ teamBots: { ...s.teamBots, [slug]: before } }));
+    throw error;
+  }
 }
 
 // ---------- roster previews & tasks ----------
@@ -537,6 +565,14 @@ export function ensureBotSection(name: string) {
 }
 
 async function persistSettings(patch: Partial<Settings>) {
+  // App settings are the whole team's and only admins write them: a member's choices stay on this device.
+  const user = get().user;
+  if (user && memberSignedIn()) {
+    writeMemberPrefs(user.id, patch);
+    const current = get().settings;
+    if (current) set({ settings: { ...current, ...patch } });
+    return;
+  }
   let next: Settings;
   const executorBefore = get().settings?.beta?.executor === true;
   try { next = await api.saveSettings(patch); }

@@ -27,7 +27,8 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let loading: Promise<SystemInfo> | undefined;
 
 function refresh() {
-  if (loading) return;
+  // Versions and updates are the admins' to manage: a team member's app never asks.
+  if (loading || useApp.getState().user?.role === "member") return;
   const request = loading = api.system();
   void request.then(info => {
     if (request !== loading) return;

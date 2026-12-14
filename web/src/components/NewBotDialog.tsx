@@ -40,7 +40,10 @@ export function NewBotDialog() {
   // A machine that went offline or was unpaired since it was picked falls back to this one.
   const host = hosts.find((machine) => machine.environmentId === hostChoice) ?? null;
   const moreSummary = host ? `On ${host.label} · section, role, instructions, look` : hosts.length ? "Machine, section, role, instructions, look" : "Section, role, instructions, look";
-  const first = Object.keys(bots).length === 0;
+  // A team member's first Bot is just theirs: the instance's main Bot, Templates, imports and adopting
+  // projects stay with admins (the gateway refuses them for members).
+  const member = useApp((s) => s.user?.role === "member");
+  const first = Object.keys(bots).length === 0 && !member;
   const [name, setName] = useState(first ? "Threebot" : "");
   const [sectionChoice, setSectionChoice] = useState("");
   const [sectionName, setSectionName] = useState("");
@@ -106,19 +109,19 @@ export function NewBotDialog() {
                 ? "Connect T3 Code first so your Bot can start."
                 : "No AI provider is ready yet — set one up so this Bot can reply."}
             </span>
-            {!needsT3Setup && (
+            {!needsT3Setup && !member && (
               <Pill variant="soft" className="shrink-0" onClick={() => openDialog("setup")}>
                 Set up provider
               </Pill>
             )}
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-2 px-5 pt-3">
+        {!member && <div className="flex flex-wrap items-center gap-2 px-5 pt-3">
           <button type="button" className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-3.5 text-[13px] hover:bg-hover" onClick={() => setBrowsingTemplates(true)}>
             <Sparkles size={14} aria-hidden="true" /> Browse Templates
           </button>
           <button type="button" className="min-h-11 rounded-xl border border-line px-4 text-[13px] hover:bg-hover" onClick={() => setImporting(true)}>{t("bots.archive.importButton")}</button>
-        </div>
+        </div>}
         <div className="new-bot-preview flex flex-col items-center px-5 pt-5">
           <button type="button" aria-label={t("bots.avatar.editAria")} onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} definition={avatar.avatarDefinition} size={184} state="idle" /></button>
           <input
@@ -195,9 +198,9 @@ export function NewBotDialog() {
         <Pill onClick={create} disabled={!canCreate}>
           {busy && <Spinner />} {t("common.create")}
         </Pill>
-        <button type="button" disabled={busy} onClick={() => openDialog("adopt-project")} className="new-bot-from-project ml-auto flex h-9 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hover:bg-hover hover:text-fg">
+        {!member && <button type="button" disabled={busy} onClick={() => openDialog("adopt-project")} className="new-bot-from-project ml-auto flex h-9 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hover:bg-hover hover:text-fg">
           <FolderGit2 size={14} aria-hidden="true" /> {t("bots.create.fromProject")}
-        </button>
+        </button>}
       </div>
       {browsingTemplates && (
         <TemplateStoreDialog

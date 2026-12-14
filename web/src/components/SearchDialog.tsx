@@ -37,6 +37,8 @@ const FILTER_LABEL_KEY: Record<Filter, MessageKey> = {
   Apps: "nav.commandPalette.filterApps",
 };
 const MIN_MESSAGE_QUERY = 2;
+/** Command palette actions that open admin-only screens or settings. */
+const MEMBER_HIDDEN_ACTIONS = new Set(["templates", "new-room", "vault", "apps", "map", "projects", "auto-review", "new-routine"]);
 const CURATED = 5;
 const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 
@@ -101,6 +103,7 @@ export function SearchDialog() {
   const autoReview = useApp((s) => s.settings?.autoReview !== false);
   const sideChats = useApp((s) => s.runtimeFeatures.sideChats);
   const projectsOn = useProjectsOn();
+  const member = useApp((s) => s.user?.role === "member");
   // Apps come from Executor, a Labs feature: without it there is no Apps filter or Connect Apps action.
   const executorOn = useExecutorOn();
   const filters = executorOn ? FILTERS : FILTERS.filter((name) => name !== "Apps");
@@ -189,7 +192,11 @@ export function SearchDialog() {
     // Closing the palette goes Back in history, and returning to the chat entry closes Details. A
     // Details action moves forward instead, as opening a search result does.
     const closeForward = () => useApp.setState((s) => ({ dialog: null, searchResultRevision: s.searchResultRevision + 1 }));
-    const add = (id: string, action: Omit<Action, "kind" | "key" | "group">, group: Action["group"] = "app") => list.push({ kind: "action", key: `action:${id}`, group, ...action });
+    // Team members get no admin actions: Templates, rooms, vault, Apps, the Bot Map, permissions, routines.
+    const add = (id: string, action: Omit<Action, "kind" | "key" | "group">, group: Action["group"] = "app") => {
+      if (member && (MEMBER_HIDDEN_ACTIONS.has(id) || id.startsWith("run:"))) return;
+      list.push({ kind: "action", key: `action:${id}`, group, ...action });
+    };
     const openTab = (tab: DetailsTab) => () => { closeForward(); setDetailsOpen(true); useApp.setState({ detailsTab: tab }); };
     if (bot) {
       const hasModels = providers.some((provider) => provider.models.length > 0);
@@ -233,7 +240,7 @@ export function SearchDialog() {
       add(`run:${task.id}`, { title: t("nav.commandPalette.actionRunRoutineTitle", { title: task.title }), detail: t("nav.commandPalette.actionRunRoutineDetail", { bot: owner.name }), icon: Play, keywords: `run now routine test ${owner.name}`, confirm: true, run: () => { close(); testRoutine(task).then(() => toast(t("bots.routines.startedToast", { title: task.title })), (error: Error) => toast(error.message || t("bots.routines.runError"))); } }, "routine");
     }
     return list;
-  }, [t, bot, threadId, selectedThreadId, threads, providers, currentModel, detailsOpen, sidebarCompact, autoReview, sideChats, projectsOn, executorOn, needs, tasks, bots, routineAlerts]);
+  }, [t, bot, threadId, selectedThreadId, threads, providers, currentModel, detailsOpen, sidebarCompact, autoReview, sideChats, projectsOn, executorOn, needs, tasks, bots, routineAlerts, member]);
 
   const sections = useMemo((): Section[] => {
     const ranked = (label: string, item: Result, searchable: Searchable): Entry | null => {

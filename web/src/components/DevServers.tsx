@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Modal } from "./ui";
 import type { Bot } from "../lib/types";
 import { copyText } from "../lib/t3";
+import { memberSession } from "../lib/teamRole";
 
 type Server = { id: string; bot: string; project: string; machine: string; port: number; status: "running" | "stopped" | "unavailable"; urls: { kind: "localhost" | "lan" | "tailscale"; url: string }[]; logs: string | null };
 type State = { status: "available" | "unavailable"; servers: Server[] };
@@ -24,6 +25,8 @@ const publish = (next: State) => { cache = next; for (const listener of listener
 
 async function refresh() {
   if (!visible()) return;
+  // Dev server discovery covers every Bot on this machine: admins only in team mode.
+  if (memberSession()) { publish({ status: "unavailable", servers: [] }); return; }
   inflight?.abort();
   const request = new AbortController();
   inflight = request;

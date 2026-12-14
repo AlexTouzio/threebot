@@ -27,6 +27,8 @@ import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import { chatModelFrom } from "../../lib/routines";
 import { DetailsRoutinesTab, DetailsSection } from "./DetailsRoutinesTab";
 import { useT } from "../../i18n";
+import { BotOwnerLine, BotVisibilitySection } from "../BotSharing";
+import { useCanManageBot, useMember } from "../useTeam";
 
 export function DetailsOverviewTab({
   bot,
@@ -54,15 +56,20 @@ export function DetailsOverviewTab({
   onCreateRoutine: () => void;
 }) {
   const t = useT();
+  // Team members: their routines, Apps, usage and the audit log are managed by admins.
+  const member = useMember();
+  const manage = useCanManageBot(bot.slug);
   return (
     <>
+      {!showRoutines && !archived && threadId === bot.mainThreadId && <BotVisibilitySection slug={bot.slug} />}
+      {!showRoutines && !archived && threadId === bot.mainThreadId && <BotOwnerLine slug={bot.slug} />}
       {!showRoutines && (
         <div className="profile-actions mb-6 hidden overflow-hidden rounded-[20px] bg-card px-4">
-          <ProfileAction icon={<Clock size={20} />} label={t("bots.routines.title")} detail={t("bots.routines.enabledCount", { count: tasks.filter((t) => t.enabled).length })} onClick={onOpenRoutines} />
+          {!member && <ProfileAction icon={<Clock size={20} />} label={t("bots.routines.title")} detail={t("bots.routines.enabledCount", { count: tasks.filter((t) => t.enabled).length })} onClick={onOpenRoutines} />}
           <ProfileAction icon={<Sparkles size={20} />} label={t("bots.skills.title")} onClick={() => onOpenSkills("mobile")} triggerRef={mobileSkillsRef} />
         </div>
       )}
-      {!showRoutines && !archived && <ModelSection bot={bot} threadId={threadId} />}
+      {!showRoutines && !archived && (manage || threadId !== bot.mainThreadId) && <ModelSection bot={bot} threadId={threadId} />}
       {/* A real row, not a counter: nothing is read until the page opens. */}
       {!showRoutines && !archived && (
         <div className="details-skills mb-5">
@@ -80,10 +87,10 @@ export function DetailsOverviewTab({
           </button>
         </div>
       )}
-      {!showRoutines && !archived && threadId === bot.mainThreadId && <BotMcpSection bot={bot} />}
+      {!showRoutines && !archived && !member && threadId === bot.mainThreadId && <BotMcpSection bot={bot} />}
       {!showRoutines && !archived && (threadId === bot.mainThreadId || threadId === botMainThreadKey(bot)) && <BotMachineSection bot={bot} />}
       {!showRoutines && !archived && threadId === bot.mainThreadId && <CodingWorkSection bot={bot} />}
-      {!showRoutines && !archived && <BotUsageLine bot={bot} />}
+      {!showRoutines && !archived && !member && <BotUsageLine bot={bot} />}
       {!showRoutines && threadId && <DetailsPullRequests threadId={threadId} />}
       {!showRoutines && threadId && <ThreadFamily bot={bot} threadId={threadId} />}
       {!showRoutines && threadId && <SideChatList parentThreadId={threadId} />}
@@ -94,7 +101,7 @@ export function DetailsOverviewTab({
       )}
       {!archived && (
         <div className={showRoutines ? "" : "profile-routines"}>
-          <DetailsBody bot={bot} tasks={tasks} onOpenRoutine={onOpenRoutine} onCreate={onCreateRoutine} routinesOnly={showRoutines} />
+          <DetailsBody bot={bot} tasks={tasks} onOpenRoutine={onOpenRoutine} onCreate={onCreateRoutine} routinesOnly={showRoutines} member={member} manage={manage} />
         </div>
       )}
     </>
@@ -241,7 +248,7 @@ function ProfileAction({ icon, label, detail, onClick, triggerRef }: { icon: Rea
   return <button ref={triggerRef} className="flex w-full items-center gap-3 border-b border-line py-4 text-left last:border-0" onClick={onClick}><span className="text-muted">{icon}</span><span className="flex-1 text-[17px]">{label}</span><span className="text-[15px] text-muted">{detail}</span><ChevronRight size={18} className="text-muted" /></button>;
 }
 
-function DetailsBody({ bot, tasks, onOpenRoutine, onCreate, routinesOnly }: { bot: Bot; tasks: ScheduledTask[]; onOpenRoutine: (id: string) => void; onCreate: () => void; routinesOnly: boolean }) {
+function DetailsBody({ bot, tasks, onOpenRoutine, onCreate, routinesOnly, member, manage }: { bot: Bot; tasks: ScheduledTask[]; onOpenRoutine: (id: string) => void; onCreate: () => void; routinesOnly: boolean; member: boolean; manage: boolean }) {
   const t = useT();
   // Nothing running (or no discovery here) means no section at all: Details stays for what exists.
   const hasDevServers = runningServers(useDevServers(bot)).length > 0;
@@ -249,15 +256,15 @@ function DetailsBody({ bot, tasks, onOpenRoutine, onCreate, routinesOnly }: { bo
   const [sharingTemplate, setSharingTemplate] = useState(false);
   return (
     <>
-      <DetailsRoutinesTab bot={bot} tasks={tasks} onOpenRoutine={onOpenRoutine} onCreate={onCreate} routinesOnly={routinesOnly} />
+      {!member && <DetailsRoutinesTab bot={bot} tasks={tasks} onOpenRoutine={onOpenRoutine} onCreate={onCreate} routinesOnly={routinesOnly} />}
       {!routinesOnly && <>
-        {hasDevServers && <DetailsSection title={t("bots.details.devServersTitle")}><DevServersRow bot={bot} /></DetailsSection>}
+        {!member && hasDevServers && <DetailsSection title={t("bots.details.devServersTitle")}><DevServersRow bot={bot} /></DetailsSection>}
         <div className="notifications-setting"><DetailsSection title={t("bots.details.notificationsTitle")}>
           <div className="overflow-hidden rounded-2xl bg-card">
             <div className="flex items-center gap-3 px-3.5 py-3">
               <div className="notifications-label hidden min-w-0 flex-1 text-[17px]">{t("bots.details.notificationsTitle")}</div>
               <div className="notifications-inline min-w-0 flex-1 text-[13px] text-muted">{t("bots.details.notificationsDesc")}</div>
-              <Switch checked={bot.notifications !== false} onChange={(v) => updateBot(bot.slug, { notifications: v })} label={t("bots.details.notificationsTitle")} />
+              <Switch checked={bot.notifications !== false} disabled={!manage} onChange={(v) => updateBot(bot.slug, { notifications: v })} label={t("bots.details.notificationsTitle")} />
             </div>
             <DevicePushRow />
           </div>
@@ -269,15 +276,15 @@ function DetailsBody({ bot, tasks, onOpenRoutine, onCreate, routinesOnly }: { bo
             <span className="truncate" title={bot.workspaceRoot}>{bot.workspaceRoot}</span>
           </div>
         </DetailsSection>
-        <DetailsSection title={t("bots.details.shareTitle")}>
+        {!member && <DetailsSection title={t("bots.details.shareTitle")}>
           <div className="overflow-hidden rounded-2xl bg-card">
             <button type="button" onClick={() => setExporting(true)} className="min-h-11 w-full px-3.5 text-left text-[13px] hover:bg-hover">{t("bots.archive.exportButton")}</button>
             <button type="button" onClick={() => setSharingTemplate(true)} className="min-h-11 w-full border-t border-line px-3.5 text-left text-[13px] hover:bg-hover">Share as Template</button>
           </div>
-        </DetailsSection>
+        </DetailsSection>}
         {exporting && <BotExportDialog bot={bot} onClose={() => setExporting(false)} />}
         {sharingTemplate && <ShareTemplateModal sourceBot={bot} onClose={() => setSharingTemplate(false)} />}
-        <AuditTimeline bot={bot} />
+        {!member && <AuditTimeline bot={bot} />}
       </>}
     </>
   );

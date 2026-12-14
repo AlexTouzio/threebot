@@ -4,6 +4,8 @@ import { writeBoot, type CachedBoot } from "../lib/threadCache";
 import type { RoomSummary, RoomView } from "../lib/rooms";
 import type { RoutineRecord, RoutineRunRef } from "../lib/routineAlerts";
 import type { VaultItem } from "../lib/vault";
+import type { TeamBotAccess, TeamUser } from "../lib/team";
+import { setMemberSession } from "../lib/teamRole";
 import type {
   Bot, DetailsTab, Machine, ModelSelection, ProjectShell, Provider, ProviderModelPreferences,
   Run, RuntimeFeatures, RuntimeRequest, ScheduledTask, Settings, SnoozePreset, Subagent,
@@ -66,7 +68,14 @@ export type State = {
   archiveError: string | null;
   olderSettledCursor: { settledAt: string; threadId?: string } | null;
   archivedThreads: Record<string, ThreadShell>;
-  auth: "unknown" | "loading" | "access" | "password" | "error" | "ready";
+  /** "join": the address carries a team invite, and the join form shows before anything else. */
+  auth: "unknown" | "loading" | "access" | "password" | "join" | "error" | "ready";
+  /** Team mode is on: more than one person signs in to this instance. */
+  team: boolean;
+  /** Who is signed in, from /api/session. Null on a gateway without team mode (the owner). */
+  user: TeamUser | null;
+  /** Who owns each Bot this person can see, and whether it's shared (team mode only). */
+  teamBots: Record<string, TeamBotAccess>;
   connection: "connecting" | "open" | "closed";
   /** This page opened from what the device kept, or lost a socket it had: what is on screen is the last copy. */
   offline: boolean;
@@ -157,6 +166,9 @@ export const useApp = create<State>(() => ({
   olderSettledCursor: null,
   archivedThreads: {},
   auth: "unknown",
+  team: false,
+  user: null,
+  teamBots: {},
   connection: "closed",
   offline: false,
   roomStale: false,
@@ -241,5 +253,11 @@ export const storeShared = {
 
 /** What the next launch needs when the gateway cannot be reached. Best effort: a full quota changes nothing here. */
 export function keepBoot(boot: Omit<CachedBoot, "v" | "savedAt">) {
-  void writeBoot(boot);
+  const { team, user } = get();
+  void writeBoot({ ...boot, team, user });
 }
+
+/** A team member signed in: admin-only screens and their gateway reads are skipped. */
+export const memberSignedIn = () => get().user?.role === "member";
+// Modules that can't import the store read the same answer from lib/teamRole.
+useApp.subscribe((state) => setMemberSession(state.user?.role === "member"));

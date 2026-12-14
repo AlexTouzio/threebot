@@ -31,6 +31,8 @@ export {
   updateRoutineAlerts,
   refreshRoutineRuns,
   refreshBots,
+  refreshTeamBots,
+  setBotVisibility,
   refreshPreviews,
   subscribeTasks,
   syncRemoteTasks,

@@ -7,16 +7,19 @@ import { isShareId, shareIdFromSearch, withoutShareParam } from "../lib/shareTar
 import type { Bot, Machine, Provider } from "../lib/types";
 import { threadGroupsSetting } from "../lib/threadGroups";
 import { vaultApi } from "../lib/vault";
-import { get, keepBoot, set, storeShared } from "./context";
+import { get, keepBoot, memberSignedIn, set, storeShared } from "./context";
 import { notifyFeedbackChange, resumeGatewayEvents, startGatewayEvents } from "./events";
 import { notifyMcpChange } from "../lib/mcp";
-import { botMainThreadKey, refreshBots, refreshRoutineAlerts, subscribeTasks, syncRemoteTasks } from "./botsSlice";
+import { botMainThreadKey, refreshBots, refreshRoutineAlerts, refreshTeamBots, subscribeTasks, syncRemoteTasks } from "./botsSlice";
 import { parseAppRoute } from "../../../shared/deep-link.mts";
 import { hydrateRooms, loadRoom, loadRooms, selectRoom, showRoom } from "./roomsSlice";
 import { rememberNodes } from "../lib/nodeFailover";
 import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell, syncRemoteShells } from "./threadsSlice";
 import { openBotMap, openWork } from "./uiSlice";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
+import { joinTokenFromSearch, withMemberPrefs, type TeamUser } from "../lib/team";
+import type { Session } from "../lib/api";
+import type { Settings } from "../lib/types";
 
 let booted = false;
 let runtimeStarted = false;
@@ -62,10 +65,18 @@ function leaveLoginRoute() {
   history.replaceState(null, "", target.origin === location.origin ? target.pathname + target.search : location.pathname.replace(/login\/?$/, ""));
 }
 
+/** Who is signed in, and the shared settings as they see them (a member's own choices layered on). */
+function identity(session: Pick<Session, "team" | "user">) {
+  return { team: session.team, user: session.user };
+}
+const seen = (settings: Settings, user: TeamUser | null) => withMemberPrefs(settings, user);
+
 async function initialize() {
   set({ auth: "loading" });
   try {
     leaveLoginRoute();
+    // An invite link opens its own page first: the person joining has no session yet.
+    if (joinTokenFromSearch(location.search)) return set({ auth: "join" });
     holdShareRoute();
     const cachedBoot = await readBoot();
     if (cachedBoot) {
@@ -75,9 +86,10 @@ async function initialize() {
     }
     const session = await api.session();
     if (!session.authenticated) return signedOut(session);
+    set(identity(session));
     const [config, settings, bots, historical] = await initialData();
     const needsT3Setup = config.needsT3Setup === true;
-    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup, settings, bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup, settings: seen(settings, session.user), bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
     keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
     openRoute(bots, historical);
     void loadRooms().catch(() => {});
@@ -86,6 +98,7 @@ async function initialize() {
     void loadVault();
     if (!needsT3Setup) void loadMachines();
     void refreshRoutineAlerts();
+    void refreshTeamBots();
     booted = true;
     set({ auth: "ready" });
   } catch {
@@ -101,11 +114,19 @@ async function confirmLaunch() {
     return get().connection === "open" ? undefined : set({ offline: true });
   }
   if (!session.authenticated) return signedOut(session);
+  // The copy on this device was saved for someone else (another teammate signed in here): drop it.
+  // A copy from before team mode named nobody: that was the owner.
+  if ((get().user?.id ?? "owner") !== (session.user?.id ?? "owner")) {
+    await forgetDeviceCopy();
+    location.reload();
+    return;
+  }
+  set(identity(session));
   try {
     const revision = storeShared.botsRevision;
     const [config, settings, bots, historical] = await initialData();
     if (get().auth !== "ready") return;
-    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup: config.needsT3Setup === true, settings });
+    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup: config.needsT3Setup === true, settings: seen(settings, session.user) });
     if (revision === storeShared.botsRevision && !storeShared.pendingBotMutations) {
       set({ bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
       keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
@@ -117,6 +138,7 @@ async function confirmLaunch() {
     void loadVault();
     void loadMachines();
     void refreshRoutineAlerts();
+    void refreshTeamBots();
   } catch {
     // The gateway answered the session but not the rest: the copy stays, the socket keeps trying.
   }
@@ -211,7 +233,8 @@ function openShareRoute() {
 
 function openFromCopy(cachedBoot: CachedBoot) {
   storeShared.copied = true;
-  set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+  const user = cachedBoot.user ?? null;
+  set({ team: cachedBoot.team === true, user, botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings ? seen(cachedBoot.settings, user) : null, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
   // The share waits for confirmLaunch: an expired session must keep it through sign-in.
   launchSearch = openRoute(cachedBoot.bots, cachedBoot.historical, { share: false }) ? null : location.search;
   void hydrateRooms();
@@ -404,12 +427,16 @@ function stopSaving() {
 }
 
 export async function loadVault() {
+  // The vault is the owner's: members never read it.
+  if (memberSignedIn()) return null;
   const items = await vaultApi.list().catch(() => null);
   if (items) set({ vault: items });
   return items;
 }
 
 export async function loadMachines(fresh = false) {
+  // Machines and their links are admin settings; a member's Bots all run on this machine.
+  if (memberSignedIn()) return null;
   const result = await api.machines(fresh).catch(() => null);
   if (result) {
     // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.

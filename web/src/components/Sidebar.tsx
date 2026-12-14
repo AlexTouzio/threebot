@@ -24,6 +24,8 @@ import { prefetchIntent } from "../lib/prefetchIntent";
 import { useGlobalShortcutsActive } from "../lib/shortcuts";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type TranslateFn } from "../i18n";
+import { canManageBotNow, useMember } from "./useTeam";
+import { BotTeamBadge } from "./BotSharing";
 
 function preview(bot: Bot, status: BotStatus, t: TranslateFn) {
   const s = useApp.getState();
@@ -67,6 +69,9 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     };
   }, []);
   const width = useApp((s) => s.sidebarWidth);
+  const accountName = useApp((s) => s.user?.role === "member" ? s.user.name : null);
+  // Team members: no rooms, Templates, Apps or profiles, and only their own Bots can be rearranged.
+  const member = useMember();
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [deletingSection, setDeletingSection] = useState<string | null>(null);
   const [sectionBusy, setSectionBusy] = useState(false);
@@ -175,7 +180,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     };
     const items: MenuItem[] = [
       { label: t("nav.newBot"), icon: <BotIcon size={15} />, onSelect: () => openDialog("new-bot") },
-      { label: t("nav.newRoom"), icon: <Users size={15} />, onSelect: () => openDialog({ kind: "room" }) },
+      ...(member ? [] : [{ label: t("nav.newRoom"), icon: <Users size={15} />, onSelect: () => openDialog({ kind: "room" }) }]),
     ];
     if (routineBots.length) items.push({
       label: t("bots.routines.newAria"), icon: <Clock size={15} />,
@@ -183,7 +188,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
         ? { detail: routineBots[0].name, onSelect: () => startRoutine(routineBots[0]) }
         : { items: routineBots.map(bot => ({ label: bot.name, onSelect: () => startRoutine(bot) })) }),
     });
-    items.push("divider", { label: t("nav.templates"), icon: <Sparkles size={15} />, onSelect: () => openDialog("templates") });
+    if (!member) items.push("divider", { label: t("nav.templates"), icon: <Sparkles size={15} />, onSelect: () => openDialog("templates") });
     setMenu({ x: rect.left, y: rect.bottom + 6, items });
   };
 
@@ -241,6 +246,13 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       ? { label: wide ? "Unhide" : t("nav.showInSidebar"), icon: <Eye size={14} />, onSelect: () => report((async () => { if (t3Archived) await unarchiveBotProject(bot); if (bot.hidden) await updateBot(bot.slug, { hidden: false }); })()) }
       : { label: wide ? "Hide" : t("nav.hideFromSidebar"), danger: wide, icon: <EyeOff size={14} />, onSelect: () => bot.primary ? openDialog({ kind: "main-bot", intent: { kind: "hide", slug: bot.slug } }) : report(updateBot(bot.slug, { hidden: true, pinned: false })) };
     const deleteItem: MenuItem = { label: bot.adopted ? t("nav.turnBackIntoProject") : t("common.delete"), icon: bot.adopted ? <FolderInput size={14} /> : <Trash2 size={14} />, danger: true, onSelect: () => bot.primary && Object.keys(bots).length > 1 ? openDialog({ kind: "main-bot", intent: { kind: "delete", slug: bot.slug } }) : openDialog({ kind: "delete-bot", slug: bot.slug }) };
+    if (!canManageBotNow(bot.slug)) {
+      // Someone else's shared Bot: this member can read and finish its chats, not change the Bot.
+      setMenu({ x: e.clientX, y: e.clientY, items: [...lifecycleItems(thread, t), unreadItem, copyIdItem] });
+      return;
+    }
+    // A member's own Bot: the team-wide roles (main Bot, Bot creator) stay with admins.
+    const teamItems = (items: MenuItem[]) => member ? items.filter((item) => item !== mainBotItem && item !== creatorItem) : items;
     if (wide) {
       const pinned = isPinnedBot(bot);
       const items: MenuItem[] = [
@@ -248,8 +260,8 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
         unreadItem,
         ...(bot.primary ? [mainBotItem] : [pinItem, moveItem]),
         hideItem,
-        { label: t("common.more"), icon: <Ellipsis size={14} />, items: [...(pinned ? lifecycleItems(thread, t) : []), ...(bot.primary ? [] : [mainBotItem, creatorItem]), renameItem, copyIdItem, deleteItem] },
-      ];
+        { label: t("common.more"), icon: <Ellipsis size={14} />, items: teamItems([...(pinned ? lifecycleItems(thread, t) : []), ...(bot.primary ? [] : [mainBotItem, creatorItem]), renameItem, copyIdItem, deleteItem]) },
+      ].filter((item) => !member || item !== mainBotItem);
       setMenu({ x: e.clientX, y: e.clientY, items });
       return;
     }
@@ -259,14 +271,14 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       unreadItem,
       ...(bot.primary ? [] : [pinItem, moveItem]),
       renameItem,
-      { label: t("common.more"), icon: <Ellipsis size={14} />, items: [...archiveItems, mainBotItem, creatorItem, copyIdItem, hideItem] },
+      { label: t("common.more"), icon: <Ellipsis size={14} />, items: teamItems([...archiveItems, mainBotItem, creatorItem, copyIdItem, hideItem]) },
       "divider",
       deleteItem,
     ];
     setMenu({ x: e.clientX, y: e.clientY, items });
   };
 
-  const dragProps = (bot: Bot): HTMLAttributes<HTMLElement> => wide || bot.primary || bot.creator ? {} : {
+  const dragProps = (bot: Bot): HTMLAttributes<HTMLElement> => wide || bot.primary || bot.creator || !canManageBotNow(bot.slug) ? {} : {
     draggable: true,
     onDragStart: (event) => {
       flushSync(() => setDragged(bot));
@@ -294,7 +306,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       <RoundButton ref={sidebarToggleRef} className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" onClick={() => setSidebarCompact(false)} title={shortcutsActive ? t("nav.expandSidebarShortcut", { shortcut: "⌘B" }) : t("nav.expandSidebar")} aria-label={t("nav.expandSidebar")} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined}><PanelLeftOpen size={16} /></RoundButton>
     </div>
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4">
-      <div className="flex justify-center"><ProfileSwitcher /></div>
+      {!member && <div className="flex justify-center"><ProfileSwitcher /></div>}
       <div className="flex justify-center"><RoundButton title={t("common.create")} aria-label={t("common.create")} aria-haspopup="menu" onClick={openCreate}><Plus size={17} /></RoundButton></div>
       <WorkRow compact current={page === "work"} />
       {[pinned, ...groups.map((g) => g.bots)].filter((group) => group.length).map((group, index) => <div key={index} className="flex flex-col items-center gap-2 border-b border-line py-3 last:border-0">{group.map((bot) => {
@@ -305,7 +317,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
         const state = notificationStateWords(dot, working);
         return <RosterButton key={bot.slug} title={`${bot.name}${role ? " · " + role : ""}${state ? " · " + state : ""}`} aria-label={`${bot.name}${role ? ", " + role.toLowerCase() : ""}${notificationStateSuffix(dot, working)}`} aria-description={role ?? undefined} aria-current={selected === bot.slug ? "page" : undefined} onClick={() => select(bot.slug)} prefetch={bot} onMenu={(event) => openMenu(event, bot)} className={clsx("relative grid size-[54px] place-items-center rounded-[14px]", selected === bot.slug ? "bg-active" : "hover:bg-hover")} data-dot={dot?.state} data-working={working || undefined}><ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={36} role={role} />{dot && <SemanticDot dot={dot} className="absolute right-1 bottom-1" />}</RosterButton>;
       })}</div>)}
-      <RoomsCompact />
+      {!member && <RoomsCompact />}
     </div>
     <div className="flex shrink-0 flex-col items-center pt-2 empty:hidden"><UpdateButton compact /></div>
     <AccountRow compact />
@@ -315,12 +327,12 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   return (
     <aside aria-description={shortcutsActive ? t("nav.toggleCompactDescription") : undefined} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined} className={clsx("bot-sidebar flex h-full shrink-0 flex-col bg-sidebar", wide ? "mobile-home w-full" : "")} style={wide ? undefined : { width }}>
       <div className="sidebar-header flex h-[52px] shrink-0 items-center justify-end gap-2 px-3">
-        <ProfileSwitcher />
+        {!member && <ProfileSwitcher />}
         <RoundButton onClick={() => openDialog("search")} title={shortcutsActive ? t("nav.searchShortcut", { shortcut: "⌘K" }) : t("common.search")} aria-label={t("common.search")}>
           <Search size={wide ? 19 : 15} />
         </RoundButton>
         {wide
-          ? <button className="mobile-account grid size-11 place-items-center rounded-full border border-line bg-elevated text-[18px] font-semibold" aria-label={t("nav.settings")} onClick={() => { useApp.setState({ settingsPane: "overview" }); openDialog("settings"); }}>{(settings?.userName || t("common.you"))[0].toUpperCase()}</button>
+          ? <button className="mobile-account grid size-11 place-items-center rounded-full border border-line bg-elevated text-[18px] font-semibold" aria-label={t("nav.settings")} onClick={() => { useApp.setState({ settingsPane: "overview" }); openDialog("settings"); }}>{(accountName ?? (settings?.userName || t("common.you")))[0]?.toUpperCase()}</button>
           : <>
               <button type="button" className="new-bot-button inline-flex h-8 min-w-0 items-center gap-1 rounded-full bg-pill px-3 text-[13px] font-medium text-pill-fg hover:opacity-90" onClick={openCreate} aria-haspopup="menu"><Plus className="shrink-0" size={15} /><span className="truncate">{t("common.create")}</span></button>
               <RoundButton ref={sidebarToggleRef} className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" onClick={() => setSidebarCompact(true)} title={shortcutsActive ? t("nav.collapseSidebarShortcut", { shortcut: "⌘B" }) : t("nav.collapseSidebar")} aria-label={t("nav.collapseSidebar")} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined}><PanelLeftClose size={16} /></RoundButton>
@@ -353,7 +365,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
                     <ActivityAvatar threadId={b.mainThreadId} status={st} quietWaiting={wide} shape={b.shape} color={b.color} material={b.material} picture={b.avatarImage} petdex={b.avatarPetdex} size={wide ? 52 : 60} role={role} />
                     {dot && <SemanticDot dot={dot} className="absolute -top-0.5 -right-0.5" />}
                   </span>
-                  <span className="pinned-name w-full truncate px-1 text-center text-[12px] text-fg/90">{b.name}{role && <span className="pinned-role-label block text-[10px] text-muted">{role}</span>}</span>
+                  <span className="pinned-name w-full truncate px-1 text-center text-[12px] text-fg/90"><BotTeamBadge slug={b.slug} compact className="me-0.5 align-[-1px]" />{b.name}{role && <span className="pinned-role-label block text-[10px] text-muted">{role}</span>}</span>
                 </RosterButton>
                 <button aria-label={t("nav.optionsForBot", { name: b.name })} title={t("nav.optionsForBot", { name: b.name })} onClick={(event) => openMenu(event, b)} className="absolute -top-1 right-0 grid size-7 place-items-center rounded-full bg-sidebar text-muted hover:bg-hover"><Ellipsis size={16} /></button>
                 </div>
@@ -382,7 +394,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
           </div>
         ))}
 
-        <RoomsSection large={wide} />
+        {!member && <RoomsSection large={wide} />}
 
         {Object.keys(bots).length === 0 && (
           <div className="px-3 pt-6 text-center text-[13px] text-muted">
@@ -390,9 +402,9 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
             <button onClick={() => openDialog("new-bot")} className="mt-3 block w-full rounded-xl bg-hover py-2 text-fg hover:bg-active">
               {t("nav.createFirstBot")}
             </button>
-            <button onClick={() => openDialog("templates")} className="mt-2 block w-full rounded-xl border border-line py-2 text-fg hover:bg-hover">
+            {!member && <button onClick={() => openDialog("templates")} className="mt-2 block w-full rounded-xl border border-line py-2 text-fg hover:bg-hover">
               {t("nav.templates")}
-            </button>
+            </button>}
           </div>
         )}
 
@@ -407,9 +419,9 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
         )}
       </div>
 
-      <SidebarReminders large={wide} suppressed={quiet} />
+      <SidebarReminders large={wide} suppressed={quiet || member} />
       {wide ? <div className="mobile-home-toolbar flex shrink-0 items-center gap-3 px-4 py-3">
-        <RoundButton className="size-11" onClick={openApps} aria-label={t("nav.apps")}><LayoutGrid size={21} /></RoundButton>
+        {!member && <RoundButton className="size-11" onClick={openApps} aria-label={t("nav.apps")}><LayoutGrid size={21} /></RoundButton>}
         <UpdateButton large className="me-auto" />
         <button className="mobile-new-bot" onClick={openCreate} aria-label={t("common.create")} aria-haspopup="menu"><Plus size={20} aria-hidden="true" /> {t("common.create")}</button>
       </div> : <AccountRow />}
@@ -467,7 +479,7 @@ function BotRow({ bot, selected, onMenu, large, visible }: { large: boolean; vis
     >
       <ActivityAvatar threadId={bot.mainThreadId} status={st} quietWaiting={large} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={large ? 44 : 36} />
       <span className="min-w-0 flex-1">
-        <span className="flex items-baseline gap-2"><span className="bot-row-name block min-w-0 flex-1 truncate text-[13.5px] leading-5 text-fg">{bot.name}</span><span className="bot-row-time hidden shrink-0 text-[12px] text-faint">{messageDate(p.at ?? undefined)}</span></span>
+        <span className="flex items-baseline gap-2"><span className="bot-row-name block min-w-0 flex-1 truncate text-[13.5px] leading-5 text-fg">{bot.name}</span><BotTeamBadge slug={bot.slug} className="max-w-[45%]" /><span className="bot-row-time hidden shrink-0 text-[12px] text-faint">{messageDate(p.at ?? undefined)}</span></span>
         <span className={clsx("bot-row-preview flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[18px]", p.tone === "attention" ? "text-attention" : "text-muted")}>{p.icon && <PreviewIcon>{p.icon}</PreviewIcon>}<span className="min-w-0 truncate">{p.text}</span></span>
       </span>
       {/* The spinner and the semantic dot have separate slots: both can apply at once. */}
@@ -499,8 +511,10 @@ function AccountRow({ compact = false }: { compact?: boolean }) {
   const t = useT();
   const settings = useApp((s) => s.settings);
   const connection = useApp((s) => s.connection);
+  // A team member is shown by their team name; the owner by the name the Bots call them.
+  const memberName = useApp((s) => s.user?.role === "member" ? s.user.name : null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const name = settings?.userName || t("common.you");
+  const name = memberName || settings?.userName || t("common.you");
   return (
     <div className={clsx("sidebar-account-footer flex h-[60px] shrink-0 items-center gap-2 px-3", compact && "justify-center")}>
       <button
@@ -628,6 +642,8 @@ function lifecycleItems(thread: ThreadShell | undefined, t: TranslateFn): MenuIt
 function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => void }) {
   const t = useT();
   const usagePeak = useUsagePeak();
+  // Usage, Apps, the phone link (remote access) and release notes are the admins'.
+  const member = useMember();
   return (
     <Menu
       x={x}
@@ -635,10 +651,12 @@ function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => v
       onClose={onClose}
       items={[
         { label: t("nav.settings"), icon: <SettingsIcon size={14} />, onSelect: () => openDialog("settings") },
-        { label: t("nav.usage"), icon: <Gauge size={14} />, detail: usagePeak === null ? undefined : t("nav.usagePercentUsed", { percent: usagePeak }), chevron: true, onSelect: () => { useApp.setState({ settingsPane: "usage" }); openDialog("settings"); } },
-        { label: t("nav.apps"), icon: <LayoutGrid size={14} />, onSelect: openApps },
-        { label: t("nav.getMobileApp"), icon: <Smartphone size={14} />, onSelect: () => openDialog("mobile") },
-        { label: t("settings.updates.whatsNew"), icon: <Sparkles size={14} />, onSelect: () => window.dispatchEvent(new Event("threebot:open-whats-new")) },
+        ...(member ? [] : [
+          { label: t("nav.usage"), icon: <Gauge size={14} />, detail: usagePeak === null ? undefined : t("nav.usagePercentUsed", { percent: usagePeak }), chevron: true, onSelect: () => { useApp.setState({ settingsPane: "usage" }); openDialog("settings"); } },
+          { label: t("nav.apps"), icon: <LayoutGrid size={14} />, onSelect: openApps },
+          { label: t("nav.getMobileApp"), icon: <Smartphone size={14} />, onSelect: () => openDialog("mobile") },
+          { label: t("settings.updates.whatsNew"), icon: <Sparkles size={14} />, onSelect: () => window.dispatchEvent(new Event("threebot:open-whats-new")) },
+        ] satisfies MenuItem[]),
         "divider",
         {
           label: t("common.signOut"),

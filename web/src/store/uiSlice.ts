@@ -47,9 +47,9 @@ export function setColumnWidth({ column, width, persist = true }: { column: Colu
 }
 
 /** Settings → Labs → Projects board. Off until the settings say otherwise. */
-export const useProjectsOn = () => useApp((s) => s.settings?.beta?.projects === true);
+export const useProjectsOn = () => useApp((s) => s.settings?.beta?.projects === true && s.user?.role !== "member");
 /** Executor's connected apps are a Labs feature (Settings → Labs), off unless switched on. */
-export const useExecutorOn = () => useApp((s) => s.settings?.beta?.executor === true);
+export const useExecutorOn = () => useApp((s) => s.settings?.beta?.executor === true && s.user?.role !== "member");
 
 /** Open the Projects page, optionally on one item. */
 export function openProjects(itemId: string | null = null) {
@@ -57,6 +57,8 @@ export function openProjects(itemId: string | null = null) {
 }
 
 export function openBotMap() {
+  // The Bot Map reads every Bot's exchanges: admins only in team mode.
+  if (get().user?.role === "member") return;
   set({ page: "map", projectItemId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false });
 }
 
@@ -70,6 +72,8 @@ export function openDialog(dialog: Dialog) {
 
 /** Settings → Apps: what Bots can use (MCP servers and hosted apps), from the sidebar, ⌘K or a link. */
 export function openApps() {
+  // Connected apps and MCP servers are set up by admins.
+  if (get().user?.role === "member") return;
   set({ settingsPane: "apps", dialog: "settings" });
 }
 

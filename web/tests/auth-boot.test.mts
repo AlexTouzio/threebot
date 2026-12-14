@@ -132,3 +132,68 @@ test('a stalled initial GET times out; retry succeeds and a late old response ca
   assert.equal(app.useApp.getState().auth, 'ready'); assert.equal(app.useApp.getState().botsRoot, '/current/bots'); assert.deepEqual(runtime, { states: 1, reconnects: 1, connects: 1 });
  } finally { mock.timers.reset(); }
 });
+
+// ---------- Team mode ----------
+const member = { id: 'user-1', name: 'Sam Lee', role: 'member', owner: false };
+const typeInto = (input, value) => app.act(async () => {
+ Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value);
+ input.dispatchEvent(new window.Event('input', { bubbles: true })); await flush();
+});
+const stubReload = () => { const reload = mock.fn(); Object.defineProperty(window.location, 'reload', { configurable: true, value: reload }); return reload; };
+
+test('the session keeps who is signed in, and a team member never asks for admin-only data', async () => {
+ const original = handler;
+ handler = (url, init) => url === '/api/session' ? Response.json({ authenticated: true, passwordRequired: true, accessLogin: false, team: true, user: member })
+  : url === '/api/team/bots' ? Response.json({ bots: {} }) : original(url, init);
+ await render();
+ assert.equal(app.useApp.getState().auth, 'ready'); assert.deepEqual(app.useApp.getState().user, member); assert.equal(app.useApp.getState().team, true);
+ for (const path of ['/api/vault', '/api/machines', '/api/rooms', '/api/routine-alerts', '/api/system']) assert.ok(!calls.some(c => c.url.startsWith(path)), `${path} was requested`);
+ assert.ok(calls.some(c => c.url === '/api/team/bots'));
+ assert.doesNotMatch(document.body.textContent, /Browse Templates|Guided setup/);
+});
+test('a malformed session user is treated as no user, and an owner session still boots', async () => {
+ const original = handler;
+ handler = (url, init) => url === '/api/session' ? Response.json({ authenticated: true, passwordRequired: false, accessLogin: true, team: 'yes', user: { id: 'x', role: 'boss' } }) : original(url, init);
+ await render(); assert.equal(app.useApp.getState().auth, 'ready'); assert.equal(app.useApp.getState().user, null); assert.equal(app.useApp.getState().team, false);
+});
+test('the sign-in form can sign in a team member by username', async () => {
+ const reload = stubReload();
+ handler = async (url) => url === '/api/session' ? Response.json({ authenticated: false, passwordRequired: true, accessLogin: false }) : url === '/api/login' ? Response.json({ ok: true }) : Promise.reject(new Error(url));
+ await render(); assert.equal(document.querySelector('input[name=username]'), null);
+ await click('Sign in as a team member');
+ await typeInto(document.querySelector('input[name=username]'), ' Sam.Lee '); await typeInto(document.querySelector('input[type=password]'), 'correct horse');
+ await app.act(async () => { document.querySelector('form').requestSubmit(); await flush(); await flush(); });
+ const login = calls.find(c => c.url === '/api/login'); assert.ok(login); assert.deepEqual(JSON.parse(login.body), { username: 'sam.lee', password: 'correct horse' }); assert.equal(reload.mock.callCount(), 1);
+ assert.equal(localStorage.getItem('threebot.lastUsername'), 'sam.lee');
+});
+test('an invite link shows the join page before sign-in and joins with the chosen name', async () => {
+ const reload = stubReload(); const token = 'abcdefghijklmnopqrstuvwx';
+ history.replaceState(null, '', `/?join=${token}&bot=sample`);
+ try {
+  handler = async (url, init) => {
+   if (url === `/api/team/invite?token=${token}`) return Response.json({ valid: true, role: 'member', name: 'Sam Lee', expiresAt: '2099-01-01T00:00:00.000Z' });
+   if (url === '/api/team/join') return JSON.parse(init.body).username === 'taken' ? Response.json({ error: 'taken', code: 'username_taken' }, { status: 409 }) : Response.json({ ok: true, user: member });
+   throw new Error(`Unexpected request ${url}`);
+  };
+  await render();
+  assert.equal(app.useApp.getState().auth, 'join'); assert.ok(!calls.some(c => c.url === '/api/session'));
+  assert.match(document.body.textContent, /Join your team on Threebot/);
+  assert.equal(document.querySelector<HTMLInputElement>('#join-name').value, 'Sam Lee'); assert.equal(document.querySelector<HTMLInputElement>('#join-username').value, 'sam.lee');
+  await typeInto(document.querySelector('#join-password'), 'short');
+  await click('Join the team'); assert.match(document.body.textContent, /at least 10 characters/); assert.ok(!calls.some(c => c.url === '/api/team/join'));
+  await typeInto(document.querySelector('#join-username'), 'taken'); await typeInto(document.querySelector('#join-password'), 'long enough password');
+  await click('Join the team'); assert.match(document.body.textContent, /That username is taken/); assert.equal(reload.mock.callCount(), 0);
+  await typeInto(document.querySelector('#join-username'), 'sam');
+  await click('Join the team');
+  assert.deepEqual(JSON.parse(calls.filter(c => c.url === '/api/team/join').at(-1).body), { token, username: 'sam', name: 'Sam Lee', password: 'long enough password' });
+  assert.equal(reload.mock.callCount(), 1); assert.equal(location.search, '?bot=sample');
+ } finally { history.replaceState(null, '', '/?bot=sample&thread=thread-sample'); }
+});
+test('a used or expired invite says so and offers sign-in', async () => {
+ history.replaceState(null, '', '/?join=abcdefghijklmnopqrstuvwx');
+ try {
+  handler = async () => Response.json({ valid: false, error: 'gone' }, { status: 410 });
+  await render(); assert.match(document.body.textContent, /This invite link doesn’t work anymore/);
+  const link = [...document.querySelectorAll('a')].find(a => a.textContent === 'I already have an account'); assert.ok(link); assert.equal(new URL(link.href).searchParams.has('join'), false);
+ } finally { history.replaceState(null, '', '/?bot=sample&thread=thread-sample'); }
+});

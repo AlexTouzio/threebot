@@ -7,7 +7,7 @@ import {
   type RoomView, type UpdateRoomInput,
 } from "../lib/rooms";
 import { deletedRecords, forgetRoom, readRoom, readRooms, writeRoom, writeRooms } from "../lib/threadCache";
-import { deadline, GATEWAY_PATIENCE_MS, get, set, storeShared, useApp, type Attachment } from "./context";
+import { deadline, GATEWAY_PATIENCE_MS, get, memberSignedIn, set, storeShared, useApp, type Attachment } from "./context";
 import { forgetThreadCopy } from "./threadsSlice";
 
 export function noteRoomMembers(room: RoomView) {
@@ -25,6 +25,8 @@ export function stopRoomPoll() {
  * A phone that cannot reach the network does not hold the list until a request times out.
  */
 export async function loadRooms() {
+  // Rooms are admin-only in team mode: a member's app has none.
+  if (memberSignedIn()) return [];
   await hydrateRooms();
   const fetched = await fetchRooms(deadline(GATEWAY_PATIENCE_MS)).catch(() => null);
   if (!fetched) return Object.values(get().rooms);
@@ -38,6 +40,7 @@ export async function loadRooms() {
 
 /** Paints the kept list once, before any request: a cold start with no network still names the rooms. */
 export async function hydrateRooms() {
+  if (memberSignedIn()) return;
   if (Object.keys(get().rooms).length) return;
   const saved = await readRooms().catch(() => null);
   if (!saved || Object.keys(get().rooms).length) return;

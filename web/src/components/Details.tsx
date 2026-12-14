@@ -14,6 +14,7 @@ import { AvatarDialog, DetailsOverviewTab } from "./details/DetailsOverviewTab";
 import { RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
 import { optionalView } from "./optionalView";
 import { useT } from "../i18n";
+import { useCanManageBot } from "./useTeam";
 
 export { scheduleText } from "../lib/routines";
 export { AvatarDialog, RoutineDetail, RoutineRow };
@@ -57,6 +58,8 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
   const restoreSkillsFocus = useRef(false);
   const tab = useApp((s) => s.detailsTab);
   const [picker, setPicker] = useState(false);
+  // A team member changes only their own Bots; someone else's shared Bot is read-only here.
+  const manage = useCanManageBot(bot.slug);
   const [editing, setEditing] = useState<"name" | "label" | null>(null);
   const [draft, setDraft] = useState("");
   const [routine, setRoutine] = useState<string | null>(null);
@@ -200,13 +203,13 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
       ) : (
         <div className="details-content scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-6">
           <div className={clsx("details-profile flex flex-col items-center pt-1 pb-4", (tab !== "details" || showRoutines) && "details-profile-mobile-hidden")}>
-            <button disabled={archived || threadId !== mainKey} onClick={() => setPicker(true)} title={t("bots.avatar.changeTitle")} className="rounded-full transition-transform enabled:hover:scale-105">
+            <button disabled={archived || threadId !== mainKey || !manage} onClick={() => setPicker(true)} title={t("bots.avatar.changeTitle")} className="rounded-full transition-transform enabled:hover:scale-105">
               <Avatar shape={identity.shape} color={identity.color} material={identity.material} picture={identity.avatarImage} petdex={identity.avatarPetdex} size={88} role={role} />
             </button>
             {editing === "name" ? (
               <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} className="mt-3 w-full bg-transparent text-center text-[18px] font-medium outline-none" />
             ) : (
-              <button disabled={archived || threadId !== mainKey} onClick={() => { setEditing("name"); setDraft(bot.name); }} className="mt-3 max-w-full rounded-lg px-2 text-[18px] font-medium [overflow-wrap:anywhere] enabled:hover:bg-hover">
+              <button disabled={archived || threadId !== mainKey || !manage} onClick={() => { setEditing("name"); setDraft(bot.name); }} className="mt-3 max-w-full rounded-lg px-2 text-[18px] font-medium [overflow-wrap:anywhere] enabled:hover:bg-hover">
                 {identity.name}
               </button>
             )}
@@ -215,11 +218,11 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
             {editing === "label" ? (
               <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} placeholder={t("bots.details.addLabel")} className="mt-1 w-full bg-transparent text-center text-[13px] text-muted outline-none" />
             ) : (
-              <button disabled={archived} onClick={() => { setEditing("label"); setDraft(bot.label ?? ""); }} className="mt-0.5 rounded-lg px-2 text-[13px] text-muted enabled:hover:bg-hover">
+              <button disabled={archived || !manage} onClick={() => { setEditing("label"); setDraft(bot.label ?? ""); }} className="mt-0.5 rounded-lg px-2 text-[13px] text-muted enabled:hover:bg-hover">
                 {archived ? t("bots.details.archivedBot") : bot.label || t("bots.details.addLabel")}
               </button>
             )}
-            {!archived && threadId === mainKey && <Pill variant="soft" className="profile-edit mt-3 hidden" onClick={() => openDialog({ kind: "rename-bot", slug: bot.slug })}>{t("common.edit")}</Pill>}
+            {!archived && manage && threadId === mainKey && <Pill variant="soft" className="profile-edit mt-3 hidden" onClick={() => openDialog({ kind: "rename-bot", slug: bot.slug })}>{t("common.edit")}</Pill>}
           </div>
 
           <div className="details-tabs mb-4 flex items-center justify-center gap-1">

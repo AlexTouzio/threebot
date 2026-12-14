@@ -3,6 +3,7 @@ import { Pencil, RefreshCw } from "lucide-react";
 import { Pill, Spinner } from "./ui";
 import { RichMarkdown } from "./RichMarkdown";
 import { InstructionsEditor } from "./InstructionsEditor";
+import { useCanManageBot } from "./useTeam";
 import { openDialog, toast, useApp } from "../store";
 import { registerBackGuard } from "../lib/backGuard";
 import { INSTRUCTIONS_EXAMPLE, instructionsApi, type InstructionFile } from "../lib/instructions";
@@ -20,6 +21,8 @@ const words = (text: string) => {
 
 /** Details › Instructions: the owner's part of AGENTS.md, as Markdown that both of you edit. */
 export function InstructionsTab({ bot }: { bot: Bot }) {
+  // A team member reads someone else's shared Bot's instructions but can't change them.
+  const manage = useCanManageBot(bot.slug);
   const [file, setFile] = useState<InstructionFile | null>(null);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
@@ -170,10 +173,10 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
       <div className="instructions-pane">
         <div className="mb-1 flex items-center gap-2">
           <h2 className="pane-title instructions-title text-[18px] font-medium">Instructions</h2>
-          <Pill variant="soft" className="instructions-edit-button ml-auto" onClick={start}>
+          {manage && <Pill variant="soft" className="instructions-edit-button ml-auto" onClick={start}>
             <Pencil size={13} /> {hasInstructions ? "Edit" : "Write"}
-          </Pill>
-          <Pill variant="soft" className="instructions-refresh h-8" onClick={() => void load()} aria-label="Refresh instructions" title="Refresh"><RefreshCw size={13} /></Pill>
+          </Pill>}
+          <Pill variant="soft" className={manage ? "instructions-refresh h-8" : "instructions-refresh ml-auto h-8"} onClick={() => void load()} aria-label="Refresh instructions" title="Refresh"><RefreshCw size={13} /></Pill>
         </div>
         <p className="instructions-intro mb-4 text-[12.5px] leading-relaxed text-muted">How {bot.name} should work, in your words. Every new session reads this.</p>
 

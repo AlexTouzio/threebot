@@ -45,4 +45,5 @@ export const PANE_KEYWORDS: Record<string, string> = {
   access: "remote tailscale cloudflare tunnel qr mobile phone url",
   updates: "version release notes channel nightly stable check update",
   beta: "labs experimental projects board settle threads profiles",
+  team: "people members invite users roles admin password share employees staff",
 };

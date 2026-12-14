@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { Bell, Bot as BotIcon, ChevronRight, Download, FlaskConical, Gauge, Globe, LayoutGrid, Library, Mic, Network, Palette, Search, Settings as Gear, Shield, Sparkles, UserRound, Vault, X } from "lucide-react";
+import { Bell, Bot as BotIcon, ChevronRight, Download, FlaskConical, Gauge, Globe, LayoutGrid, Library, Mic, Network, Palette, Search, Settings as Gear, Shield, Sparkles, UserRound, Users, Vault, X } from "lucide-react";
 import { LOCALE_LIST, useLocale, useT, type MessageKey } from "../i18n";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import type { Settings } from "../lib/types";
@@ -21,6 +21,8 @@ import { GeneralPane } from "./settings/GeneralPane";
 import { BotsPane, ModelRows } from "./settings/ModelsBotsPane";
 import { PermissionsPane } from "./settings/PermissionsPane";
 import { PANE_KEYWORDS, SettingsSave, useSignOut, type SaveSettings } from "./settings/SettingsContext";
+import { TeamPane } from "./settings/TeamPane";
+import { useMember } from "./useTeam";
 import { AccountPane, AppearancePane, BetaPane, NotificationsPane, T3Version, ThisComputer, VoicePane, appearanceSummary } from "./settings/SystemPanes";
 
 type Pane = { id: string; labelKey: MessageKey; icon: React.ReactNode };
@@ -47,6 +49,7 @@ const PANE_GROUPS: { label: MessageKey | null; panes: Pane[] }[] = [
     { id: "machines", labelKey: "settings.pane.machines", icon: <Network size={16} /> },
   ] },
   { label: "settings.group.system", panes: [
+    { id: "team", labelKey: "settings.pane.team", icon: <Users size={16} /> },
     { id: "permissions", labelKey: "settings.pane.permissions", icon: <Shield size={16} /> },
     { id: "vault", labelKey: "settings.pane.vault", icon: <Vault size={16} /> },
     { id: "access", labelKey: "settings.pane.access", icon: <Globe size={16} /> },
@@ -54,8 +57,14 @@ const PANE_GROUPS: { label: MessageKey | null; panes: Pane[] }[] = [
     { id: "beta", labelKey: "settings.pane.labs", icon: <FlaskConical size={16} /> },
   ] },
 ];
+/** What a team member may change: their own account and this device's preferences. Everything else is the admins'. */
+const MEMBER_PANES = new Set(["account", "general", "appearance", "voice", "notifications"]);
+const MEMBER_PANE_GROUPS = PANE_GROUPS
+  .map(group => ({ ...group, panes: group.panes.filter(p => MEMBER_PANES.has(p.id)) }))
+  .filter(group => group.panes.length > 0);
+const paneGroupsFor = (member: boolean) => member ? MEMBER_PANE_GROUPS : PANE_GROUPS;
 const PANES = PANE_GROUPS.flatMap(group => group.panes);
-const groupOf = (id: string) => PANE_GROUPS.findIndex(group => group.panes.some(p => p.id === id));
+const groupOf = (id: string, member = false) => paneGroupsFor(member).findIndex(group => group.panes.some(p => p.id === id));
 /** Panes that were folded into others; links elsewhere in the app may still name them. */
 const MOVED_PANES: Record<string, string> = { computer: "machines", "usage-stats": "general", timezone: "general", mcp: "apps" };
 
@@ -79,18 +88,21 @@ export function SettingsDialog() {
   const t = useT();
   const requested = useApp((s) => s.settingsPane);
   const mobile = useMobileLayout();
+  const member = useMember();
   // Desktop always has the nav, so it opens on a pane rather than the phone's Settings home.
-  const pane = requested === "overview" ? (mobile ? "overview" : "general") : MOVED_PANES[requested] ?? requested;
+  const asked = requested === "overview" ? (mobile ? "overview" : "general") : MOVED_PANES[requested] ?? requested;
+  // A link to an admin pane (Usage, Updates…) lands a member on their account instead.
+  const pane = member && asked !== "overview" && !MEMBER_PANES.has(asked) ? "account" : asked;
   const settings = useApp((s) => s.settings);
   const content = useRef<HTMLDivElement>(null);
   const overviewScroll = useRef(0);
   const previousPane = useRef(pane);
   const [navQuery, setNavQuery] = useState("");
-  const [expanded, setExpanded] = useState(() => groupOf(pane));
+  const [expanded, setExpanded] = useState(() => groupOf(pane, member));
   // Deep links and search reveal the destination. Going back on a phone keeps the open group.
   useLayoutEffect(() => {
-    if (pane !== "overview") setExpanded(groupOf(pane));
-  }, [pane]);
+    if (pane !== "overview") setExpanded(groupOf(pane, member));
+  }, [pane, member]);
   const navigatePane = (settingsPane: string) => {
     if (pane === "overview") overviewScroll.current = content.current?.scrollTop ?? 0;
     useApp.setState({ settingsPane });
@@ -119,7 +131,7 @@ export function SettingsDialog() {
   const modalTitle = pane === "overview"
     ? <span className="sr-only">{t("settings.title")}</span>
     : paneTitle;
-  const filteredNavPanes = navQuery.trim() ? PANES.filter((p) => matchesPaneQuery(p, navQuery, t)) : null;
+  const filteredNavPanes = navQuery.trim() ? PANES.filter((p) => (!member || MEMBER_PANES.has(p.id)) && matchesPaneQuery(p, navQuery, t)) : null;
 
   return (
     <SettingsSave.Provider value={save}>
@@ -137,7 +149,7 @@ export function SettingsDialog() {
                 <SettingsSearchInput value={navQuery} onChange={setNavQuery}
                   onSubmitFirst={() => { if (filteredNavPanes?.[0]) navigatePane(filteredNavPanes[0].id); }} />
               </div>
-              <PaneList filtered={filteredNavPanes} expanded={expanded} onExpand={setExpanded} render={p => (
+              <PaneList groups={paneGroupsFor(member)} filtered={filteredNavPanes} expanded={expanded} onExpand={setExpanded} render={p => (
                 <button key={p.id} onClick={() => navigatePane(p.id)} aria-current={pane === p.id ? "page" : undefined}
                   className={clsx("flex min-h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1 text-start text-[14px]", pane === p.id ? "bg-active" : "hover:bg-hover")}>
                   <span className="shrink-0 text-muted">{p.icon}</span>{t(p.labelKey)}
@@ -150,7 +162,7 @@ export function SettingsDialog() {
             {error && <div role="alert" className="shrink-0 px-4 py-2 text-[13px] text-danger">{t("settings.saveErrorInline", { error })}</div>}
             <div ref={content} key={pane} className="settings-content scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 outline-none sm:px-8 sm:py-6">
               {!settings ? <div role="status" className="grid h-32 place-items-center"><Spinner /></div> : <fieldset disabled={pending} className="min-w-0">
-                {pane === "overview" && <SettingsHome s={settings} onPane={navigatePane} expanded={expanded} onExpand={setExpanded} query={navQuery} onQuery={setNavQuery} filtered={filteredNavPanes} />}
+                {pane === "overview" && <SettingsHome s={settings} onPane={navigatePane} groups={paneGroupsFor(member)} expanded={expanded} onExpand={setExpanded} query={navQuery} onQuery={setNavQuery} filtered={filteredNavPanes} />}
                 {pane === "account" && <AccountPane s={settings} />}
                 {pane === "general" && <GeneralPane s={settings} />}
                 {pane === "voice" && <VoicePane />}
@@ -159,6 +171,7 @@ export function SettingsDialog() {
                 {pane === "skills" && <SkillsView mode="overview" />}
                 {pane === "machines" && <><ThisComputer s={settings} /><MachinesPane save={save} /></>}
                 {pane === "apps" && <AppsPane />}
+                {pane === "team" && <TeamPane />}
                 {pane === "permissions" && <PermissionsPane s={settings} />}
                 {pane === "notifications" && <NotificationsPane />}
                 {pane === "vault" && <VaultPane />}
@@ -220,15 +233,15 @@ function SettingsSearchInput({
   );
 }
 
-type PaneListState = { expanded: number; onExpand: (index: number) => void; filtered: Pane[] | null };
+type PaneListState = { groups: typeof PANE_GROUPS; expanded: number; onExpand: (index: number) => void; filtered: Pane[] | null };
 
-function PaneList({ expanded, onExpand, filtered, render, mobile }: PaneListState & {
+function PaneList({ groups, expanded, onExpand, filtered, render, mobile }: PaneListState & {
   render: (pane: Pane) => React.ReactNode; mobile?: boolean;
 }) {
   const t = useT();
   if (filtered) return filtered.length ? filtered.map(render)
     : <p role="status" className="px-3 py-4 text-[13px] text-muted">{t("settings.search.noMatch")}</p>;
-  return PANE_GROUPS.map(({ label, panes }, index) => {
+  return groups.map(({ label, panes }, index) => {
     const open = !label || index === expanded;
     return (
       <div key={index} className={clsx(!label && "mb-2 border-b border-line pb-2", mobile && "bg-card")}>
@@ -252,6 +265,8 @@ function SettingsHome({ s, onPane: pane, query, onQuery, ...list }: PaneListStat
   const timezone = s.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const rules = s.rules.alwaysAsk.length + s.rules.allowWithoutAsking.length;
   const { signingOut, signOut } = useSignOut();
+  const member = useMember();
+  const me = useApp((state) => state.user);
   const usagePeak = useUsagePeak();
   const update = useUpdateNotice();
   const summary: Record<string, { description?: string; detail?: string }> = {
@@ -269,14 +284,17 @@ function SettingsHome({ s, onPane: pane, query, onQuery, ...list }: PaneListStat
     access: { description: t("settings.remoteAccess.desc") },
     updates: { detail: update ? t("settings.updates.availableDetail", { version: update.version }) : undefined },
     beta: { description: t("settings.labs.desc") },
+    team: { description: t("team.settings.desc") },
   };
+  // A member's account is their team identity; the owner's is the name the Bots call them.
+  const accountName = member && me ? me.name : s.userName || t("common.you");
   const accountRow = (
     <button key="account" onClick={() => pane("account")} className="settings-home-row flex w-full items-center gap-3 px-5 py-4 text-left">
       <span className="grid size-10 shrink-0 place-items-center rounded-full border border-line-strong bg-app text-[18px] font-semibold">
-        {(s.userName || t("common.you"))[0].toUpperCase()}
+        {accountName[0]?.toUpperCase()}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-[14.5px]">{s.userName || t("common.you")}</span>
+        <span className="block text-[14.5px]">{accountName}</span>
         <span className="mt-0.5 block text-[13px] text-muted">{t("settings.pane.account")}</span>
       </span>
       <ChevronRight size={20} className="shrink-0 text-muted" />

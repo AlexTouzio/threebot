@@ -18,7 +18,7 @@ export const MAX_NATIVE_SHARE_MESSAGE_CHARS = MAX_SHARE_TEXT * 6 + 1_024;
 export const NATIVE_SHARE_BOOT_WAIT_MS = 4_000;
 
 export type NativeShareReply = "ok" | "error";
-export type NativeShareAuth = "unknown" | "loading" | "access" | "password" | "error" | "ready";
+export type NativeShareAuth = "unknown" | "loading" | "access" | "password" | "join" | "error" | "ready";
 export type NativeShareDialog = { kind: "share"; id: string };
 
 type ReplyPort = Pick<MessagePort, "postMessage">;

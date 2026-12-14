@@ -19,6 +19,9 @@ import { ThemeCustomizer } from "../ThemeCustomizer";
 import { Pill, Spinner, Switch } from "../ui";
 import { useVoiceSettings, voiceLanguageOptions } from "../voiceSettings";
 import { SettingsSave, useSignOut } from "./SettingsContext";
+import { MyPasswordGroup } from "./TeamPane";
+import { useMember } from "../useTeam";
+import { teamApi } from "../../lib/team";
 
 const isBuiltinPalette = (id: string): id is Settings["palette"] =>
   (BUILTIN_PALETTE_IDS as readonly string[]).includes(id);
@@ -34,6 +37,43 @@ export function appearanceSummary(s: Settings, t: ReturnType<typeof useT>) {
 }
 
 export function AccountPane({ s }: { s: Settings }) {
+  const member = useMember();
+  if (member) return <MemberAccountPane />;
+  return <OwnerAccountPane s={s} />;
+}
+
+/** A team member: who they are, their password, and sign out. Their name is set by an admin. */
+function MemberAccountPane() {
+  const t = useT();
+  const user = useApp((state) => state.user);
+  const [username, setUsername] = useState<string | null>(null);
+  const { signingOut, signOut } = useSignOut();
+  useEffect(() => {
+    let live = true;
+    teamApi.me().then((me) => { if (live) setUsername(me.user.username); }, () => {});
+    return () => { live = false; };
+  }, []);
+  return (
+    <>
+      <Group>
+        <Row title={t("team.account.signedInAs")} desc={t("team.account.personalNote")}>
+          <span className="min-w-0 text-end">
+            <span className="block truncate text-[13.5px]">{user?.name}</span>
+            {username && <span className="block truncate text-[12.5px] text-muted">@{username}</span>}
+          </span>
+        </Row>
+        <Row title={t("common.signOut")}>
+          <Pill variant="soft" disabled={signingOut} onClick={signOut}>
+            {signingOut ? t("common.signingOut") : t("common.signOut")}
+          </Pill>
+        </Row>
+      </Group>
+      <MyPasswordGroup />
+    </>
+  );
+}
+
+function OwnerAccountPane({ s }: { s: Settings }) {
   const t = useT();
   const save = useContext(SettingsSave);
   const [name, setName] = useState(s.userName);
@@ -188,6 +228,8 @@ function T3DictationRow() {
 export function VoicePane() {
   const t = useT();
   const voiceSettings = useVoiceSettings();
+  // Cloud keys and T3's word list are the whole team's: only admins change them.
+  const member = useMember();
   return (
     <>
       <Group>
@@ -201,8 +243,8 @@ export function VoicePane() {
         </Row>
         <T3DictationRow />
       </Group>
-      <CloudDictationGroup />
-      <div className="mb-6 empty:hidden rounded-[18px] bg-card px-5 py-4"><SpeechTuningPanel /></div>
+      {!member && <CloudDictationGroup />}
+      {!member && <div className="mb-6 empty:hidden rounded-[18px] bg-card px-5 py-4"><SpeechTuningPanel /></div>}
     </>
   );
 }
@@ -294,6 +336,9 @@ export function NotificationsPane() {
         const body = await response.json() as { devices?: unknown; registered?: unknown };
         if (typeof body.devices === "number") setDevices(body.devices);
         registered = body.registered === true;
+      } else if (response.status === 403) {
+        // Team members can't ask the gateway which devices it holds: this device's own subscription is the answer.
+        registered = device.subscribed;
       }
     } catch { /* the device count is informational */ }
     setStatus({ ...device, subscribed: device.subscribed && registered });
@@ -353,9 +398,9 @@ export function NotificationsPane() {
         <Row title="Permission" desc={status.permission === "denied" ? "Allow notifications for this site in the browser's settings, then come back." : "The browser's permission for this site."}>
           <span className="text-[13px] text-muted">{permission}</span>
         </Row>
-        <Row title="Devices" desc="Browsers and installed apps that receive this server's pushes.">
-          <span className="text-[13px] text-muted">{devices ?? "—"}</span>
-        </Row>
+        {devices !== null && <Row title="Devices" desc="Browsers and installed apps that receive this server's pushes.">
+          <span className="text-[13px] text-muted">{devices}</span>
+        </Row>}
         {status.subscribed && (
           <Row title="Test notification" desc="Check that notifications pop up on this device.">
             <Pill variant="soft" disabled={busy || status.permission !== "granted"} aria-describedby={problem ? "push-problem" : undefined} onClick={() => void test()}>

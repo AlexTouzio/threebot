@@ -228,7 +228,7 @@ test("Details keeps two primary tabs, every secondary section, Library search an
 });
 
 test("Settings uses one grouped nav with search, one General pane and one Models home in both styles", async () => {
-  const expectedNav = ["Account", "General", "Usage", "Vault", "Permissions", "Models", "Bots", "Skills", "Machines", "Apps", "Voice", "Appearance", "Notifications", "Remote access", "Updates", "Labs"];
+  const expectedNav = ["Account", "General", "Usage", "Vault", "Permissions", "Models", "Bots", "Skills", "Machines", "Apps", "Voice", "Appearance", "Notifications", "Remote access", "Updates", "Labs", "Team"];
   for (const style of STYLES) {
     useStyle(style);
     useApp.setState({ settingsPane: "general" });

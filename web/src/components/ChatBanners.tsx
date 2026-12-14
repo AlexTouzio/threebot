@@ -35,8 +35,10 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
       setFailoverBusy(false);
     }
   };
+  // Failover history is an admin read in team mode.
+  const member = useApp((s) => s.user?.role === "member");
   return <>
-    {!offline && <Suspense fallback={null}><ModelFailoverNotice bot={bot} threadId={threadId} /></Suspense>}
+    {!offline && !member && <Suspense fallback={null}><ModelFailoverNotice bot={bot} threadId={threadId} /></Suspense>}
     {offline && peerNode && (
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
         <span className="text-muted">This Threebot host isn't answering, but <strong className="text-fg">{peerNode.label}</strong> is online.</span>

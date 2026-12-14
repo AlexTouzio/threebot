@@ -7,6 +7,7 @@
 
 import type { Bot, Run, RuntimeRequest, Settings, Subagent, ThreadShell, TurnItem } from "./types";
 import type { RoomSummary, RoomView } from "./rooms";
+import type { TeamUser } from "./team";
 
 /** One conversation, as the store holds it. */
 export type CachedView = {
@@ -32,6 +33,9 @@ export type CachedBoot = {
   settings: Settings | null;
   bots: Bot[];
   historical: Bot[];
+  /** Who this copy was saved for: another person signing in on this device must not see it. */
+  team?: boolean;
+  user?: TeamUser | null;
 };
 
 export type CachedRooms = { v: 1; savedAt: number; rooms: RoomSummary[] };

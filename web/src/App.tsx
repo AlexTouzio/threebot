@@ -9,13 +9,13 @@ import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Pill, Spinner } from "./components/ui";
+import { JoinTeam, Login } from "./components/SignIn";
 import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, useApp, useExecutorOn, useProjectsOn } from "./store";
 import { t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone } from "./lib/firstRun";
 import { appBadgeCount, syncAppBadge } from "./lib/notification";
 import { threadDot } from "./lib/notificationDots";
-import { api } from "./lib/api";
 import { comparePinnedBots, isPinnedBot } from "./lib/botRoles";
 import { MOBILE_LAYOUT_QUERY } from "./lib/layout";
 import { navigationFor, pushNavigation, readNavigation, replaceNavigation, restoreNavigation } from "./lib/navigation";
@@ -196,6 +196,7 @@ export default function App() {
   if (auth === "error") return <div className="grid h-full place-items-center bg-app"><div className="flex w-full max-w-[340px] flex-col items-center px-5 text-center"><h1 className="text-[22px] font-medium">Couldn't load Bot</h1><p role="alert" className="mt-2 text-[13.5px] text-muted">Check your connection and try again.</p><Pill className="mt-5 h-10 w-full text-[14px]" onClick={() => { void boot(); }}>Try again</Pill><a href={`${location.pathname}${location.search}`} className="mt-3 text-[13.5px] text-muted underline">Reload page</a></div></div>;
   if (auth === "access") return <AccessLogin />;
   if (auth === "password") return <Login />;
+  if (auth === "join") return <JoinTeam />;
   return (
     <ErrorBoundary>
       {/* Mounted from the first paint and filled on transitions only: a live region added with its
@@ -262,8 +263,10 @@ function Shell() {
   const [wizardDismissed, setWizardDismissed] = useState(false);
   const [importing, setImporting] = useState(false);
   const projectsOn = useProjectsOn();
+  const member = useApp((s) => s.user?.role === "member");
   // Settings → Labs → Projects board off: the page (and links to it) lead home instead.
-  const page = useApp((s) => (s.page === "projects" && !projectsOn ? null : s.page));
+  // Team members have no Projects board, Bot Map or rooms (the gateway keeps those for admins).
+  const page = useApp((s) => (s.page === "projects" && !projectsOn) || (member && (s.page === "map" || s.page === "room")) ? null : s.page);
   const selectedRoom = useApp((s) => s.selectedRoom);
   const bot = selected ? bots[selected] ?? historicalBots[selected] : undefined;
   const activeThreadId = selectedThreadId ?? (bot ? botMainThreadKey(bot) : null);
@@ -291,10 +294,11 @@ function Shell() {
   // outside `Welcome` until `onFinish` so step 5 ("celebrate" + starter prompts) stays visible
   // after step 4 creates and selects the first Bot.
   useEffect(() => {
-    if (settings && !showSetup && !bot && !page && noBots && !waitingForProviders && !wizardDismissed && !firstRunDone()) {
+    // The guided setup is the owner's: a member with nothing shared yet sees the welcome screen.
+    if (settings && !member && !showSetup && !bot && !page && noBots && !waitingForProviders && !wizardDismissed && !firstRunDone()) {
       setWizardOpen(true);
     }
-  }, [settings, showSetup, bot, page, noBots, waitingForProviders, wizardDismissed]);
+  }, [settings, member, showSetup, bot, page, noBots, waitingForProviders, wizardDismissed]);
   const content = (
     <div className="flex h-full flex-col bg-app">
       <StaleUpdateBanner suppressed={wizardOpen} />
@@ -545,9 +549,11 @@ function WhatsNewHost() {
 function Welcome({ onOpenWizard }: { onOpenWizard: () => void }) {
   const providers = useApp((s) => s.providers);
   const providersLoaded = useApp((s) => s.providersLoaded);
+  // Provider setup, Templates and the guided setup are the admins'; a member can still make a Bot.
+  const member = useApp((s) => s.user?.role === "member");
   const [skippedSetup, setSkippedSetup] = useState(false);
 
-  if (providersLoaded && providers.length === 0 && !skippedSetup) {
+  if (!member && providersLoaded && providers.length === 0 && !skippedSetup) {
     return <SetupExperience onSkip={() => setSkippedSetup(true)} />;
   }
 
@@ -565,11 +571,11 @@ function Welcome({ onOpenWizard }: { onOpenWizard: () => void }) {
           <Pill className="h-10 px-5 text-[14px]" onClick={() => openDialog("new-bot")}>
             Meet your first Bot
           </Pill>
-          <Pill variant="soft" className="h-10 px-5 text-[14px]" onClick={() => openDialog("templates")}>
+          {!member && <Pill variant="soft" className="h-10 px-5 text-[14px]" onClick={() => openDialog("templates")}>
             Browse Templates
-          </Pill>
+          </Pill>}
         </div>
-        <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-[12.5px] text-muted">
+        {!member && <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-[12.5px] text-muted">
           {providersLoaded && (
             <button
               type="button"
@@ -588,38 +594,8 @@ function Welcome({ onOpenWizard }: { onOpenWizard: () => void }) {
           >
             Guided setup
           </button>
-        </div>
+        </div>}
       </div>
-    </div>
-  );
-}
-
-function Login() {
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  return (
-    <div className="grid h-full place-items-center bg-app">
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          try {
-            await api.login(password);
-            location.reload();
-          } catch {
-            setError("Wrong password");
-          }
-        }}
-        className="flex w-[300px] flex-col items-center"
-      >
-        <Avatar shape="t3" color="violet" size={64} state="happy" />
-        <h1 className="mt-5 text-[22px] font-medium">Threebot</h1>
-        <p className="mt-1 text-[13.5px] text-muted">Your personal agents.</p>
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" className="mt-6 h-10 w-full rounded-full border border-line bg-transparent px-4 text-[14px] outline-none focus:border-line-strong" />
-        {error && <div className="mt-2 text-[12.5px] text-danger">{error}</div>}
-        <Pill type="submit" className="mt-3 h-10 w-full text-[14px]">
-          Sign in →
-        </Pill>
-      </form>
     </div>
   );
 }

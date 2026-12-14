@@ -1,8 +1,10 @@
 import type { CloudTranscription, CloudTranscriptionPatch } from "./cloudSpeech";
 import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, Settings, ThreadMeta, ThreadPreview } from "./types";
 import type { FeedbackClientContext, FeedbackRuntimeContext } from "../../../shared/feedback-context.mts";
+import { parseTeamUser, type TeamUser } from "./team";
 
-type Session = { authenticated: boolean; passwordRequired: boolean; accessLogin: boolean };
+/** `team` and `user` come from a gateway with team mode; older gateways leave them out (the owner, no team). */
+export type Session = { authenticated: boolean; passwordRequired: boolean; accessLogin: boolean; team: boolean; user: TeamUser | null };
 
 async function session(): Promise<Session> {
   const controller = new AbortController();
@@ -10,13 +12,15 @@ async function session(): Promise<Session> {
   try {
     const response = await fetch("/api/session", { signal: controller.signal, redirect: "manual", cache: "no-store" });
     // Cloudflare Access answers an ended session with a redirect to its login host.
-    if (response.type === "opaqueredirect") return { authenticated: false, passwordRequired: false, accessLogin: true };
+    if (response.type === "opaqueredirect") return { authenticated: false, passwordRequired: false, accessLogin: true, team: false, user: null };
     if (!response.ok || response.redirected || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") throw new Error("Couldn't verify your session.");
     const value: unknown = await response.json();
     if (!value || typeof value !== "object" || !("authenticated" in value) || typeof value.authenticated !== "boolean"
       || !("passwordRequired" in value) || typeof value.passwordRequired !== "boolean"
       || !("accessLogin" in value) || typeof value.accessLogin !== "boolean") throw new Error("Couldn't verify your session.");
-    return { authenticated: value.authenticated, passwordRequired: value.passwordRequired, accessLogin: value.accessLogin };
+    const team = "team" in value && value.team === true;
+    const user = value.authenticated && "user" in value ? parseTeamUser(value.user) : null;
+    return { authenticated: value.authenticated, passwordRequired: value.passwordRequired, accessLogin: value.accessLogin, team, user };
   } finally {
     clearTimeout(timer);
   }
@@ -231,7 +235,8 @@ export const api = {
   tailscale: (on: boolean) => req<AccessState>("/api/access/tailscale", { method: "POST", body: JSON.stringify({ on }) }),
   tailscaleService: (on: boolean) => req<AccessState>("/api/access/tailscale/service", on ? { method: "POST", body: "{}" } : { method: "DELETE" }),
   tunnel: (on: boolean) => req<AccessState>("/api/access/tunnel", { method: "POST", body: JSON.stringify({ on }) }),
-  login: (password: string) => req("/api/login", { method: "POST", body: JSON.stringify({ password }) }),
+  /** With a username, a team member signs in; without one, the app password signs in the owner. */
+  login: (password: string, username?: string) => req("/api/login", { method: "POST", body: JSON.stringify(username?.trim() ? { username: username.trim().toLowerCase(), password } : { password }) }),
   logout: () => req("/api/logout"),
   config: (signal?: AbortSignal) => req<{ botsRoot: string; accessLogout?: boolean; executorUrl?: string | null; executorConfigured?: boolean; needsT3Setup?: boolean }>("/api/config", { signal }),
   setupStatus: (signal?: AbortSignal) => req<SetupStatus>("/api/setup", { signal, cache: "no-store" }),
