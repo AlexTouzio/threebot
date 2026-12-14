@@ -2,7 +2,7 @@
 // log throttle, so a 5–15 s restart leaves a line or two in gateway.log instead of one per retry.
 
 const TRANSIENT_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "EAI_AGAIN", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"]);
-const TRANSIENT_TEXT = /socket not open|socket closed|ws error|fetch failed|did not open in time|did not answer|timed out|operation was aborted|HTTP 50[234]\b|\b50[234]\b.*(?:unavailable|gateway)|ECONNREFUSED|ECONNRESET/i;
+const TRANSIENT_TEXT = /socket not open|socket closed|socket failed to open|ws error|fetch failed|did not open in time|did not answer|timed out|operation was aborted|HTTP 50[234]\b|\b50[234]\b.*(?:unavailable|gateway)|ECONNREFUSED|ECONNRESET/i;
 
 /**
  * True for an error that says the service was briefly unreachable rather than that it refused the request:
@@ -10,7 +10,9 @@ const TRANSIENT_TEXT = /socket not open|socket closed|ws error|fetch failed|did 
  */
 export function isTransientT3Error(error: unknown): boolean {
   // T3 answered (an RPC Exit carries its encoded Cause): whatever the text says, that's a reply, not an outage.
+  // Except an Exit that is only an interruption: what a shutting-down T3 sends its pending requests.
   const answer = (error as { cause?: unknown } | null)?.cause;
+  if (isInterruptOnly(answer)) return true;
   if (Array.isArray(answer) || (answer && typeof answer === "object" && "_tag" in answer)) return false;
   const seen = new Set<unknown>();
   let current: unknown = error;
@@ -24,6 +26,12 @@ export function isTransientT3Error(error: unknown): boolean {
     current = cause;
   }
   return false;
+}
+
+/** An encoded Effect Cause made only of interruptions (no failure, no defect): T3 stopped, it didn't answer. */
+export function isInterruptOnly(cause: unknown): boolean {
+  const reasons = Array.isArray(cause) ? cause : cause && typeof cause === "object" && Array.isArray((cause as { failures?: unknown }).failures) ? (cause as { failures: unknown[] }).failures : cause ? [cause] : [];
+  return reasons.length > 0 && reasons.every((reason) => !!reason && typeof reason === "object" && (reason as { _tag?: unknown })._tag === "Interrupt");
 }
 
 /**

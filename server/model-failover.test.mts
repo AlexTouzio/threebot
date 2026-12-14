@@ -493,3 +493,13 @@ test("the failover streams resubscribe one at a time across a T3 restart and log
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a config read interrupted by T3 shutting down is retried, not cached as 'no backup'", async () => {
+  const interrupted = () => Object.assign(new Error("interrupted"), { cause: [{ _tag: "Interrupt" }] });
+  const h = await bouncing({ "server.getConfig": [interrupted()] });
+  try {
+    h.t3.shell({ kind: "thread.updated", thread: thread("main", "failed", { lastErrorClass: "usage_limit" }) });
+    await h.settled(() => h.events.length > 0);
+    assert.equal(h.t3.dispatched.length, 1);
+  } finally { await h.cleanup(); }
+});

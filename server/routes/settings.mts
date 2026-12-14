@@ -547,5 +547,5 @@ export function createSettingsRoutes({
     return send(res, 200, await threadMeta.addVoiceCall(await readBody(req)));
   });
 
-  return { handle: router.handle };
+  return { handle: router.handle, clearUsageAccounts: () => usageAccounts.clear() };
 }

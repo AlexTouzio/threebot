@@ -115,3 +115,40 @@ test("an answer from T3 is never transient, whatever its text says", () => {
   const answered = Object.assign(new Error('{"_tag":"ProviderError","message":"upstream timed out"}'), { cause: [{ _tag: "Fail", error: { _tag: "ProviderError" } }] });
   assert.equal(isTransientT3Error(answered), false);
 });
+
+test("a shutdown interruption is transient, and a failed socket upgrade is transient and never sent", async () => {
+  const { isInterruptOnly } = await import("./t3-transient.mts");
+  const { refused } = await import("./model-failover.mts");
+  const interrupted = Object.assign(new Error("interrupted"), { cause: [{ _tag: "Interrupt", fiberId: 1 }] });
+  assert.equal(isInterruptOnly(interrupted.cause), true);
+  assert.equal(isTransientT3Error(interrupted), true);
+  assert.equal(refused(interrupted), false, "an interrupted dispatch may have run: not a refusal");
+  const mixed = Object.assign(new Error("x"), { cause: [{ _tag: "Interrupt" }, { _tag: "Fail", error: { _tag: "OrchestratorCommandRejectedError" } }] });
+  assert.equal(isTransientT3Error(mixed), false);
+  assert.equal(refused(mixed), true);
+  const upgrade = Object.assign(new Error("T3 socket failed to open"), { name: "T3SocketError", code: "ECONNREFUSED" });
+  assert.equal(isTransientT3Error(upgrade), true);
+  assert.equal(neverSentToT3(upgrade), true);
+});
+
+test("T3Client.connect names a refused socket upgrade so callers treat it as T3 not being up", async () => {
+  const { createServer } = await import("node:http");
+  const { T3Client } = await import("./t3rpc.mts");
+  // Answers the ticket, refuses the upgrade with 503 (T3 still starting).
+  const server = createServer((req, res) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ ticket: "t" })); });
+  server.on("upgrade", (_req, socket) => { socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n"); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  try {
+    const client = new T3Client({ baseUrl: `http://127.0.0.1:${port}`, token: "x", timeoutMs: 3000 });
+    const error = await client.connect().then(() => null, (e: unknown) => e);
+    client.close();
+    assert.ok(error instanceof Error);
+    assert.match((error as Error).message, /^T3 socket failed to open/);
+    assert.equal(isTransientT3Error(error), true);
+    assert.equal(neverSentToT3(error), true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

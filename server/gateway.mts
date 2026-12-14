@@ -808,6 +808,7 @@ function activateLocalT3(nextToken: string) {
   localIdentity = null;
   t3Ext.cache.clear();
   usageDashboardRoutes.clearCache();
+  settingsRoutes.clearUsageAccounts();
   secretMasker.addSecret(trimmed);
   if (!remoteOnly) { provisioner?.stop(); provisioner = createLocalProvisioner(); }
   if (!remoteOnly && !pushNotifierStarted) { pushNotifierStarted = true; pushNotifier.start(); modelFailover.start(); }

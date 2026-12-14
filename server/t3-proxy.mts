@@ -133,7 +133,7 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
     const queue = createPendingQueue<RawData | string>(MAX_UPSTREAM_BUFFERED_BYTES);
     upstream.on("open", () => {
-      upstreamErrors.recover("chat", "upstream ws: T3 answers again");
+      upstreamErrors.recover(`chat:${environment.baseUrl}`, "upstream ws: T3 answers again");
       for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES);
     });
     client.on("message", (data, isBinary) => {
@@ -144,7 +144,7 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     upstream.on("message", (data, isBinary) => sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES));
     const closeBoth = () => { try { client.close(); } catch {} try { upstream.close(); } catch {} };
     upstream.on("close", closeBoth);
-    upstream.on("error", (e) => { upstreamErrors.warn("chat", `upstream ws error ${e.message}`); closeBoth(); });
+    upstream.on("error", (e) => { upstreamErrors.warn(`chat:${environment.baseUrl}`, `upstream ws error ${e.message}`); closeBoth(); });
     client.on("close", closeBoth);
     client.on("error", closeBoth);
   });

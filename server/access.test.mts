@@ -187,3 +187,15 @@ test("an empty certs answer doesn't replace good keys", async () => {
   assert.equal(await h.verify(h.tokenAt()), "me@example.com");
   assert.match(h.logs.join("\n"), /no keys/);
 });
+
+test("one key Node can't import doesn't throw away the rest", async () => {
+  const h = harness([certs({ kid: "broken", kty: "RSA", n: "!!", e: "AQAB" }, jwk)]);
+  assert.equal(await h.verify(h.tokenAt()), "me@example.com");
+});
+
+test("a cold start that keeps failing logs at most once a minute", async () => {
+  const h = harness([timeout()]);
+  for (let i = 0; i < 11; i += 1) { assert.equal(await h.verify(h.tokenAt()), null); h.advance(ACCESS_COLD_BACKOFF_MS + 1); }
+  assert.equal(h.calls.length, 11, "it keeps trying every few seconds");
+  assert.equal(h.logs.length, 1);
+});

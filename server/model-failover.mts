@@ -37,7 +37,7 @@ import type { RoutineModelRef } from "../shared/routine-advanced.mts";
 import { isProjectEnrichmentSnapshot, type SharedT3Streams, type StreamHandleLike } from "./t3-observations.mts";
 import { scheduledTaskIdFromMessageId } from "./thread-meta.mts";
 import { createTaskDeletionTracker } from "./routine-fallbacks.mts";
-import { createThrottledLog, isTransientT3Error, neverSentToT3 } from "./t3-transient.mts";
+import { createThrottledLog, isInterruptOnly, isTransientT3Error, neverSentToT3 } from "./t3-transient.mts";
 
 type Bot = { slug: string; projectId?: string | null; mainThreadId?: string | null };
 type ShellThread = {
@@ -97,7 +97,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(v
  * T3 answered the command with a failure (server/t3rpc.mts keeps its Exit cause on the error). A timeout or a
  * dropped socket is not a refusal: T3 may have taken the command, so it must not be sent again.
  */
-export const refused = (error: unknown) => isRecord(error) && !isTimeoutError(error) && error.cause != null && typeof error.cause === "object";
+// An Exit that is only an interruption (T3 shutting down) is not a refusal: the command may have run.
+export const refused = (error: unknown) => isRecord(error) && !isTimeoutError(error) && error.cause != null && typeof error.cause === "object" && !isInterruptOnly(error.cause);
 
 /** The decisions on disk. Reads wait for the previous write; an unreadable file starts over rather than block failover. */
 export function createFailoverStore({ file, log = (line: string) => console.error(line), now = () => new Date() }: { file: string; log?: (line: string) => void; now?: () => Date }) {
@@ -228,7 +229,7 @@ export function createModelFailover({
 }) {
   const previous = new Map<string, ShellThread>();
   const quiet = createThrottledLog(log, { now: () => now().getTime() });
-  const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const retryTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; attempt: number }>();
   let failures = 0;
   const queues = new Map<string, Promise<void>>();
   let tasks: Task[] = [];
@@ -458,13 +459,16 @@ export function createModelFailover({
           return;
         }
         quiet.warn(`handle:${thread.id}`, `model failover: T3 unreachable while handling ${thread.id} (${(error as Error).message}); trying again`);
-        if (retryTimers.has(thread.id)) return;
+        // One retry chain per thread; a newer failure keeps its full count of tries rather than riding on an older chain's last one.
+        const pending = retryTimers.get(thread.id);
+        if (pending && pending.attempt <= attempt) return;
+        if (pending) clearTimeout(pending.timer);
         const timer = setTimeout(() => {
           retryTimers.delete(thread.id);
           if (!stopped) void handleSoon(previous.get(thread.id) ?? thread, attempt + 1);
         }, delay);
         timer.unref?.();
-        retryTimers.set(thread.id, timer);
+        retryTimers.set(thread.id, { timer, attempt });
       }
     });
   }
@@ -557,7 +561,7 @@ export function createModelFailover({
       if (timer) { clearTimeout(timer); timer = null; }
       wake?.();
       wake = null;
-      for (const pending of retryTimers.values()) clearTimeout(pending);
+      for (const pending of retryTimers.values()) clearTimeout(pending.timer);
       retryTimers.clear();
     },
     /** For tests: the work queued for one thread. */

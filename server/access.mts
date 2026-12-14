@@ -9,6 +9,7 @@
 // this verifier doesn't hold and the refresh for it fails.
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
 import type { IncomingMessage } from "node:http";
+import { createThrottledLog } from "./t3-transient.mts";
 
 /** Keys younger than this are used without asking Cloudflare. */
 export const ACCESS_KEYS_TTL_MS = 60 * 60 * 1000;
@@ -39,6 +40,8 @@ export function createAccessVerifier({ teamDomain, aud, emails, fetchImpl = fetc
   let attemptedAt = 0;
   let failedAt = 0;
   let inflight: Promise<void> | null = null;
+  // Failures are logged at most once a minute, whatever the backoff (a cold start retries every 5 s).
+  const quiet = createThrottledLog(log, { now });
 
   /** One refresh at a time: concurrent requests wait on the same fetch. */
   function refresh(): Promise<void> {
@@ -50,9 +53,13 @@ export function createAccessVerifier({ teamDomain, aud, emails, fetchImpl = fetc
         if (!res.ok) throw new Error(`Access certs ${res.status}`);
         const body = await res.json();
         const next = new Map<string, KeyObject>();
-        for (const jwk of body?.keys ?? []) if (jwk?.kid) next.set(jwk.kid, createPublicKey({ key: jwk, format: "jwk" }));
+        // One key this Node can't import must not throw away the rest.
+        for (const jwk of Array.isArray(body?.keys) ? body.keys : []) {
+          if (!jwk?.kid) continue;
+          try { next.set(jwk.kid, createPublicKey({ key: jwk, format: "jwk" })); } catch { /* skipped */ }
+        }
         if (!next.size) throw new Error("Access certs had no keys");
-        if (failedAt) log("[access] certs loaded again");
+        quiet.recover("certs", "[access] certs loaded again");
         keys = next;
         fetchedAt = now();
         failedAt = 0;
@@ -60,7 +67,7 @@ export function createAccessVerifier({ teamDomain, aud, emails, fetchImpl = fetc
         failedAt = now();
         // One line per failed fetch; the backoff below keeps that to at most one a minute.
         const usable = keys.size && !tooStale();
-        log(`[access] could not load certs: ${(error as Error).message}${usable ? `; using the keys from ${Math.round((now() - fetchedAt) / 60_000)} min ago, retrying in ${ACCESS_REFRESH_BACKOFF_MS / 1000} s` : ""}`);
+        quiet.warn("certs", `[access] could not load certs: ${(error as Error).message}${usable ? `; using the keys from ${Math.round((now() - fetchedAt) / 60_000)} min ago, retrying in ${ACCESS_REFRESH_BACKOFF_MS / 1000} s` : ""}`);
         throw error;
       }
     })().finally(() => { if (inflight === task) inflight = null; });

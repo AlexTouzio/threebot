@@ -252,6 +252,10 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
       const bots = await listBots();
       const c = await connect();
       const { projects } = await c.http("/api/projects");
+      // T3 answers: whatever happens later in this tick, it is reachable again.
+      if (unreachable) quiet.recover("t3", `[provisioner] T3 reachable again after ${unreachable} failed tick${unreachable === 1 ? "" : "s"}`);
+      unreachable = 0;
+      resumeAt = 0;
       const byId = new Map<string, T3Project>(projects.map((p: T3Project) => [p.id, p]));
       const settings = await getSettings();
       const localId = localEnvironmentId ? await localEnvironmentId().catch(() => null) : null;
@@ -287,9 +291,6 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
           console.error(`[provisioner] ${bot.slug}:`, (error as Error).message ?? error);
         }
       }
-      if (unreachable) quiet.recover("t3", `[provisioner] T3 reachable again after ${unreachable} failed tick${unreachable === 1 ? "" : "s"}`);
-      unreachable = 0;
-      resumeAt = 0;
     } catch (err) {
       if (isTransientT3Error(err)) {
         unreachable += 1;
