@@ -5,6 +5,7 @@ import { RemoteThread } from "./components/RemoteThread";
 import { ComputerDock } from "./components/ComputerDock";
 import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { Sidebar } from "./components/Sidebar";
+import { StaleUpdateBanner } from "./components/StaleUpdateBanner";
 import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
@@ -283,7 +284,9 @@ function Shell() {
     }
   }, [settings, showSetup, bot, page, noBots, waitingForProviders, wizardDismissed]);
   const content = (
-    <div ref={shell} className="app-shell flex h-full bg-app">
+    <div className="flex h-full flex-col bg-app">
+      <StaleUpdateBanner suppressed={wizardOpen} />
+      <div ref={shell} className="app-shell flex min-h-0 flex-1 bg-app">
       {/* On a phone the list stays mounted under an open screen, for the back swipe to reveal. */}
       <div className={narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>
       {!narrow && !sidebarCompact && <ColumnDivider column="sidebar" />}
@@ -351,6 +354,7 @@ function Shell() {
           />
         </Suspense>
       )}
+      </div>
     </div>
   );
   return <WorkScope open={page === "work"}>{content}</WorkScope>;
