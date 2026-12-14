@@ -7,6 +7,7 @@ import { EXTERNAL_MEMORY_DEFAULTS, externalMemorySettings, type ExternalMemorySe
 import { normalizeBotBudget, type BotBudgetConfig, type BotSpendBudget } from "../bot-budget.mts";
 import type { CodingWork } from "../bot-template.mts";
 import { accountsFromBuckets, usageDays } from "../bot-usage.mts";
+import { createUsageAccountsReader } from "../usage-accounts.mts";
 import { applyChatPermissions } from "../chat-permissions.mts";
 import type { AuditInput, ThreebotDb } from "../db.mts";
 import { desktopPatch, type Desktop } from "../desktop.mts";
@@ -410,6 +411,15 @@ export function createSettingsRoutes({
   router.get("/api/telemetry/preview", async ({ res }) => send(res, 200, await telemetry.preview(), { "cache-control": "no-store" }));
   router.post("/api/telemetry/reset-id", async ({ res }) => send(res, 200, await telemetry.resetId()));
 
+  const usageAccounts = createUsageAccountsReader({
+    summary: async (params) => await withTimeout(
+      (await withTimeout(t3rpc(), 10000, "T3 timed out")).call("server.getUsageSummary", params),
+      15000,
+      "T3 timed out",
+    ) as { buckets?: unknown } | null,
+    toAccounts: accountsFromBuckets,
+  });
+
   router.any(/^\/api\/usage\/(bots|accounts)$/, async ({ req, res, url, path: p }) => {
     if (req.method !== "GET") return send(res, 405, { error: "method not allowed" });
     const days = Number(url.searchParams.get("days") ?? 7);
@@ -425,18 +435,8 @@ export function createSettingsRoutes({
       return send(res, 200, await usagePass.rows({ days, timeZone }), { "cache-control": "no-store" });
     }
     const { since, until } = usageDays(days, timeZone);
-    try {
-      const summary = await withTimeout(
-        (await withTimeout(t3rpc(), 10000, "T3 timed out")).call("server.getUsageSummary", { sinceDay: since, untilDay: until, timeZone, provisional: true }),
-        15000,
-        "T3 timed out",
-      ) as { buckets?: unknown } | null;
-      return send(res, 200, { since, until, timeZone, accounts: accountsFromBuckets(summary?.buckets) }, { "cache-control": "no-store" });
-    } catch (error) {
-      // T3's error text can carry local paths; keep it in the log, not the response.
-      console.log(`usage accounts: ${String((error as Error)?.message ?? error)}`.slice(0, 200));
-      return send(res, 502, { error: "Usage summary unavailable. Try again in a moment." });
-    }
+    const answer = await usageAccounts.read({ since, until, timeZone });
+    return send(res, answer.status, answer.body, answer.status === 200 ? { "cache-control": "no-store" } : {});
   });
 
   router.get("/api/settings", async ({ res }) => {

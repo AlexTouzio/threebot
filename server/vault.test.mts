@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, writeFile, stat, rm } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readdir, readFile, writeFile, stat, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import http from "node:http";
@@ -407,4 +407,124 @@ test("legacy encrypted records need no migration and repeated CSV exports retain
     assert.match(contacts, /second@example.invalid/);
     assert.match(contacts, /222/);
   } finally { await t.cleanup(); }
+});
+
+// ---------- vault_secret_file: token file lifecycle ----------
+
+function lifecycleTools(t: TempVault, opts: { now: () => number; ttl?: number; slug?: string }) {
+  const tools = createBotTools({
+    vault: t.vault,
+    findBotByThread: async (id) => (id === "thread-1" ? { slug: opts.slug ?? "scout" } : id === "thread-2" ? { slug: "other" } : null),
+    listTabs: async () => [],
+    typeIntoTab: async () => {},
+    tokenDir: path.join(t.dir, "bot-secrets"),
+    secretFileTtlMs: opts.ttl ?? 60 * 60 * 1000,
+    now: opts.now,
+  });
+  t.pending.push(tools.ready);
+  return tools;
+}
+
+test("token files are written whole, private, named for their Bot, in a private folder", async () => {
+  const t = await tempVault();
+  const tools = lifecycleTools(t, { now: () => Date.now() });
+  try {
+    const token = await t.vault.create({ type: "login", website: "api.example.com", password: "tok-abc", botCanRead: true });
+    const out = JSON.parse(textOf(await tools.callTool("vault_secret_file", { loginId: token.id, threadId: "thread-1" })));
+    assert.equal(path.dirname(out.file), path.join(t.dir, "bot-secrets"));
+    assert.match(path.basename(out.file), /^scout\.[0-9a-z]+\.[0-9a-f]{32}$/);
+    assert.equal(await readFile(out.file, "utf8"), "tok-abc");
+    if (process.platform !== "win32") {
+      assert.equal((await stat(out.file)).mode & 0o777, 0o600);
+      assert.equal((await stat(path.dirname(out.file))).mode & 0o777, 0o700);
+    }
+    // No half-written leftovers next to it.
+    assert.deepEqual((await readdir(path.join(t.dir, "bot-secrets"))).filter((name) => name.startsWith(".partial-")), []);
+  } finally {
+    tools.stop();
+    await t.cleanup();
+  }
+});
+
+test("start-up sweeps expired and stray token files, keeps a live one, and tightens the folder", async () => {
+  const t = await tempVault();
+  const dir = path.join(t.dir, "bot-secrets");
+  const clock = Date.parse("2026-12-14T10:00:00Z");
+  const hex = "0".repeat(32);
+  await mkdir(dir, { recursive: true, mode: 0o755 });
+  if (process.platform !== "win32") await chmod(dir, 0o755);
+  const expired = path.join(dir, `scout.${(clock - 2 * 60 * 60 * 1000).toString(36)}.${hex}`);
+  const live = path.join(dir, `scout.${(clock - 5 * 60 * 1000).toString(36)}.${"1".repeat(32)}`);
+  const future = path.join(dir, `scout.${(clock + 365 * 24 * 60 * 60 * 1000).toString(36)}.${"2".repeat(32)}`);
+  const legacy = path.join(dir, "a".repeat(32)); // a name from before this version
+  const crashed = path.join(dir, `.partial-${"b".repeat(32)}`);
+  for (const file of [expired, live, future, legacy, crashed]) await writeFile(file, "secret", { mode: 0o600 });
+  const old = new Date(clock - 10 * 60 * 1000);
+  await utimes(crashed, old, old);
+  const tools = lifecycleTools(t, { now: () => clock });
+  try {
+    await tools.ready;
+    assert.deepEqual(await readdir(dir), [path.basename(live)], "only the file still within its TTL survives a restart");
+    if (process.platform !== "win32") assert.equal((await stat(dir)).mode & 0o777, 0o700);
+  } finally {
+    tools.stop();
+    await t.cleanup();
+  }
+});
+
+test("a periodic sweep removes token files once their TTL passes, by the time in their name", async () => {
+  const t = await tempVault();
+  let clock = Date.parse("2026-12-14T10:00:00Z");
+  const tools = lifecycleTools(t, { now: () => clock, ttl: 10 * 60 * 1000 });
+  try {
+    const token = await t.vault.create({ type: "login", website: "api.example.com", password: "tok-abc", botCanRead: true });
+    const first = JSON.parse(textOf(await tools.callTool("vault_secret_file", { loginId: token.id, threadId: "thread-1" }))).file;
+    clock += 6 * 60 * 1000;
+    const second = JSON.parse(textOf(await tools.callTool("vault_secret_file", { loginId: token.id, threadId: "thread-1" }))).file;
+    // A Bot touching its file doesn't extend its life: the name, not the mtime, says when it was made.
+    const later = new Date(clock + 60 * 60 * 1000);
+    await utimes(first, later, later);
+    clock += 5 * 60 * 1000;
+    assert.equal(await tools.sweepTokens(), 1);
+    assert.deepEqual(await readdir(path.join(t.dir, "bot-secrets")), [path.basename(second)]);
+    clock += 6 * 60 * 1000;
+    assert.equal(await tools.sweepTokens(), 1);
+    assert.deepEqual(await readdir(path.join(t.dir, "bot-secrets")), []);
+  } finally {
+    tools.stop();
+    await t.cleanup();
+  }
+});
+
+test("deleting a Bot removes its token files now, and only its own", async () => {
+  const t = await tempVault();
+  const tools = lifecycleTools(t, { now: () => Date.now() });
+  try {
+    const token = await t.vault.create({ type: "login", website: "api.example.com", password: "tok-abc", botCanRead: true });
+    const mine = JSON.parse(textOf(await tools.callTool("vault_secret_file", { loginId: token.id, threadId: "thread-1" }))).file;
+    const theirs = JSON.parse(textOf(await tools.callTool("vault_secret_file", { loginId: token.id, threadId: "thread-2" }))).file;
+    assert.match(path.basename(theirs), /^other\./);
+    await tools.dropBotTokens("scout");
+    assert.deepEqual(await readdir(path.join(t.dir, "bot-secrets")), [path.basename(theirs)]);
+    await assert.rejects(readFile(mine, "utf8"));
+  } finally {
+    tools.stop();
+    await t.cleanup();
+  }
+});
+
+test("an odd slug still gets a sweepable, attributable token file name", async () => {
+  const t = await tempVault();
+  const tools = lifecycleTools(t, { now: () => Date.now(), slug: "--Weird Slug!" });
+  try {
+    const token = await t.vault.create({ type: "login", website: "api.example.com", password: "tok-abc", botCanRead: true });
+    const file = JSON.parse(textOf(await tools.callTool("vault_secret_file", { loginId: token.id, threadId: "thread-1" }))).file;
+    assert.match(path.basename(file), /^weird-slug-\.[0-9a-z]+\.[0-9a-f]{32}$/);
+    assert.equal(await tools.sweepTokens(), 0, "a fresh file isn't swept");
+    await tools.dropBotTokens("--Weird Slug!");
+    assert.deepEqual(await readdir(path.join(t.dir, "bot-secrets")), []);
+  } finally {
+    tools.stop();
+    await t.cleanup();
+  }
 });

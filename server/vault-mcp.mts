@@ -36,11 +36,21 @@ export interface BotToolsDeps {
   tokenDir?: string | null;
   log?: (line: string) => void;
   secretFileTtlMs?: number;
+  /** How often tokenDir is swept for expired files, besides each file's own timer. Default: a quarter of the TTL, 1–10 min. */
+  sweepIntervalMs?: number;
+  now?: () => number;
   extra?: ExtraTools | null | (() => ExtraTools | null | Promise<ExtraTools | null>);
 }
 
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SECRET_FILE_TTL_MS = 60 * 60 * 1000;
+/** A half-written token file older than this is debris from a crash. */
+const PARTIAL_FILE_MAX_AGE_MS = 60 * 1000;
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** `<bot slug>.<created, base 36 ms>.<32 hex>`: who it is for and when it expires come from the name, not from an mtime a Bot could touch. */
+const TOKEN_FILE = /^([a-z0-9][a-z0-9-]{0,62})\.([0-9a-z]{1,11})\.[0-9a-f]{32}$/;
+/** A Bot's slug as it appears in its token files' names (slugs already fit; anything else is folded to fit). */
+const ownerTag = (slug: string) => slug.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+/, "").slice(0, 63) || "bot";
 const MAX_SECRET_BYTES = 16 * 1024;
 
 const threadIdProp = { type: "string", description: "Your main conversation's T3 thread id (in AGENTS.md, or mainThreadId in .bot/bot.json)." };
@@ -146,16 +156,67 @@ function toolJson(value: unknown): ToolResult {
  * @param deps.listTabs       (threadId) => Promise<[{tabId, url, title}]> (server-browser tabs)
  * @param deps.typeIntoTab    ({threadId, tabId, text}) => Promise<void>
  * @param deps.secretsDir     where T3's request_secret (delivery "file") writes values; vault_save_login only reads from here
- * @param deps.tokenDir       private directory for vault_secret_file's files, emptied on start
+ * @param deps.tokenDir       private directory (0700) for vault_secret_file's files (0600, one per call, named for their Bot);
+ *                            expired ones are swept on start, every few minutes and on their own timer
  * @param deps.log            (line) => void, never given secrets
  */
 /**
  * `extra` adds more tools to the same server (the Projects board): { tools, call(name, args, { botFor }) },
  * or a function returning that or null, asked on every request, so a switched-off feature's tools are neither listed nor callable.
  */
-export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, extra: extraTools = null }: BotToolsDeps) {
-  // Files from an earlier run have no timer left to delete them.
-  const ready = tokenDir ? fs.rm(tokenDir, { recursive: true, force: true }).then(() => fs.mkdir(tokenDir, { recursive: true, mode: 0o700 })).catch(() => {}) : Promise.resolve();
+export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, sweepIntervalMs, now = () => Date.now(), extra: extraTools = null }: BotToolsDeps) {
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const removeLater = (file: string, ms: number) => {
+    const timer = setTimeout(() => { timers.delete(timer); void fs.rm(file, { force: true }).catch(() => {}); }, Math.max(0, ms));
+    timer.unref?.();
+    timers.add(timer);
+  };
+
+  /**
+   * Deletes token files that are past their TTL (by the time in their name), half-written files, and anything
+   * else that isn't a token file. With `slug`, that Bot's files too, whatever their age. Returns how many went.
+   * Files from an earlier run have no timer left, so the start-up sweep is what removes them; one still within
+   * its TTL (a gateway restart in the middle of a Bot's command) gets a fresh timer instead.
+   */
+  async function sweepTokens({ slug = null, schedule = false }: { slug?: string | null; schedule?: boolean } = {}): Promise<number> {
+    if (!tokenDir) return 0;
+    let names: string[];
+    try { names = await fs.readdir(tokenDir); } catch { return 0; }
+    let removed = 0;
+    const at = now();
+    for (const name of names) {
+      const file = path.join(tokenDir, name);
+      const match = TOKEN_FILE.exec(name);
+      let expiresIn = -1;
+      if (match && (slug === null || match[1] !== ownerTag(slug))) {
+        const created = Number.parseInt(match[2], 36);
+        // A creation time slightly ahead (clock skew) counts from now; far ahead, the name can't be trusted: expired.
+        expiresIn = Number.isFinite(created) && created <= at + CLOCK_SKEW_MS ? Math.min(created, at) + secretFileTtlMs - at : -1;
+      } else if (!match && name.startsWith(".partial-")) {
+        const st = await fs.lstat(file).catch(() => null);
+        if (st && at - st.mtimeMs < PARTIAL_FILE_MAX_AGE_MS) continue; // a write in progress
+      }
+      if (expiresIn > 0) {
+        if (schedule) removeLater(file, expiresIn);
+        continue;
+      }
+      try { await fs.rm(file, { recursive: true, force: true }); removed += 1; } catch { /* gone, or busy: the next sweep */ }
+    }
+    return removed;
+  }
+
+  const ready = tokenDir
+    ? (async () => {
+        await fs.mkdir(tokenDir, { recursive: true, mode: 0o700 });
+        // mode only applies when mkdir creates it: tighten a folder an older version or a user left open.
+        await fs.chmod(tokenDir, 0o700).catch(() => {});
+        const removed = await sweepTokens({ schedule: true });
+        if (removed) log(`vault: removed ${removed} expired token file${removed === 1 ? "" : "s"}`);
+      })().catch(() => {})
+    : Promise.resolve();
+  const sweepEvery = sweepIntervalMs ?? Math.min(10 * 60_000, Math.max(60_000, Math.floor(secretFileTtlMs / 4)));
+  const sweeper = tokenDir ? setInterval(() => { void ready.then(() => sweepTokens()).catch(() => {}); }, sweepEvery) : null;
+  sweeper?.unref?.();
 
   /** The value of a file T3 wrote for request_secret; anything outside secretsDir is refused. */
   async function readT3Secret(file: unknown) {
@@ -259,9 +320,18 @@ export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, 
           if (!login.password) return toolError("That login has no saved token.");
           if (!tokenDir) return toolError("Reading tokens isn't set up on this server.");
           await ready;
-          const file = path.join(tokenDir, randomBytes(16).toString("hex"));
-          await fs.writeFile(file, login.password, { mode: 0o600, flag: "wx" });
-          setTimeout(() => fs.rm(file, { force: true }).catch(() => {}), secretFileTtlMs).unref?.();
+          await fs.mkdir(tokenDir, { recursive: true, mode: 0o700 });
+          const file = path.join(tokenDir, `${ownerTag(bot.slug)}.${now().toString(36)}.${randomBytes(16).toString("hex")}`);
+          // Written whole under a name no reader looks for, then renamed: a Bot never reads half a token.
+          const partial = path.join(tokenDir, `.partial-${randomBytes(16).toString("hex")}`);
+          try {
+            await fs.writeFile(partial, login.password, { mode: 0o600, flag: "wx" });
+            await fs.rename(partial, file);
+          } catch (error) {
+            await fs.rm(partial, { force: true }).catch(() => {});
+            throw error;
+          }
+          removeLater(file, secretFileTtlMs);
           log(`vault: wrote token file for login ${login.id}, bot ${bot.slug}`);
           return toolJson({ file, site: siteDomain(login.website), expiresInMinutes: Math.round(secretFileTtlMs / 60000) });
         }
@@ -318,8 +388,22 @@ export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, 
     }
   }
 
-  /** `ready` settles once tokenDir has been emptied and re-created; await it before removing tokenDir's parent. */
-  return { callTool, handleRpc, ready };
+  /** Deletes every token file of a Bot (it was deleted), now rather than when they expire. */
+  async function dropBotTokens(slug: string) {
+    await ready;
+    const removed = await sweepTokens({ slug });
+    if (removed) log(`vault: removed ${removed} token file${removed === 1 ? "" : "s"} of deleted bot ${slug}`);
+  }
+
+  /** Stops the sweeper and the per-file timers (the files stay until the next start sweeps them). */
+  function stop() {
+    if (sweeper) clearInterval(sweeper);
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+  }
+
+  /** `ready` settles once tokenDir exists and the start-up sweep is done; await it before removing tokenDir's parent. */
+  return { callTool, handleRpc, ready, sweepTokens, dropBotTokens, stop };
 }
 export type BotTools = ReturnType<typeof createBotTools>;
 
