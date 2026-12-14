@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { test } from "node:test";
 import type { UsageRow } from "./bot-usage.mts";
-import { createUsageDashboardRoutes } from "./routes/usage-dashboard.mts";
+import { createUsageDashboardRoutes, USAGE_SUMMARY_DENIED_TTL_MS } from "./routes/usage-dashboard.mts";
 import {
   buildUsageDashboard,
   classifyModelLab,
@@ -682,4 +682,57 @@ test("merges newer T3 flat providerUsageLimits with server.getConfig metadata an
   const p3 = r3.res.body as UsageDashboardResponse;
   assert.equal(p3.providers[0]!.windows.find((w) => w.kind === "weekly")?.usedPercent, 0);
   assert.equal(p3.providers[0]!.resetCredits, 1);
+});
+
+test("a usage summary refused for a missing permission is logged once and not asked again until it expires, a refresh, or a new token", async () => {
+  let clock = NOW;
+  let summaryCalls = 0;
+  let allow = false;
+  const logs: string[] = [];
+  // The shape T3Client.call rejects with: describeCause's JSON as the message, the encoded Cause as `cause`.
+  const refusal = () => {
+    const error = { _tag: "EnvironmentAuthorizationError", message: "The authenticated token is missing required scope: diagnostics:read.", requiredScope: "orchestration:read", requiredPermission: "diagnostics:read" };
+    return Object.assign(new Error(JSON.stringify(error)), { cause: [{ _tag: "Fail", error }] });
+  };
+  const routes = createUsageDashboardRoutes({
+    now: () => clock,
+    cacheTtlMs: 30_000,
+    log: (line) => logs.push(line),
+    getTimeZone: async () => "UTC",
+    readUsageRows: async () => ({ since: "2026-12-05", until: "2026-12-11", timeZone: "UTC", ledgerSince: "2026-12-01T00:00:00Z", days: ["2026-12-10"], rows: [row({ input: 1000 })] }),
+    readUsageSummary: async () => {
+      summaryCalls++;
+      if (!allow) throw refusal();
+      return { buckets: [{ provider: "claude", totals: { uncachedInputTokens: 10, outputTokens: 1 }, costUsd: 1 }] };
+    },
+    send: (res, status, body, headers = {}) => { Object.assign(res, { status, body, headers }); },
+  });
+  const get = async (query = "") => {
+    const r = makeReq("GET", `/api/usage/dashboard?days=7${query}`);
+    await routes.handle(r.req, r.res, r.url);
+    assert.equal(r.res.status, 200, "a refusal degrades, never fails the dashboard");
+    return r.res.body as UsageDashboardResponse;
+  };
+  assert.equal((await get()).accounts.available, false);
+  for (let i = 0; i < 20; i++) { clock += 15_000; await get(); }
+  assert.equal(summaryCalls, 1, "no T3 call per poll while the refusal stands");
+  assert.equal(logs.length, 1);
+  assert.match(logs[0]!, /lacks the diagnostics:read permission/);
+  // A user's refresh asks once; still refused, it doesn't log again.
+  await get("&refresh=1");
+  assert.equal(summaryCalls, 2);
+  assert.equal(logs.length, 1);
+  // After the window it asks again, and a granted permission is used.
+  allow = true;
+  clock += USAGE_SUMMARY_DENIED_TTL_MS + 1;
+  assert.equal((await get()).accounts.available, true);
+  assert.equal(summaryCalls, 3);
+  // A new token clears a remembered refusal at once.
+  allow = false;
+  await get("&refresh=1");
+  assert.equal(summaryCalls, 4);
+  routes.clearCache();
+  allow = true;
+  assert.equal((await get()).accounts.available, true);
+  assert.equal(summaryCalls, 5);
 });

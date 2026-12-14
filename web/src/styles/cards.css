@@ -128,6 +128,7 @@
 .import-workspace-modal .skills-search { margin-bottom: 0; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg-active); }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .import-workspace-footer { padding-bottom: max(12px, env(safe-area-inset-bottom, 0px)); }
+  html[data-keyboard] .import-workspace-footer { padding-bottom: 12px; }
   .dark .import-workspace-modal .import-workspace-footer { background: var(--bg-details); }
 }
 

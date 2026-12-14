@@ -5,9 +5,8 @@ import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
 import { useVoiceSettings } from "./voiceSettings";
 import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voiceChat";
-import { appendDictation, dictationEngine, speechLanguage, speechProblem, speechStatus, SPEECH_SAMPLE_RATE, startRecording, transcribe, type Recording } from "../lib/t3Speech";
-import { cloudTranscription, PROVIDER_LABELS, transcribeInCloud } from "../lib/cloudSpeech";
-import { startLiveDictation, type LiveDictation } from "../lib/cloudLive";
+import type { Recording } from "../lib/t3Speech";
+import type { LiveDictation } from "../lib/cloudLive";
 import { IconButton, Pill, Spinner } from "./ui";
 import { useReportLocalActivity } from "./ActivityAvatar";
 import { botProject, canStartFresh, setBotModel, setDetailsOpen, startSideChat, toast, useApp } from "../store";
@@ -268,18 +267,27 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const startDictation = async () => {
     const SR = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
     const currentLang = voiceLang(readVoiceSettings());
-    // A hosted model (OpenAI or Gemini), when chosen in Settings, wins over the browser and T3.
-    const cloud = globalThis.MediaRecorder ? await cloudTranscription().catch(() => null) : null;
-    if (cloud?.provider === "openai") return dictateLive(currentLang);
-    if (cloud?.provider) return dictateRecorded(currentLang, (pcm) => transcribeInCloud(pcm, currentLang), `${PROVIDER_LABELS[cloud.provider]} couldn't transcribe that.`);
-    const engine = dictationEngine({ browser: !!SR, t3: t3Voice && !!globalThis.MediaRecorder, preferT3: readVoiceSettings().t3 });
-    if (!engine) return toast("Voice input isn't available in this browser");
-    if (engine === "t3") {
-      const language = speechLanguage(currentLang);
-      const problem = await speechStatus().then((status) => speechProblem(status, language), () => "Couldn't reach T3 Code's transcription.");
-      if (!problem) return dictateRecorded(currentLang, (pcm) => transcribe(pcm, language), "T3 Code couldn't transcribe that.");
-      if (!SR) return toast(problem);
-      toast(`${problem} Using the browser's voice input.`);
+    let appendText = (base: string, spoken: string, _lang: string) => (base.trim() ? `${base.trimEnd()} ${spoken}` : spoken);
+    const speechModules = await Promise.all([import("../lib/t3Speech"), import("../lib/cloudSpeech")]).catch(() => null);
+    if (!mounted.current) return;
+    if (speechModules) {
+      const [{ appendDictation, dictationEngine, speechLanguage, speechProblem, speechStatus, transcribe }, { cloudTranscription, PROVIDER_LABELS, transcribeInCloud }] = speechModules;
+      appendText = appendDictation;
+      // A hosted model (OpenAI or Gemini), when chosen in Settings, wins over the browser and T3.
+      const cloud = globalThis.MediaRecorder ? await cloudTranscription().catch(() => null) : null;
+      if (cloud?.provider === "openai") return dictateLive(currentLang);
+      if (cloud?.provider) return dictateRecorded(currentLang, (pcm) => transcribeInCloud(pcm, currentLang), `${PROVIDER_LABELS[cloud.provider]} couldn't transcribe that.`);
+      const engine = dictationEngine({ browser: !!SR, t3: t3Voice && !!globalThis.MediaRecorder, preferT3: readVoiceSettings().t3 });
+      if (!engine) return toast("Voice input isn't available in this browser");
+      if (engine === "t3") {
+        const language = speechLanguage(currentLang);
+        const problem = await speechStatus().then((status) => speechProblem(status, language), () => "Couldn't reach T3 Code's transcription.");
+        if (!problem) return dictateRecorded(currentLang, (pcm) => transcribe(pcm, language), "T3 Code couldn't transcribe that.");
+        if (!SR) return toast(problem);
+        toast(`${problem} Using the browser's voice input.`);
+      }
+    } else if (!SR) {
+      return toast(navigator.onLine === false ? t("chat.needsConnection") : "Voice input isn't available right now.");
     }
     const problem = await requestMicrophone();
     if (problem) return toast(problem);
@@ -304,7 +312,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
       const results = Array.from(ev.results ?? []);
       accumulated = results.map((result: any) => result[0]?.transcript || "").join(" ").trim();
       if (accumulated) {
-        written = appendDictation(baseText, accumulated, currentLang);
+        written = appendText(baseText, accumulated, currentLang);
         setText(written);
       }
     };
@@ -333,7 +341,10 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const dictateLive = async (currentLang: string) => {
     const problem = await requestMicrophone();
     if (problem) return toast(problem);
+    const modules = await Promise.all([import("../lib/cloudLive"), import("../lib/t3Speech")]).catch(() => null);
     if (!mounted.current) return;
+    if (!modules) return toast(navigator.onLine === false ? t("chat.needsConnection") : "Could not start voice input.");
+    const [{ startLiveDictation }, { appendDictation }] = modules;
     const target = draft;
     const baseText = target.getSnapshot().text;
     let written = baseText;
@@ -369,6 +380,10 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const dictateRecorded = async (currentLang: string, transcribeRecording: (pcm: Float32Array) => Promise<string>, failure: string) => {
     const problem = await requestMicrophone();
     if (problem) return toast(problem);
+    const speechMod = await import("../lib/t3Speech").catch(() => null);
+    if (!mounted.current) return;
+    if (!speechMod) return toast(navigator.onLine === false ? t("chat.needsConnection") : "Could not start voice input.");
+    const { appendDictation, SPEECH_SAMPLE_RATE, startRecording } = speechMod;
     const target = draft;
     let finished = false;
     const finish = async () => {

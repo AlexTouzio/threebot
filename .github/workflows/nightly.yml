@@ -159,6 +159,8 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.head_sha }}
           persist-credentials: false
+          # Full history and tags: the shipped-issues manifest maps each fixed issue to its first release.
+          fetch-depth: 0
       - name: Validate verified commit and nightly metadata
         env:
           TARGET_SHA: ${{ needs.verify.outputs.head_sha }}
@@ -228,6 +230,8 @@ jobs:
         with:
           ref: ${{ needs.nightly.outputs.sha }}
           persist-credentials: false
+          # Full history and tags: the shipped-issues manifest maps each fixed issue to its first release.
+          fetch-depth: 0
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           # This node.exe ships inside the bundle and the installer: pin it.

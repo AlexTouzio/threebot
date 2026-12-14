@@ -53,3 +53,13 @@
 @media (prefers-reduced-motion: reduce) {
   .computer-loading-bar::after { width: 100%; animation: none; opacity: 0.6; }
 }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .computer-fullscreen {
+    top: var(--app-top, 0px);
+    bottom: auto;
+    height: var(--app-height, 100dvh);
+  }
+  html[data-keyboard] .computer-fullscreen {
+    padding-bottom: 0 !important;
+  }
+}

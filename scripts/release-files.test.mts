@@ -52,6 +52,8 @@ function syntheticCheckout(name: string): string {
   trySymlink(path.join(repo, "docs", "self-hosting.md"), path.join(repo, "docs", "linked.md"));
   mkdirSync(path.join(repo, "scripts"), { recursive: true });
   for (const file of ["release-files.mts", "pack-release.mts"]) copyFileSync(path.join(root, "scripts", file), path.join(repo, "scripts", file));
+  // The staging script builds the shipped-issues manifest with these.
+  for (const file of ["shipped-issues.mts", "release.mts"]) copyFileSync(path.join(root, "server", file), path.join(repo, "server", file));
   return repo;
 }
 
@@ -124,7 +126,7 @@ test("pack-release ships the canonical guides and no tests or secrets", () => {
   assert.equal(list.status, 0, list.stderr);
   const entries = list.stdout.split(/\r?\n/).filter((line) => line && !line.endsWith("/")).map((line) => line.replace(/^threebot-1\.2\.3-nightly\.4\//, ""));
   assert.deepEqual(entries.filter((entry) => entry.startsWith("docs/")).sort(), ["docs/SANDBOX.md", "docs/self-hosting.md"]);
-  for (const kept of ["server/gateway.mts", "server/routes/docs.mts", "shared/i18n/glossary.md", "web/dist/index.html", "install.ps1", ".env.example"]) assert.ok(entries.includes(kept), kept);
+  for (const kept of ["server/gateway.mts", "server/routes/docs.mts", "server/shipped-issues.json", "shared/i18n/glossary.md", "web/dist/index.html", "install.ps1", ".env.example"]) assert.ok(entries.includes(kept), kept);
   const leaked = entries.filter((entry) => /node_modules|\.test\.|\.t3-token|\.npmrc|(^|\/)\.env(\.local)?$/.test(entry));
   assert.deepEqual(leaked, []);
   assert.equal(readFileSync(path.join(out, "SHA256SUMS"), "utf8").split("  ")[0], sha(path.join(out, "threebot-1.2.3-nightly.4.tar.gz")));
@@ -181,6 +183,8 @@ test("build-bundle.ps1 stages the guides and installs production dependencies in
   assert.equal(JSON.parse(readFileSync(path.join(app, "server", "package.json"), "utf8")).version, "1.2.3-nightly.4");
   assert.equal(JSON.parse(readFileSync(path.join(app, "package.json"), "utf8")).version, "1.2.3-nightly.4");
   assert.equal(readFileSync(path.join(app, "VERSION"), "utf8"), "1.2.3-nightly.4");
+  // The offline shipped-issues manifest ships beside the server, stamped with the bundle's version.
+  assert.equal(JSON.parse(readFileSync(path.join(app, "server", "shipped-issues.json"), "utf8")).version, "1.2.3-nightly.4");
   assert.equal(readFileSync(path.join(out, "Threebot-1.2.3-nightly.4-win64", "Threebot.exe"), "utf8").trim(), "1.2.3-nightly.4");
   assert.ok(existsSync(path.join(out, "Threebot-1.2.3-nightly.4-win64", "runtime", "node.exe")));
   // The checkout is untouched.

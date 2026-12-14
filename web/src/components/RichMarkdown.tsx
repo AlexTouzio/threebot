@@ -30,9 +30,12 @@ import {
 import { Check, ImageDown, LoaderCircle } from "lucide-react";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 import { LazyMermaidDiagram } from "./LazyMermaidDiagram";
-import { CodeBlockPreview, isPreviewableCodeLanguage } from "./CodeBlockPreview";
+import { isPreviewableCodeLanguage } from "../lib/previewableCodeLanguage";
+import { optionalView } from "./optionalView";
 import { LazyHtmlRenderDialog } from "./LazyHtmlRenderDialog";
-import { copyTableAsPng } from "../lib/tablePngExport";
+
+// Code block live previews (HTML/SVG/Markdown) load only when a message contains a previewable fence.
+const CodeBlockPreview = optionalView(() => import("./CodeBlockPreview").then((module) => module.CodeBlockPreview));
 
 export type RichMarkdownProps = {
   children: string;
@@ -128,6 +131,8 @@ function PreviewableCodeBlock({
   return (
     <>
       <CodeBlockPreview
+        loading={children}
+        failed={children}
         language={language}
         source={source}
         onExpand={({ html, title }) => setExpanded({ html, title })}
@@ -205,6 +210,7 @@ function RichTable({ children, node: _node, sortable = true, ...props }: Compone
     }
     setPngState("copying");
     try {
+      const { copyTableAsPng } = await import("../lib/tablePngExport");
       await copyTableAsPng(tableEl);
       setPngState("copied");
       pngResetTimer.current = window.setTimeout(() => {

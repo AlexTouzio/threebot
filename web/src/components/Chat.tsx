@@ -6,10 +6,7 @@ import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
-import { ThreadFeedbackCards } from "./FeedbackCard";
-import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, MessageTime, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
-import { McpSignInCard } from "./McpSignInCard";
-import { RequestCard, TimelineLine, UnknownItemLine } from "./T3Cards";
+import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
 import { ToolCallGroup } from "./ToolCallGroup";
 import { DevServerPill, runningServers, useDevServers } from "./DevServers";
 import { ComputerReturnButton } from "./ComputerDock";
@@ -27,7 +24,6 @@ import { ChatAttachmentList } from "./ChatAttachments";
 import { ChatComposer } from "./ChatComposer";
 import { ChatBanners } from "./ChatBanners";
 import { MessageImages } from "./ImageViewer";
-import { ExecutorConnectCard } from "./ExecutorConnectCard";
 import { voiceChatSupported } from "./voiceSettings";
 import { preloadDetails } from "./LazyDetails";
 import { optionalView } from "./optionalView";
@@ -51,26 +47,22 @@ import { threadMode } from "../lib/routines";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
 import { SideChatPill, SideChatSheet } from "./SideChat";
 import { ContextMeter, type ContextUsage } from "./ContextMeter";
-import { detectEmptyTurnFromTranscript, EmptyTurnCard, OutputVerificationBar, type VerifiedOutputFile } from "./TurnRecovery";
+import { detectEmptyTurnFromTranscript } from "../lib/turnRecovery";
+import type { VerifiedOutputFile } from "./TurnRecovery";
 import { ListenButton, type ListenHighlight } from "./ListenButton";
-import { McpAppWidget } from "./McpAppWidget";
-import { WorkflowCard, WorkflowList } from "./WorkflowCard";
 import { SnoozeIndefinitelyButton, ThreadTagsBar } from "./ThreadTagsBar";
 import { useHistoryPrefetch } from "../lib/historyPrefetch";
 import { useT3Feature } from "../lib/t3Extensions";
-import { MemoryTaintBanner, type MemoryTaintProposal } from "./MemoryTaintBanner";
+import type { MemoryTaintProposal } from "./MemoryTaintBanner";
 import type { Bot, Provider, Run, ThreadShell, TurnItem } from "../lib/types";
 import { splitBubbles } from "../lib/chatBehavior";
 import { chatDraft } from "../lib/chatDrafts";
 import { replyLabel, replyText, type ReplyQuote } from "../lib/reply";
 import { activeFooterTodoPlan, useRuntimeCheckpoints, useRuntimeInstance, useRuntimeWork } from "../lib/runtimeApi";
 import { canRevertConversation, revertTarget, withoutRolledBack, type RevertTarget } from "../lib/messageRevert";
-import { MessageRevertDialog } from "./MessageRevertDialog";
 import { QueuedWork } from "./QueuedWork";
-import { PlanMessage, PlanItemMessage } from "./PlanMessage";
-import { GoalCard } from "./GoalCard";
+import type { PlanMessage as PlanMessageView } from "./PlanMessage";
 import { ChildApprovals, ForceStop } from "./RunControls";
-import { BotThreadsCard } from "./BotThreads";
 import { UserMessageText } from "./UserMessageText";
 import { useChatScroll } from "../lib/chatScroll";
 import { requestEntryId } from "../lib/runtimeRequests";
@@ -87,6 +79,34 @@ const BotExchange = optionalView(() => import("./BotExchange").then((module) => 
 const BotExportDialog = optionalView(() => import("./BotArchive").then((module) => module.BotExportDialog));
 const ShareTemplateModal = optionalView(() => import("./TemplateStore").then((module) => module.ShareTemplateModal));
 const GuestShareDialog = optionalView(() => import("./GuestShareDialog").then((module) => module.GuestShareDialog));
+// Interactive cards, dialogs, and rare transcript panels load on first encounter, keeping the core chat shell light.
+const loadCards = () => import("./Cards");
+const ApprovalCard = optionalView(() => loadCards().then((module) => module.ApprovalCard));
+const AutomatedCard = optionalView(() => loadCards().then((module) => module.AutomatedCard));
+const PageCard = optionalView(() => loadCards().then((module) => module.PageCard));
+const QuestionCard = optionalView(() => loadCards().then((module) => module.QuestionCard));
+const SecretCard = optionalView(() => loadCards().then((module) => module.SecretCard));
+const loadT3Cards = () => import("./T3Cards");
+const RequestCard = optionalView(() => loadT3Cards().then((module) => module.RequestCard));
+const TimelineLine = optionalView(() => loadT3Cards().then((module) => module.TimelineLine));
+const UnknownItemLine = optionalView(() => loadT3Cards().then((module) => module.UnknownItemLine));
+const ThreadFeedbackCards = optionalView(() => import("./FeedbackCard").then((module) => module.ThreadFeedbackCards));
+const MessageRevertDialog = optionalView(() => import("./MessageRevertDialog").then((module) => module.MessageRevertDialog));
+const McpSignInCard = optionalView(() => import("./McpSignInCard").then((module) => module.McpSignInCard));
+const McpAppWidget = optionalView(() => import("./McpAppWidget").then((module) => module.McpAppWidget));
+const ExecutorConnectCard = optionalView(() => import("./ExecutorConnectCard").then((module) => module.ExecutorConnectCard));
+const MemoryTaintBanner = optionalView(() => import("./MemoryTaintBanner").then((module) => module.MemoryTaintBanner));
+const loadWorkflows = () => import("./WorkflowCard");
+const WorkflowCard = optionalView(() => loadWorkflows().then((module) => module.WorkflowCard));
+const WorkflowList = optionalView(() => loadWorkflows().then((module) => module.WorkflowList));
+const loadTurnRecovery = () => import("./TurnRecovery");
+const EmptyTurnCard = optionalView(() => loadTurnRecovery().then((module) => module.EmptyTurnCard));
+const OutputVerificationBar = optionalView(() => loadTurnRecovery().then((module) => module.OutputVerificationBar));
+const loadPlanMessage = () => import("./PlanMessage");
+const PlanMessage = optionalView(() => loadPlanMessage().then((module) => module.PlanMessage));
+const PlanItemMessage = optionalView(() => loadPlanMessage().then((module) => module.PlanItemMessage));
+const GoalCard = optionalView(() => import("./GoalCard").then((module) => module.GoalCard));
+const BotThreadsCard = optionalView(() => import("./BotThreads").then((module) => module.BotThreadsCard));
 
 const ConversationWork = memo(function ConversationWork({ threadId, readOnly, offline, transcriptPlanIds }: { threadId: string; readOnly: boolean; offline: boolean; transcriptPlanIds: ReadonlySet<string> }) {
   const t = useT();
@@ -171,14 +191,18 @@ function ChatThreadMetaBar({ threadId, initialTags }: { threadId: string; initia
   );
 }
 
-const ArtifactPlan = memo(function ArtifactPlan({ threadId, plan, inTranscript }: { threadId: string; plan: Parameters<typeof PlanMessage>[0]["plan"] & { runId?: string }; inTranscript: boolean }) {
+const ArtifactPlan = memo(function ArtifactPlan({ threadId, plan, inTranscript }: { threadId: string; plan: Parameters<typeof PlanMessageView>[0]["plan"] & { runId?: string }; inTranscript: boolean }) {
   // A plan from a run older than the loaded rows belongs to history not shown yet.
   const beforeLoaded = useApp(s => {
     const data = s.threadData[threadId];
     const floor = data ? loadedRunFloor(Object.values(data.items), data.runs, data.hasMoreHistory === true) : null;
     return floor !== null && (runOrdinal(plan.runId, data?.runs) ?? Infinity) < floor;
   });
-  return inTranscript || beforeLoaded ? null : <PlanMessage plan={plan} />;
+  return inTranscript || beforeLoaded ? null : (
+    <RetryableCard>
+      {({ key, loading, failed }) => <PlanMessage key={key} loading={loading} failed={failed} plan={plan} />}
+    </RetryableCard>
+  );
 });
 
 export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded = false }: { bot: Bot; threadId?: string | null; onBack?: () => void; embedded?: boolean }) {
@@ -477,6 +501,13 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     return { replyId: replies.at(-1)?.id ?? null, replyText: replies.map((e) => e.text).join("\n\n"), working, waiting: !!shell?.pendingRuntimeRequest };
   }, [entries, working, shell?.pendingRuntimeRequest]);
 
+  // Preload approval/question/secret/request card chunks as soon as the thread signals a pending request.
+  useEffect(() => {
+    if (!shell?.pendingRuntimeRequest) return;
+    void loadCards().catch(() => {});
+    void loadT3Cards().catch(() => {});
+  }, [shell?.pendingRuntimeRequest]);
+
   return (
     <section className="chat-view relative flex h-full min-w-0 flex-1 flex-col bg-chat">
       <div className="contents" inert={!!exchangeBot}>
@@ -536,30 +567,44 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           ))}
           {firstReply && !onPhone() && <HabitHint bot={bot} threadId={threadId} />}
           {emptyTurn && threadId && (
-            <EmptyTurnCard
-              runId={emptyTurn.runId}
-              disabled={offline}
-              onRetry={({ idempotencyKey }) => sendMessage(bot.slug, emptyTurn.promptText || "Please try again.", [], threadId, idempotencyKey)}
-            />
+            <RetryableCard>
+              {({ key, loading, failed }) => (
+                <EmptyTurnCard
+                  key={key}
+                  loading={loading}
+                  failed={failed}
+                  runId={emptyTurn.runId}
+                  disabled={offline}
+                  onRetry={({ idempotencyKey }) => sendMessage(bot.slug, emptyTurn.promptText || "Please try again.", [], threadId, idempotencyKey)}
+                />
+              )}
+            </RetryableCard>
           )}
           {verifiedFiles.length > 0 && (
-            <OutputVerificationBar
-              files={verifiedFiles}
-              disabled={offline || working}
-              onOpenFile={openWorkspaceFile}
-              onRedo={archived || !threadId ? undefined : (missingPaths) =>
-                sendMessage(
-                  bot.slug,
-                  `These claimed files were not found on disk: ${missingPaths.map((p) => `\`${p}\``).join(", ")}. Please create or save them.`,
-                  [],
-                  threadId,
-                )}
-            />
+            <RetryableCard>
+              {({ key, loading, failed }) => (
+                <OutputVerificationBar
+                  key={key}
+                  loading={loading}
+                  failed={failed}
+                  files={verifiedFiles}
+                  disabled={offline || working}
+                  onOpenFile={openWorkspaceFile}
+                  onRedo={archived || !threadId ? undefined : (missingPaths) =>
+                    sendMessage(
+                      bot.slug,
+                      `These claimed files were not found on disk: ${missingPaths.map((p) => `\`${p}\``).join(", ")}. Please create or save them.`,
+                      [],
+                      threadId,
+                    )}
+                />
+              )}
+            </RetryableCard>
           )}
           {threadId && !archived && <PendingMemoryTaint bot={bot} threadId={threadId} items={items} runCount={runs.length} />}
           {threadId && <ConversationWork threadId={threadId} readOnly={archived} offline={offline} transcriptPlanIds={transcriptPlanIds} />}
           {threadId && <WatchdogNotice bot={bot} threadId={threadId} currentThreadId={threadId} active={!offline && data?.stale !== true && (working || !!shell?.pendingRuntimeRequest)} />}
-          {threadId && <ThreadFeedbackCards threadId={threadId} readOnly={archived} />}
+          {threadId && <ThreadFeedbackCards threadId={threadId} readOnly={archived} bot={bot} />}
           {threadId && <ReviewCards visible={visibleEntries} />}
           {threadId && !archived && <ChildApprovals bot={bot} threadId={threadId} />}
           {threadId && <ForceStop threadId={threadId} items={items} readOnly={archived} />}
@@ -592,7 +637,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
         const problem = await requestMicrophone();
         if (problem) toast(problem); else setVoiceChat(true);
       }} />}
-      {reverting && reverting.threadId === threadId && <MessageRevertDialog threadId={reverting.threadId} snippet={reverting.text} target={reverting.target} onClose={() => setReverting(null)} onReverted={() => finishRevert(reverting.text)} />}
+      {reverting && reverting.threadId === threadId && <MessageRevertDialog threadId={reverting.threadId} snippet={reverting.text} target={reverting.target} onClose={() => setReverting(null)} onReverted={() => finishRevert(reverting.text)} onFail={() => { toast(t("chat.needsConnection")); setReverting(null); }} />}
       {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile.path} itemId={openFile.itemId} onOpenFile={openWorkspaceFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
       </div>
       {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} loading={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />} onFail={() => { toast(t("chat.needsConnection")); openExchange(null); }} />}
@@ -672,7 +717,7 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
     case "routine-report":
       return <RoutineReportLine entry={entry} bot={bot} />;
     case "automated":
-      return <AutomatedCard entry={entry} />;
+      return <RetryableCard>{({ key, loading, failed }) => <AutomatedCard key={key} loading={loading} failed={failed} entry={entry} />}</RetryableCard>;
     case "model-switch":
       return <p className="chat-model-switch">{entry.text}</p>;
     case "voice-call":
@@ -713,32 +758,32 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
         />
       );
     case "approval":
-      return <ApprovalCard entry={entry} threadId={threadId} />;
+      return <RetryableCard>{({ key, loading, failed }) => <ApprovalCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>;
     case "question":
       // Archived conversations pass no reply handler: they are read-only.
-      return <QuestionCard entry={entry} threadId={threadId} readOnly={!onReply} />;
+      return <RetryableCard>{({ key, loading, failed }) => <QuestionCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} readOnly={!onReply} />}</RetryableCard>;
     case "secret":
-      return <SecretCard entry={entry} threadId={threadId} />;
+      return <RetryableCard>{({ key, loading, failed }) => <SecretCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>;
     case "mcp-sign-in":
-      return <McpSignInCard notice={entry.notice} />;
+      return <RetryableCard>{({ key, loading, failed }) => <McpSignInCard key={key} loading={loading} failed={failed} notice={entry.notice} />}</RetryableCard>;
     case "subagent":
       return <SubagentCard entry={entry} bot={bot} threadId={threadId} />;
     case "plan":
-      return <PlanItemMessage item={entry.item} threadId={threadId} />;
+      return <RetryableCard>{({ key, loading, failed }) => <PlanItemMessage key={key} loading={loading} failed={failed} item={entry.item} threadId={threadId} />}</RetryableCard>;
     case "file":
       return <FileCard entry={entry} bot={bot} onOpen={onOpenFile} />;
     case "image":
       return <ToolImage entry={entry} threadId={threadId} botName={bot.name} />;
     case "page":
-      return <PageCard entry={entry} threadId={threadId} onAsk={onAsk ? (text) => onAsk(entry.title, text, entry.artifactPath ?? `attachment:${entry.attachmentId}`) : undefined} />;
+      return <RetryableCard>{({ key, loading, failed }) => <PageCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} onAsk={onAsk ? (text) => onAsk(entry.title, text, entry.artifactPath ?? `attachment:${entry.attachmentId}`) : undefined} />}</RetryableCard>;
     case "mcp-app":
-      return <div className="my-2 w-full max-w-[720px]"><McpAppWidget threadId={threadId} server={entry.server} html={entry.html} resourceUri={entry.resourceUri} title={entry.title} height={entry.height} /></div>;
+      return <div className="my-2 w-full max-w-[720px]"><RetryableCard>{({ key, loading, failed }) => <McpAppWidget key={key} loading={loading} failed={failed} threadId={threadId} server={entry.server} html={entry.html} resourceUri={entry.resourceUri} title={entry.title} height={entry.height} />}</RetryableCard></div>;
     case "workflow":
-      return <div className="my-2 w-full max-w-[560px]"><WorkflowCard workflow={entry.workflow} /></div>;
+      return <div className="my-2 w-full max-w-[560px]"><RetryableCard>{({ key, loading, failed }) => <WorkflowCard key={key} loading={loading} failed={failed} workflow={entry.workflow} />}</RetryableCard></div>;
     case "error":
       return <ErrorLine message={entry.message} detail={entry.detail} link={entry.link} />;
     case "card":
-      return <RequestCard entry={entry} threadId={threadId} />;
+      return <RetryableCard>{({ key, loading, failed }) => <RequestCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>;
     case "timeline":
       return <TimelineLine entry={entry} bot={bot} threadId={threadId} />;
     case "unknown":
@@ -913,7 +958,12 @@ function MessageLink({ href, children }: { href?: string; children?: React.React
   if (!href || (!/^(https?:|mailto:|tel:)/i.test(href) && !href.startsWith("//") && !href.startsWith("#"))) return <>{children}</>;
   if (href && isExecutorUrl(href, executorUrl)) {
     const label = String(Array.isArray(children) ? children.join("") : (children ?? "")).replace(/^connect\s+/i, "") || "app";
-    return <ExecutorConnectCard url={href} name={label} />;
+    const fallbackLink = (
+      <a className="md-link" href={href} target="_blank" rel="noreferrer">
+        <Globe size={14} className="mr-1 inline-block align-baseline text-muted" aria-hidden="true" />{children}
+      </a>
+    );
+    return <ExecutorConnectCard url={href} name={label} loading={fallbackLink} failed={fallbackLink} />;
   }
   return (
     <a className="md-link" href={href} target="_blank" rel="noreferrer">
@@ -1131,11 +1181,18 @@ function PendingMemoryTaint({
   };
 
   return (
-    <MemoryTaintBanner
-      proposals={proposals}
-      onKeep={(proposal) => act(proposal, "keep")}
-      onDiscard={(proposal) => act(proposal, "discard")}
-      className="my-2 w-full max-w-[560px]"
-    />
+    <RetryableCard>
+      {({ key, loading, failed }) => (
+        <MemoryTaintBanner
+          key={key}
+          loading={loading}
+          failed={failed}
+          proposals={proposals}
+          onKeep={(proposal) => act(proposal, "keep")}
+          onDiscard={(proposal) => act(proposal, "discard")}
+          className="my-2 w-full max-w-[560px]"
+        />
+      )}
+    </RetryableCard>
   );
 }

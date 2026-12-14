@@ -37,6 +37,7 @@ import type { RoutineModelRef } from "../shared/routine-advanced.mts";
 import { isProjectEnrichmentSnapshot, type SharedT3Streams, type StreamHandleLike } from "./t3-observations.mts";
 import { scheduledTaskIdFromMessageId } from "./thread-meta.mts";
 import { createTaskDeletionTracker } from "./routine-fallbacks.mts";
+import { createThrottledLog, isInterruptOnly, isTransientT3Error, neverSentToT3 } from "./t3-transient.mts";
 
 type Bot = { slug: string; projectId?: string | null; mainThreadId?: string | null };
 type ShellThread = {
@@ -85,6 +86,8 @@ const ORIGIN_TTL_MS = 7 * 24 * 60 * 60_000;
 const EVENT_TTL_MS = 30 * 24 * 60 * 60_000;
 /** A run that failed this recently when the watcher (re)connects is still worth moving. */
 const CATCH_UP_MS = 2 * 60_000;
+/** A failed run that couldn't be handled because T3 was briefly away is tried again after these delays. */
+const HANDLE_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000];
 const CONFIG_TTL_MS = 15_000;
 const CONTINUE_TEXT = "Continue where you left off.";
 
@@ -94,7 +97,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(v
  * T3 answered the command with a failure (server/t3rpc.mts keeps its Exit cause on the error). A timeout or a
  * dropped socket is not a refusal: T3 may have taken the command, so it must not be sent again.
  */
-export const refused = (error: unknown) => isRecord(error) && !isTimeoutError(error) && error.cause != null && typeof error.cause === "object";
+// An Exit that is only an interruption (T3 shutting down) is not a refusal: the command may have run.
+export const refused = (error: unknown) => isRecord(error) && !isTimeoutError(error) && error.cause != null && typeof error.cause === "object" && !isInterruptOnly(error.cause);
 
 /** The decisions on disk. Reads wait for the previous write; an unreadable file starts over rather than block failover. */
 export function createFailoverStore({ file, log = (line: string) => console.error(line), now = () => new Date() }: { file: string; log?: (line: string) => void; now?: () => Date }) {
@@ -202,6 +206,8 @@ export function createModelFailover({
   log = (line: string) => console.log(line),
   now = () => new Date(),
   retryMs = 5_000,
+  maxRetryMs = 60_000,
+  handleRetryDelaysMs = HANDLE_RETRY_DELAYS_MS,
 }: {
   streams: Pick<SharedT3Streams, "subscribeShell" | "subscribeTasks">;
   rpc: () => Promise<FailoverRpc>;
@@ -215,9 +221,16 @@ export function createModelFailover({
   onTasksDeleted?: (taskIds: string[]) => void;
   log?: (line: string) => void;
   now?: () => Date;
+  /** Stream reconnects: every `retryMs` at first, slowing to `maxRetryMs` while T3 stays away. */
   retryMs?: number;
+  maxRetryMs?: number;
+  /** Delays before a failed run interrupted by a T3 restart is handled again; then it is given up. */
+  handleRetryDelaysMs?: number[];
 }) {
   const previous = new Map<string, ShellThread>();
+  const quiet = createThrottledLog(log, { now: () => now().getTime() });
+  const retryTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; attempt: number }>();
+  let failures = 0;
   const queues = new Map<string, Promise<void>>();
   let tasks: Task[] = [];
   let config: { at: number; backup: FailoverModel | null; exhausted: Set<string> } | null = null;
@@ -233,7 +246,10 @@ export function createModelFailover({
   const statusOf = (thread: ShellThread) => thread.activityRunStatus ?? thread.status ?? "";
 
   function inOrder(threadId: string, work: () => Promise<void>): Promise<void> {
-    const run = (queues.get(threadId) ?? Promise.resolve()).then(work).catch((error) => log(`model failover: ${(error as Error).message}`));
+    const run = (queues.get(threadId) ?? Promise.resolve()).then(work).catch((error) => {
+      if (isTransientT3Error(error)) quiet.warn("work", `model failover: T3 unreachable: ${(error as Error).message}`);
+      else log(`model failover: ${(error as Error).message}`);
+    });
     queues.set(threadId, run);
     void run.finally(() => { if (queues.get(threadId) === run) queues.delete(threadId); });
     return run;
@@ -242,7 +258,8 @@ export function createModelFailover({
   /** Settings → Models → Backup model and the accounts that are out of usage, read from T3 at most every 15 s. */
   async function readConfig(client: FailoverRpc) {
     if (config && Date.now() - config.at < CONFIG_TTL_MS) return config;
-    const value = await client.call("server.getConfig", {}, 10_000).catch(() => null);
+    // T3 away (a restart): no answer is not "no backup chosen"; don't cache it, let the caller retry.
+    const value = await client.call("server.getConfig", {}, 10_000).catch((error) => { if (isTransientT3Error(error)) throw error; return null; });
     const settings = isRecord(value) && isRecord(value.settings) ? value.settings : {};
     let exhausted = new Set<string>();
     try { exhausted = exhaustedInstances(parseProviderUsageLimits(value), now().getTime()); } catch { /* Unknown usage is not exhaustion. */ }
@@ -285,7 +302,8 @@ export function createModelFailover({
   /** One failed run: decide, and retry it on the next model when that is safe. */
   async function handle(thread: ShellThread) {
     const client = await rpc();
-    const projection = (await client.call("orchestration.getThreadProjection", { threadId: thread.id }, 20_000).catch(() => null)) as Projection | null;
+    const projection = (await client.call("orchestration.getThreadProjection", { threadId: thread.id }, 20_000)
+      .catch((error) => { if (isTransientT3Error(error)) throw error; return null; })) as Projection | null;
     if (!projection) return;
     const runs = projection.runs ?? [];
     const run = latestRun(runs);
@@ -333,6 +351,13 @@ export function createModelFailover({
     if (!candidates.length) return;
 
     state.handled.push(run.id);
+    // A command that certainly never reached T3 (its socket was already closed) leaves the run unhandled,
+    // so the retry after the reconnect can still move it.
+    const notSent = (error: unknown): never => {
+      const index = state.handled.lastIndexOf(run.id);
+      if (index >= 0) state.handled.splice(index, 1);
+      throw error;
+    };
     const tried = [...new Set([...origin.tried, modelKey(failed)])];
     const failure = failureOf(projection, run, thread);
     const base = {
@@ -369,6 +394,7 @@ export function createModelFailover({
         }, 30_000);
         mode = "continue"; sentId = id;
       } catch (error) {
+        if (neverSentToT3(error)) notSent(error);
         // No answer is not a no: T3 may have taken it, so nothing else is sent.
         if (!refused(error)) { mode = "continue"; sentId = id; log(`model failover: no answer to resuming ${run.id}; counted as sent`); }
         else log(`model failover: T3 refused to resume ${run.id}: ${(error as Error).message}`);
@@ -394,6 +420,7 @@ export function createModelFailover({
             ...common(id), type: "message.dispatch", text: message.text, attachments: message.attachments, dispatchMode: { type: "queue_after_active" }, ...extra,
           }, 30_000);
         } catch (error) {
+          if (neverSentToT3(error)) notSent(error);
           if (refused(error)) { log(`model failover: T3 refused the retry of ${run.id}: ${(error as Error).message}`); return false; }
           log(`model failover: no answer to the retry of ${run.id}; counted as sent`);
         }
@@ -414,6 +441,38 @@ export function createModelFailover({
     await record({ ...base, to: pick, mode, outcome: "retried", result: "pending", retryMessageId: sentId });
   }
 
+  /**
+   * Handles a failed run in its thread's queue. When T3 is briefly away (a restart) the run is not lost: it is
+   * tried again a few times, with the thread as last seen, and its decision is still made only once
+   * (`state.handled`). A reconnect's snapshot also catches up fresh failures.
+   */
+  function handleSoon(thread: ShellThread, attempt = 0): Promise<void> {
+    return inOrder(thread.id, async () => {
+      try {
+        await handle(thread);
+        quiet.recover(`handle:${thread.id}`);
+      } catch (error) {
+        if (stopped || !isTransientT3Error(error)) throw error;
+        const delay = handleRetryDelaysMs[attempt];
+        if (delay === undefined) {
+          log(`model failover: gave up on ${thread.id} after ${attempt + 1} tries; T3 unreachable: ${(error as Error).message}`);
+          return;
+        }
+        quiet.warn(`handle:${thread.id}`, `model failover: T3 unreachable while handling ${thread.id} (${(error as Error).message}); trying again`);
+        // One retry chain per thread; a newer failure keeps its full count of tries rather than riding on an older chain's last one.
+        const pending = retryTimers.get(thread.id);
+        if (pending && pending.attempt <= attempt) return;
+        if (pending) clearTimeout(pending.timer);
+        const timer = setTimeout(() => {
+          retryTimers.delete(thread.id);
+          if (!stopped) void handleSoon(previous.get(thread.id) ?? thread, attempt + 1);
+        }, delay);
+        timer.unref?.();
+        retryTimers.set(thread.id, { timer, attempt });
+      }
+    });
+  }
+
   function onShell(event: ShellEvent) {
     if (isProjectEnrichmentSnapshot(event)) return;
     if (event.kind === "snapshot") {
@@ -424,7 +483,7 @@ export function createModelFailover({
         previous.set(thread.id, thread);
         // Failed while the watcher was away (a restart or a reconnect): still worth moving if it's fresh.
         if (statusOf(thread) === "failed" && !thread.archivedAt && !childThread(thread) && at - Date.parse(thread.latestRunCompletedAt ?? "") < CATCH_UP_MS) {
-          void inOrder(thread.id, () => handle(thread));
+          void handleSoon(thread);
         }
       }
       return;
@@ -438,12 +497,19 @@ export function createModelFailover({
     const was = statusOf(before);
     const status = statusOf(next);
     if (!ACTIVE.has(was) || ACTIVE.has(status)) return;
-    if (status === "failed") void inOrder(next.id, () => handle(next));
+    if (status === "failed") void handleSoon(next);
     else if (status === "completed" || status === "cancelled" || status === "interrupted") void inOrder(next.id, () => settle(next));
   }
 
   async function run() {
     while (!stopped) {
+      let delivered = false;
+      const arrived = () => {
+        if (delivered) return;
+        delivered = true;
+        quiet.recover("streams", `model failover: T3 streams back${failures ? ` after ${failures} failed reconnect${failures === 1 ? "" : "s"}` : ""}`);
+        failures = 0;
+      };
       try {
         await new Promise<void>((resolve, reject) => {
           let settled = false;
@@ -457,11 +523,11 @@ export function createModelFailover({
             if (gone.length) onTasksDeleted?.(gone);
           });
           taskStream.done.then(() => { tasks = []; try { shell?.cancel(); } catch {} done(); }, (error) => { tasks = []; try { shell?.cancel(); } catch {} fail(error); });
-          shell = streams.subscribeShell((event: unknown) => onShell(event as ShellEvent));
+          shell = streams.subscribeShell((event: unknown) => { arrived(); onShell(event as ShellEvent); });
           shell.done.then(done, fail);
         });
       } catch (error) {
-        if (!stopped) log(`model failover: T3 stream ended: ${(error as Error).message}`);
+        if (!stopped) quiet.warn("streams", `model failover: T3 stream ended: ${(error as Error).message}`);
       } finally {
         tasks = [];
         // A new connection may be another T3: its first snapshot only seeds what is known.
@@ -472,9 +538,12 @@ export function createModelFailover({
         taskStream = null;
       }
       if (stopped) break;
+      if (!delivered) failures += 1;
+      // A T3 restart takes 5–15 s: the first retries stay quick, then a longer outage backs off.
+      const delay = failures <= 3 ? retryMs : Math.min(maxRetryMs, retryMs * 2 ** (failures - 3));
       await new Promise<void>((resolve) => {
         wake = resolve;
-        timer = setTimeout(() => { timer = null; wake = null; resolve(); }, retryMs);
+        timer = setTimeout(() => { timer = null; wake = null; resolve(); }, delay);
         timer.unref?.();
       });
     }
@@ -492,6 +561,8 @@ export function createModelFailover({
       if (timer) { clearTimeout(timer); timer = null; }
       wake?.();
       wake = null;
+      for (const pending of retryTimers.values()) clearTimeout(pending.timer);
+      retryTimers.clear();
     },
     /** For tests: the work queued for one thread. */
     idle(threadId: string) { return queues.get(threadId) ?? Promise.resolve(); },

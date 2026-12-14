@@ -12,7 +12,6 @@ import { activeThemeLabel, resolveThemePreferences } from "../../lib/themeEngine
 import type { Settings } from "../../lib/types";
 import { saveVoiceSettings } from "../../lib/voiceChat";
 import { toast, useApp } from "../../store";
-import { GithubFeedbackSettings } from "../FeedbackCard";
 import { HostResourcesBadge } from "../HostResourcesBadge";
 import { Group, Row, Select } from "../SettingsParts";
 import { SpeechTuningPanel } from "../SpeechTuningPanel";
@@ -394,12 +393,6 @@ export function BetaPane({ s }: { s: Settings }) {
             <Switch checked={beta[f.key] === true} onChange={(v) => save({ beta: { ...beta, [f.key]: v } })} label={f.title} />
           </Row>
         ))}
-      </Group>
-      <Group title="GitHub issue feedback">
-        <GithubFeedbackSettings
-          mode={s.githubFeedback ?? "ask"}
-          onChange={(githubFeedback) => void save({ githubFeedback })}
-        />
       </Group>
     </>
   );

@@ -93,7 +93,8 @@ export function createUpdateRoutes({
     message?: string;
   }> | null = null;
   const updateLog = updateLogger(dataRoot, { print: null });
-  const autoUpdateStore = createAutoUpdateStore(path.join(appDir, "auto-update.json"));
+  // Its log lines go through logUpdate (defined below; only called later).
+  const autoUpdateStore = createAutoUpdateStore(path.join(appDir, "auto-update.json"), { log: (line) => logUpdate(line) });
   /** When the pending update began, read before settle() clears it. */
   let pendingSince = 0;
   const windowsRolledBackSince = (target: string): boolean => {
@@ -244,6 +245,10 @@ export function createUpdateRoutes({
     // recorded by Threebot.exe when its trial rolled the desktop install back (after this update began,
     // so a record from an earlier attempt at the same version doesn't count).
     installed: isWindowsInstaller ? windowsRolledBackSince : versionInstalled(runtimePaths(dataRoot).versions),
+    canAutoUpdate,
+    // Default ON only for the primary profile running a Stable build on the Stable channel so
+    // switching a Nightly build back to Stable never silently downgrades it without user action.
+    defaultAuto: () => canAutoUpdate && !secondaryProfile && getUpdateChannel() === "stable" && channelFor(version) === "stable",
     log: logUpdate,
     install: async (target) => {
       await startSelfUpdate({
@@ -269,7 +274,6 @@ export function createUpdateRoutes({
       ...updates,
       channel: updateChannel,
       ...autoState,
-      ...(canAutoUpdate ? {} : { auto: false }),
     };
   }
 

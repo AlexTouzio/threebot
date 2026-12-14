@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, afterEach, beforeEach, test } from "node:test";
 import { MessageChannel } from "node:worker_threads";
@@ -26,11 +26,15 @@ const bundle = await buildOnce({
       export * from ${JSON.stringify(`${src}components/RunControls.tsx`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
-  ssr: { noExternal: true }, build: { ssr: "virtual:run-controls", write: false },
+  ssr: { noExternal: true }, build: { ssr: "virtual:run-controls", write: false, rollupOptions: { output: { entryFileNames: "entry.mjs", chunkFileNames: "[name]-[hash].mjs" } } },
 });
 const dir = await mkdtemp(join(tmpdir(), "bot-run-controls-"));
+for (const output of bundle.output) {
+  const outPath = join(dir, output.fileName);
+  await mkdir(dirname(outPath), { recursive: true });
+  await writeFile(outPath, output.type === "chunk" ? output.code : output.source);
+}
 const file = join(dir, "entry.mjs");
-await writeFile(file, entryChunk(bundle).code);
 const { createElement: h, act, createRoot, ChildApprovals, ForceStop, childrenAwaitingApproval, unresponsiveStop, useApp, t3 } = await import(pathToFileURL(file).href);
 after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(dir, { recursive: true, force: true }); });
 
@@ -52,6 +56,13 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); });
 const button = (text) => [...document.querySelectorAll("button")].find((el) => el.textContent.trim() === text);
 const click = async (el) => { assert.ok(el, "control exists"); await act(async () => el.click()); };
+const waitFor = async (predicate: () => boolean) => {
+  const deadline = Date.now() + 2_000;
+  while (!predicate()) {
+    if (Date.now() > deadline) assert.fail("Expected lazy card did not appear.");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  }
+};
 
 test("only direct children waiting on an approval qualify; questions, side chats and archived children do not", () => {
   const threads = {
@@ -74,6 +85,7 @@ test("a child's approval shows in the parent and the answer goes to the child th
     threadData: { a: { loaded: true, runs: {}, subagents: {}, items: { "a-item": approvalItem("a") }, requests: { "a-request": pending("a") } } },
   });
   await act(async () => root.render(h(ChildApprovals, { bot, threadId: "main" })));
+  await waitFor(() => host.textContent.includes("Delete the build folder"));
   assert.ok(streams.some((s) => s.tag === "orchestration.subscribeThread" && s.payload.threadId === "a"), "subscribes to the child");
   assert.match(host.textContent, /From Helper a/);
   assert.match(host.textContent, /Delete the build folder/);
@@ -91,6 +103,7 @@ test("nothing shows once the child's approval is answered", async () => {
     threadData: { a: { loaded: true, runs: {}, subagents: {}, items: { "a-item": { ...approvalItem("a"), status: "completed" } }, requests: { "a-request": { ...pending("a"), status: "resolved" } } } },
   });
   await act(async () => root.render(h(ChildApprovals, { bot, threadId: "main" })));
+  await act(async () => Promise.resolve());
   assert.equal(host.textContent, "");
 });
 

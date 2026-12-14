@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import { LoaderCircle, Pause, Play, Square, Volume2 } from "lucide-react";
-import { stripMarkdownForSpeech, type TtsController } from "../lib/tts";
-import { readAloud, type ReadAloudHighlight, type ReadAloudPlayback } from "../lib/readAloud";
+import type { TtsController } from "../lib/tts";
+import { stripMarkdownForSpeech } from "../lib/speechText";
+import type { ReadAloudHighlight, ReadAloudPlayback } from "../lib/readAloud";
 import { useT3Features } from "../lib/t3Extensions";
 import { useT } from "../i18n";
 
@@ -98,6 +99,8 @@ async function startReadAloud(
 
   emitReadAloud({ activeId: replyId, status: "loading", engine: null, highlight: null });
   try {
+    const { readAloud } = await import("../lib/readAloud");
+    if (token !== raToken) return;
     const playback = await readAloud(speakable, {
       lang: options.lang,
       voice: options.voice,

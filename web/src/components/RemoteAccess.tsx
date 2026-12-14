@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, X } from "lucide-react";
-import { api, type ReleaseInfo, type SystemInfo } from "../lib/api";
+import { api, type ReleaseInfo, type ShippedSummary, type SystemInfo } from "../lib/api";
 import { timeAgo } from "../lib/projects";
 import { copyText } from "../lib/t3";
 import { useFormat, useT } from "../i18n";
 import { toast } from "../store";
 import { resolveInstallKind } from "./updates";
 import { ReleaseNotesView } from "./ReleaseNotes";
-import { ReportBugLink } from "./FeedbackCard";
+import { ReportBugLink } from "./FeedbackSettings";
 import { Group, Row } from "./SettingsParts";
 import { IconButton, Pill, Spinner, Switch } from "./ui";
 import { channelForVersion, NightlyBadge, normalizeUpdateChannel, UpdateChannelPicker, type UpdateChannel } from "./UpdateChannelPicker";
@@ -101,7 +101,12 @@ export function UpdatePopover({ anchor, release, onClose }: { anchor: HTMLElemen
   useLayoutEffect(() => {
     const r = anchor.getBoundingClientRect();
     const sheet = window.innerWidth < 640;
-    setPlace(sheet ? { left: 8, right: 8, bottom: 8, maxHeight: "min(80vh, calc(100vh - 16px))" }
+    setPlace(sheet ? {
+      left: "max(8px, env(safe-area-inset-left, 0px))",
+      right: "max(8px, env(safe-area-inset-right, 0px))",
+      bottom: "max(8px, env(safe-area-inset-bottom, 0px))",
+      maxHeight: "min(80dvh, calc(var(--app-height, 100dvh) - env(safe-area-inset-top, 0px) - max(8px, env(safe-area-inset-bottom, 0px)) - 8px))",
+    }
       : { left: Math.max(8, Math.min(r.left, window.innerWidth - 368)), bottom: Math.max(8, window.innerHeight - r.top + 8), width: 360, maxHeight: Math.max(240, r.top - 16) });
   }, [anchor]);
   useEffect(() => {
@@ -138,6 +143,8 @@ export function UpdatePopover({ anchor, release, onClose }: { anchor: HTMLElemen
 }
 
 /** Settings → Updates: managed runtime self-update, verified Windows installer update, or source checkout command. */
+const ISSUE_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d{1,8}$/;
+
 export function UpdatesPane({ t3 }: { t3: React.ReactNode }) {
   const t = useT();
   const format = useFormat();
@@ -251,6 +258,30 @@ export function UpdatesPane({ t3 }: { t3: React.ReactNode }) {
   };
 
   const latest = info?.latest;
+  // "Includes your report #N": the pending release's notes mention an issue the user filed.
+  const [pendingReports, setPendingReports] = useState<ShippedSummary["pendingUpdate"]>(null);
+  const pendingVersion = info?.updateAvailable ? latest?.version ?? null : null;
+  useEffect(() => {
+    if (!pendingVersion) { setPendingReports(null); return; }
+    const controller = new AbortController();
+    api.feedbackShipped(undefined, controller.signal)
+      .then((data) => setPendingReports(data?.pendingUpdate?.version === pendingVersion ? data.pendingUpdate : null))
+      .catch(() => {});
+    return () => controller.abort();
+  }, [pendingVersion]);
+  const reportNote = pendingReports && pendingReports.matchingIssues.length > 0 && !updating ? (
+    <span data-update-includes-report="" className="mt-1 flex flex-wrap items-center gap-1 font-medium text-success">
+      <Check size={13} aria-hidden="true" className="shrink-0" />
+      {pendingReports.matchingIssues.length === 1 ? (
+        <a href={ISSUE_URL_RE.test(pendingReports.matchingIssues[0].issueUrl) ? pendingReports.matchingIssues[0].issueUrl : undefined}
+          target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+          {t("feedback.update.includes", { number: pendingReports.matchingIssues[0].issueNumber })}
+        </a>
+      ) : (
+        <span>{t("feedback.update.includesMany", { count: pendingReports.matchingIssues.length })}</span>
+      )}
+    </span>
+  ) : null;
   const installKind = resolveInstallKind(info);
   const isWindowsInstaller = installKind === "windows-installer";
   const canAutoUpdate = info?.canAutoUpdate ?? (installKind === "runtime" && Boolean(info?.installed && info?.service));
@@ -283,7 +314,7 @@ export function UpdatesPane({ t3 }: { t3: React.ReactNode }) {
   return <>
     {error && <p role="alert" className="mb-4 rounded-xl bg-danger/10 px-3.5 py-3 text-[13px] text-danger">{error}</p>}
     <Group>
-      <Row title={<span className="inline-flex flex-wrap items-center gap-2"><span>Threebot</span><NightlyBadge version={info?.version} channel={channel} /></span>} desc={desc}>
+      <Row title={<span className="inline-flex flex-wrap items-center gap-2"><span>Threebot</span><NightlyBadge version={info?.version} channel={channel} /></span>} desc={reportNote ? <>{desc}{reportNote}</> : desc}>
         {updating || startingUpdate ? <Spinner /> : <span className="flex shrink-0 items-center gap-3">
           {info?.checkedAt && <span className="text-[12.5px] text-muted">{t("settings.updates.lastChecked", { when: timeAgo(info.checkedAt, Date.now(), t, format) })}</span>}
           {info?.updateAvailable && canUpdate && latest

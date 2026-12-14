@@ -12,6 +12,7 @@ import { botIdentity } from "./bot-icons.mts";
 import { tr } from "./i18n.mts";
 import { effectiveAlerts, routineOwner, routinePlace, routineTag, type RoutineRecord } from "./routine-alerts.mts";
 import { appRouteUrl } from "../shared/deep-link.mts";
+import { createThrottledLog } from "./t3-transient.mts";
 
 const MAX_SUBSCRIPTIONS = 20;
 const MAX_ENDPOINT = 2_048;
@@ -401,6 +402,7 @@ export function createPushNotifier({
   maskText,
   locale,
   retryMs = 5_000,
+  maxRetryMs = 60_000,
   log = (line: string) => console.log(line),
   now = () => new Date(),
 }: {
@@ -416,10 +418,15 @@ export function createPushNotifier({
   maskText?: (text: string) => string;
   /** Optional locale resolver for localized push copy (defaults to `"en"`). */
   locale?: () => string | null | undefined | Promise<string | null | undefined>;
+  /** The first reconnects come every `retryMs`; while T3 stays away they slow down to this. */
   retryMs?: number;
+  maxRetryMs?: number;
   log?: (line: string) => void;
   now?: () => Date;
 }) {
+  const streamLog = createThrottledLog(log, { now: () => now().getTime() });
+  /** Reconnects since the streams last carried an event. */
+  let failures = 0;
   const resolveLocale = async (): Promise<string> => (locale ? (await Promise.resolve(locale()).catch(() => "en")) ?? "en" : "en");
   const previous = new Map<string, ShellThread>();
   /** Tasks from T3's own subscription; empty until it answers, so no routine is invented. */
@@ -731,6 +738,7 @@ export function createPushNotifier({
 
   async function run() {
     while (!stopped) {
+      let delivered = false;
       try {
         const client = streams ? null : await connect();
         if (stopped) break;
@@ -769,24 +777,32 @@ export function createPushNotifier({
             // streams: an alert attributed from the old snapshot could name the wrong routine.
             taskStream.done.then(() => {
               routineTasks = [];
-              if (!stopped && !settled) log("push: T3 task stream ended; reconnecting");
+              if (!stopped && !settled) streamLog.warn("streams", "push: T3 task stream ended; reconnecting");
               try { stream?.cancel(); } catch {}
               wake();
             }, (error) => {
               routineTasks = [];
-              if (!stopped && !settled) log(`push: T3 task stream ended: ${(error as Error).message}`);
+              if (!stopped && !settled) streamLog.warn("streams", `push: T3 task stream ended: ${(error as Error).message}`);
               try { stream?.cancel(); } catch {}
               fail(error);
             });
           }
-          const onShellEvent = (event: unknown) => handle(event as ShellEvent);
+          const onShellEvent = (event: unknown) => {
+            if (!delivered) {
+              delivered = true;
+              // A working stream again: say so once if the outage was reported, and reconnect promptly next time.
+              streamLog.recover("streams", `push: T3 streams back${failures ? ` after ${failures} failed reconnect${failures === 1 ? "" : "s"}` : ""}`);
+              failures = 0;
+            }
+            handle(event as ShellEvent);
+          };
           stream = streams
             ? streams.subscribeShell(onShellEvent)
             : client!.stream("orchestration.subscribeShell", { omitIdleSubagents: true }, onShellEvent);
           stream.done.then(wake, fail);
         });
       } catch (error) {
-        if (!stopped) log(`push: T3 shell stream ended: ${(error as Error).message}`);
+        if (!stopped) streamLog.warn("streams", `push: T3 shell stream ended: ${(error as Error).message}`);
       } finally {
         routineTasks = [];
         try { stream?.cancel(); } catch {}
@@ -795,9 +811,12 @@ export function createPushNotifier({
         taskStream = null;
       }
       if (stopped) break;
+      if (!delivered) failures += 1;
+      // A T3 restart takes 5–15 s: the first retries stay quick, then a longer outage backs off.
+      const delay = failures <= 3 ? retryMs : Math.min(maxRetryMs, retryMs * 2 ** (failures - 3));
       await new Promise<void>((resolve) => {
         wakeRetry = resolve;
-        timer = setTimeout(() => { timer = null; wakeRetry = null; resolve(); }, retryMs);
+        timer = setTimeout(() => { timer = null; wakeRetry = null; resolve(); }, delay);
         timer.unref?.();
       });
     }

@@ -205,7 +205,7 @@ function projectsBoardSection(userName: string): string {
 `;
 }
 
-/** Only while Settings → Beta → GitHub issue feedback is on ("ask" or "background"). */
+/** Only while Settings → General → GitHub issue feedback is on ("ask" or "background"). */
 function githubFeedbackSection(mode: TemplateSettings["githubFeedback"], userName: string): string {
   if (mode !== "ask" && mode !== "background") return "";
   const behavior = mode === "background"
@@ -214,6 +214,7 @@ function githubFeedbackSection(mode: TemplateSettings["githubFeedback"], userNam
   return `## Threebot feedback
 - When you hit a real Threebot bug, a missing Threebot capability, or ${userName} shares clear feedback or a feature request about Threebot itself, call \`threebot_suggest_issue\` on the \`bot\` MCP server with \`kind\` (\`bug\`, \`feature\`, or \`feedback\`), \`title\`, \`body\`, and \`threadId\`.
 - ${behavior}
+- If the result lists \`possibleDuplicates\`, point ${userName} to the matching open issue instead of filing again.
 - Only use it for Threebot itself (never for ${userName}'s own repos or unrelated tools), keep it rare and specific, and never include secrets, tokens, or private data.
 
 `;
