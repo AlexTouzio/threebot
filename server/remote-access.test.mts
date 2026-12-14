@@ -4,7 +4,9 @@ import { mkdtempSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { run } from "./release.mts";
 import { createAccessStore, createRemoteAccess, createTailscale, hashPassword, parseTailscaleStatus, pickServePort, serveOwner, serviceOwner, startQuickTunnel, tailnetUrl, tailscaleServiceName, tailscaleServiceUrl, tailscaleSocket, verifyPassword, type ServeConfig, type TailscaleControl, type TailscaleStatus } from "./remote-access.mts";
 import { createTailscaleServiceRoutes } from "./routes/tailscale-service.mts";
 
@@ -370,7 +372,10 @@ test("the quick tunnel's link is read from cloudflared's output", async () => {
   const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
   child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => child.emit("exit", null);
   let exited = null;
-  const started = startQuickTunnel({ bin: "cloudflared", localUrl: "http://127.0.0.1:3780", spawnImpl: (bin, args) => { assert.deepEqual(args, ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://127.0.0.1:3780"]); return child; }, onExit: (code) => { exited = code; } });
+  let spawnOptions: SpawnOptions | undefined;
+  const started = startQuickTunnel({ bin: "cloudflared", localUrl: "http://127.0.0.1:3780", spawnImpl: (bin, args, options) => { assert.equal(bin, "cloudflared"); assert.deepEqual(args, ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://127.0.0.1:3780"]); spawnOptions = options; return child; }, onExit: (code) => { exited = code; } });
+  assert.equal(spawnOptions?.windowsHide, true);
+  assert.deepEqual(spawnOptions?.stdio, ["ignore", "pipe", "pipe"]);
   child.stderr.emit("data", "INF Requesting new quick Tunnel on trycloudflare.com...\n");
   child.stderr.emit("data", "INF |  https://brave-otter-12.trycloudflare.com  |\n");
   let early = false;
@@ -393,6 +398,30 @@ test("a link cloudflared prints but never registers is a failure, not a link", a
   child.stderr.emit("data", "INF |  https://quiet-otter-7.trycloudflare.com  |\n");
   await assert.rejects(started, /didn't hand out a link in time/);
   assert.equal(killed, true, "a cloudflared that never registers is stopped");
+});
+
+test("createTailscale routes status checks through run() with windowsHide: true", async () => {
+  let captured: SpawnOptions | undefined;
+  const fakeSpawn = ((_cmd: string, _args: readonly string[], options: SpawnOptions) => {
+    captured = options;
+    const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter };
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    queueMicrotask(() => {
+      child.stdout.emit("data", JSON.stringify(running));
+      child.emit("close", 0);
+    });
+    return child as unknown as ChildProcess;
+  }) as unknown as typeof import("node:child_process").spawn;
+
+  const ts = createTailscale({
+    bin: "tailscale.exe",
+    socket: null,
+    exec: (cmd, args, options) => run(cmd, args, options, fakeSpawn),
+  });
+  const status = await ts.status();
+  assert.equal(status.running, true);
+  assert.equal(captured?.windowsHide, true);
 });
 
 test("two quick clicks start one tunnel, and the password can't go while it starts", async () => {

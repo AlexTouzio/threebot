@@ -1037,7 +1037,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
       // A new profile's port is still held here: the gateway asks for the listener and takes it over.
       let held = heldListeners.get(profile.id);
       if (held && (held.address() as AddressInfo | null)?.port !== profile.port) { releaseHeldListener(profile.id); held = undefined; }
-      const child = spawn(process.execPath, [gateway], { stdio: ["ignore", "inherit", "inherit", "ipc"], env: {
+      const child = spawn(process.execPath, [gateway], { stdio: ["ignore", "inherit", "inherit", "ipc"], windowsHide: true, env: {
         ...inherited, ...(held ? { THREEBOT_LISTENER: "parent" } : {}), THREEBOT_HOME: dir, THREEBOT_PROFILE_ROOT: home, THREEBOT_PROFILE_ID: profile.id,
         THREEBOT_PROFILE_ROOT_PORT: String(primaryPort), HOST: "127.0.0.1", PORT: String(profile.port),
         ...t3, STATIC_DIR: staticDir,

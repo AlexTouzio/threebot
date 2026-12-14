@@ -664,7 +664,7 @@ export async function pruneWindowsInstallerDownloads({
 export type RunError = Error & { code?: number | string | null; stdout?: string; stderr?: string };
 const quoteCmdToken = (value: string) => `"${String(value).replace(/"/g, '""')}"`;
 
-export function run(command: string, args: string[], options: SpawnOptions = {}): Promise<string> {
+export function run(command: string, args: string[], options: SpawnOptions = {}, spawnImpl: typeof spawn = spawn): Promise<string> {
   // Windows only starts .cmd/.bat scripts through cmd.exe; spawn() rejects them with EINVAL.
   // `/d /s /c` with every token quoted keeps paths with spaces (C:\Users\Some Name) working.
   const viaCmd = process.platform === "win32" && !options.shell && /\.(cmd|bat)$/i.test(command);
@@ -675,7 +675,7 @@ export function run(command: string, args: string[], options: SpawnOptions = {})
     args = ["/d", "/s", "/c", line];
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: viaCmd, ...options });
+    const child = spawnImpl(command, args, { stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: viaCmd, ...options, windowsHide: options.windowsHide ?? true });
     let out = "", err = "";
     child.stdout?.on("data", (d) => { out += d; });
     child.stderr?.on("data", (d) => { err += d; });
@@ -765,6 +765,7 @@ export function startUpdater(
     cli = path.join(here, "cli.mjs"),
     env = process.env,
     platform = process.platform,
+    spawnImpl = spawn,
   }: {
     channel?: ReleaseChannelInput;
     preview?: boolean;
@@ -772,6 +773,7 @@ export function startUpdater(
     cli?: string;
     env?: NodeJS.ProcessEnv;
     platform?: NodeJS.Platform;
+    spawnImpl?: typeof spawn;
   } = {},
 ): ChildProcess {
   const resolvedChannel = channel !== undefined
@@ -788,7 +790,7 @@ export function startUpdater(
   ];
   const keep = ["PATH", "HOME", "THREEBOT_HOME", "THREEBOT_RELEASES_URL", "THREEBOT_RELEASE_BASE_URL"].filter((k) => env[k]).map((k) => `--setenv=${k}=${env[k]}`);
   const command = platform === "linux" ? ["systemd-run", "--user", "--collect", "--quiet", ...keep, ...args] : args;
-  const child = spawn(command[0], command.slice(1), { detached: true, stdio: "ignore", env });
+  const child = spawnImpl(command[0], command.slice(1), { detached: true, stdio: "ignore", windowsHide: true, env });
   child.unref();
   return child;
 }

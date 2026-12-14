@@ -370,7 +370,7 @@ const REGISTERED = /Registered tunnel connection/;
  */
 export function startQuickTunnel({ bin, localUrl, spawnImpl = spawn, timeoutMs = 60000, onExit = () => {} }: { bin: string; localUrl: string; spawnImpl?: TunnelSpawn; timeoutMs?: number; onExit?: (code: number | null) => void }): Promise<QuickTunnel> {
   return new Promise((resolve, reject) => {
-    const child = spawnImpl(bin, ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", localUrl], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnImpl(bin, ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", localUrl], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let settled = false, tail = "", url: string | null = null, registered = false;
     const timer = setTimeout(() => { if (!settled) { settled = true; child.kill(); reject(new Error("cloudflared didn't hand out a link in time. Try again.")); } }, timeoutMs);
     const watch = (chunk: Buffer | string) => {
