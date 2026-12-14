@@ -307,7 +307,10 @@ function usePickerState({ value, threadId, environmentId, onSignInProvider }: {
 
 type PickerState = ReturnType<typeof usePickerState>;
 
-/** Where the popover sits beside its trigger: below when it fits, otherwise on the roomier side. */
+/**
+ * Where the popover sits beside its trigger: below when it fits, otherwise on the roomier side. With
+ * too little room on either side (a short window, a phone in landscape) it opens as a dialog instead.
+ */
 function placement(anchor: Element | null): CSSProperties | undefined {
   if (!anchor?.isConnected || !window.matchMedia?.(POPOVER_QUERY).matches) return undefined;
   const rect = anchor.getBoundingClientRect();
@@ -315,11 +318,13 @@ function placement(anchor: Element | null): CSSProperties | undefined {
   const width = Math.min(440, window.innerWidth - margin * 2);
   const below = window.innerHeight - rect.bottom - gap - margin;
   const above = rect.top - gap - margin;
-  const down = below >= 380 || below >= above;
+  const down = below >= 420 || below >= above;
+  const room = down ? below : above;
+  if (room < 420) return undefined;
   return {
     "--mp-left": `${Math.round(Math.min(Math.max(margin, rect.left), window.innerWidth - width - margin))}px`,
     "--mp-width": `${Math.round(width)}px`,
-    "--mp-max": `${Math.round(Math.max(220, down ? below : above))}px`,
+    "--mp-max": `${Math.round(room)}px`,
     [down ? "--mp-top" : "--mp-bottom"]: `${Math.round(down ? rect.bottom + gap : window.innerHeight - rect.top + gap)}px`,
   } as CSSProperties;
 }
@@ -358,7 +363,8 @@ function ModelPanel({
   // A phone keeps its keyboard down until the search is tapped; a desktop types straight away.
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const [desktop] = useState(() => Boolean(window.matchMedia?.(POPOVER_QUERY).matches));
+  // Touch tablets are wide too, but focusing there would raise the on-screen keyboard over the popover.
+  const [desktop] = useState(() => Boolean(window.matchMedia?.(POPOVER_QUERY).matches && !window.matchMedia("(pointer: coarse)").matches));
 
   // The step keeps the pick that waits for the caller; leaving it restores the list and its focus.
   const [stepSelection, setStepSelection] = useState<ModelSelection | null>(null);
@@ -394,7 +400,7 @@ function ModelPanel({
     const rows = [...(list.current?.querySelectorAll<HTMLButtonElement>(".model-row:not(:disabled)") ?? [])];
     const at = rows.indexOf(event.target as HTMLButtonElement);
     const inSearch = event.target === search.current;
-    if (inSearch && event.key === "Enter" && !event.nativeEvent.isComposing && rows[0]) { event.preventDefault(); rows[0].click(); return; }
+    if (inSearch && event.key === "Enter" && s.searching && !event.nativeEvent.isComposing && rows[0]) { event.preventDefault(); rows[0].click(); return; }
     const next = event.key === "ArrowDown" ? (inSearch ? 0 : at < 0 ? -1 : Math.min(rows.length - 1, at + 1))
       : event.key === "ArrowUp" ? (at > 0 ? at - 1 : at === 0 ? -2 : -1)
       : event.key === "Home" && at >= 0 ? 0 : event.key === "End" && at >= 0 ? rows.length - 1 : -1;
@@ -467,7 +473,8 @@ function ModelPanel({
           <PickerListEmpty s={s} />
           {!s.isRemote && <AddProviderButton onConnected={() => void s.refresh()} className="mp-add w-full justify-start" />}
         </div>
-        <OptionsBar s={s} value={value} onChange={onChange} />
+        {/* A pick that waits for a confirmation has no live selection to tune yet. */}
+        {!confirmStep && <OptionsBar s={s} value={value} onChange={onChange} />}
       </>}
       {s.signInModal}
     </Modal>
@@ -478,7 +485,15 @@ function ModelPanel({
 function ProviderTabStrip({ s }: { s: PickerState }) {
   const { t, tab, providers, accountMeta, quotasByInstanceId } = s;
   const strip = useRef<HTMLDivElement>(null);
-  useEffect(() => { strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); }, [tab]);
+  // Keep the open tab in view by scrolling the strip alone (scrollIntoView could nudge the sliding sheet).
+  useEffect(() => {
+    const el = strip.current;
+    const selected = el?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!el || !selected) return;
+    const pad = 12;
+    if (selected.offsetLeft - pad < el.scrollLeft) el.scrollLeft = selected.offsetLeft - pad;
+    else if (selected.offsetLeft + selected.offsetWidth + pad > el.scrollLeft + el.clientWidth) el.scrollLeft = selected.offsetLeft + selected.offsetWidth + pad - el.clientWidth;
+  }, [tab]);
   if (providers.length === 0) return null;
   const ids = ["favorites", ...providers.map((p) => p.instanceId)];
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -634,11 +649,11 @@ function PickerListEmpty({ s }: { s: PickerState }) {
 function OptionsBar({ s, value, onChange }: { s: PickerState; value: ModelSelection | null; onChange: (selection: ModelSelection) => void }) {
   const { t, currentModel, currentProvider, currentBadge } = s;
   const { descriptors, selectDescriptors, booleanDescriptors } = getSelectedTraits(currentModel, value?.options);
-  if (!value || !currentModel || (selectDescriptors.length === 0 && booleanDescriptors.length === 0)) return null;
+  if (!value || !currentModel || (!selectDescriptors.some((d) => d.options.length > 1) && booleanDescriptors.length === 0)) return null;
   const set = (id: string, next: string | boolean) =>
     onChange({ ...value, options: buildProviderOptionSelectionsFromDescriptors(replaceDescriptorCurrentValue(descriptors, id, next)) });
   const name = getTriggerDisplayModelName(currentModel, currentProvider?.driver);
-  const selects = [...selectDescriptors].sort((a, b) => Number(REASONING_SELECT_DESCRIPTOR_IDS.has(b.id)) - Number(REASONING_SELECT_DESCRIPTOR_IDS.has(a.id)));
+  const selects = selectDescriptors.filter((d) => d.options.length > 1).sort((a, b) => Number(REASONING_SELECT_DESCRIPTOR_IDS.has(b.id)) - Number(REASONING_SELECT_DESCRIPTOR_IDS.has(a.id)));
   return (
     <div className="mp-options" role="group" aria-label={t("modelPicker.optionsHeading")}>
       <div className="mp-options-head">

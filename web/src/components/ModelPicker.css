@@ -4,7 +4,8 @@
 /* ---- Panel ---------------------------------------------------------------------------------- */
 .bot-modal-backdrop > .model-picker {
   width: 440px;
-  overflow: hidden;
+  /* The list gives way first; only a very short window scrolls the whole panel. */
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
 }
@@ -17,7 +18,7 @@
   padding: 0;
   background: transparent;
 }
-.bot-modal-backdrop.model-picker-backdrop.is-anchored > .model-picker {
+html .bot-modal-backdrop.model-picker-backdrop.is-anchored > [data-bot-modal].model-picker {
   position: fixed !important;
   left: var(--mp-left);
   top: var(--mp-top, auto);
@@ -27,7 +28,18 @@
   height: auto !important;
   max-height: min(600px, var(--mp-max)) !important;
   margin: 0 !important;
+  /* Touch tablets match the phone-sheet rules; a popover keeps its own edges, surface and motion. */
+  border: 1px solid var(--border);
   border-radius: 16px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-pop);
+  animation: pop-in 160ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+html .model-picker-backdrop.is-anchored .model-picker .bot-modal-header { min-height: 44px; padding: 0 8px 0 16px; gap: 8px; }
+html .model-picker-backdrop.is-anchored .model-picker .bot-modal-dismiss { width: 32px; height: 32px; border: 0; background: transparent; order: 5; }
+html .model-picker-backdrop.is-anchored .model-picker .bot-modal-title { font-size: 13.5px; font-weight: 600; }
+@media (prefers-reduced-motion: reduce) {
+  html .bot-modal-backdrop.model-picker-backdrop.is-anchored > [data-bot-modal].model-picker { animation: none; }
 }
 
 /* Phones: a rounded sheet from the bottom edge, a steady height so filtering never makes it jump. */
@@ -126,7 +138,7 @@
 /* ---- Model list ----------------------------------------------------------------------------- */
 .model-list {
   display: flex;
-  min-height: 160px;
+  min-height: 96px;
   flex: 1 1 auto;
   flex-direction: column;
   gap: 1px;
