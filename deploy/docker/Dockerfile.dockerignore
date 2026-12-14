@@ -1,0 +1,18 @@
+# Build context hygiene for deploy/docker/Dockerfile (BuildKit reads <Dockerfile>.dockerignore).
+# Never send local installs, builds, secrets or Git history into the image.
+**/node_modules
+web/dist
+release
+.git
+.github
+mobile
+windows
+macos
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/.t3-token*
+**/*.token
+.npmrc

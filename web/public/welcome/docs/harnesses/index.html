@@ -236,7 +236,7 @@ threebot bridge uninstall  # removes only the Threebot entry</code></pre>
   &quot;mcpServers&quot;: {
     &quot;threebot&quot;: {
       &quot;command&quot;: &quot;node&quot;,
-      &quot;args&quot;: [&quot;/absolute/path/to/threebot/server/threebot-mcp-bridge.mts&quot;]
+      &quot;args&quot;: [&quot;/absolute/path/to/threebot/server/threebot-mcp-bridge.mjs&quot;]
     }
   }
 }</code></pre>
@@ -251,7 +251,7 @@ threebot bridge uninstall  # removes only the Threebot entry</code></pre>
 printf &#39;%s\n&#39; \
   &#39;{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;initialize&quot;,&quot;params&quot;:{&quot;protocolVersion&quot;:&quot;2025-06-18&quot;,&quot;capabilities&quot;:{},&quot;clientInfo&quot;:{&quot;name&quot;:&quot;check&quot;,&quot;version&quot;:&quot;1&quot;}}}&#39; \
   &#39;{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:2,&quot;method&quot;:&quot;tools/list&quot;,&quot;params&quot;:{}}&#39; \
-  | node /absolute/path/to/threebot/server/threebot-mcp-bridge.mts</code></pre>
+  | node /absolute/path/to/threebot/server/threebot-mcp-bridge.mjs</code></pre>
 <p>It should print one JSON line listing tools such as <code>bot__vault_list</code>. If it prints an empty <code>tools</code> list, check that the working directory has both <code>.mcp.json</code> and <code>.bot/bot.json</code>.</p>
 <p>For Pi, <code>pi mcp list</code> shows the project server and its tool count. For Antigravity, the host log under <code>&lt;profile&gt;/antigravity-acp/log/</code> shows the MCP servers it preloaded; the tool cache under <code>&lt;profile&gt;/antigravity-acp/mcp/threebot/</code> lists the bridge&#39;s tools after a successful load.</p>
     </div>
