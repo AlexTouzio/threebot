@@ -73,7 +73,7 @@ test("the systemd unit survives an unattended server: no start limit, a clean st
   assert.match(unit, /^WantedBy=default\.target$/m);
   // Root-only directives never appear in a unit an unprivileged user manager loads.
   assert.doesNotMatch(unit, /OOMScoreAdjust=-|^User=|Wants=network-online/m);
-  assert.match(unit, /^StandardOutput=append:\/home\/me\/\.threebot\/logs\/gateway\.log$/m);
+  assert.ok(unit.split("\n").includes(`StandardOutput=append:${spec.log}`));
 });
 
 test("a root system unit runs as that account, waits for the network and starts with the machine", () => {

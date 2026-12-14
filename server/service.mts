@@ -189,7 +189,7 @@ WantedBy=${system ? "multi-user.target" : "default.target"}
 
 export function serviceFile(spec: ServiceSpec, platform: NodeJS.Platform = process.platform): string | null {
   if (platform === "darwin") return path.join(homedir(), "Library", "LaunchAgents", `${spec.label}.plist`);
-  if (platform === "linux" && spec.scope === "system") return path.join(SYSTEM_UNIT_DIR, spec.unit);
+  if (platform === "linux" && spec.scope === "system") return path.posix.join(SYSTEM_UNIT_DIR, spec.unit);
   if (platform === "linux") return userUnitFile(spec.unit);
   if (platform === "win32") return path.join(spec.home, ".service-installed");
   return null;
@@ -207,7 +207,7 @@ export const systemdRunning = (marker = "/run/systemd/system") => existsSync(mar
  * wins; otherwise root gets a system unit (no user D-Bus on a fresh VPS), and for status, restart and
  * uninstall an existing unit decides, so a root install from before system units keeps working.
  */
-export function resolveServiceScope({ platform = process.platform, uid = process.getuid?.() ?? -1, requested, purpose = "manage", systemUnitExists = existsSync(path.join(SYSTEM_UNIT_DIR, SYSTEMD_UNIT)), userUnitExists = existsSync(userUnitFile(SYSTEMD_UNIT)) }: {
+export function resolveServiceScope({ platform = process.platform, uid = process.getuid?.() ?? -1, requested, purpose = "manage", systemUnitExists = existsSync(path.posix.join(SYSTEM_UNIT_DIR, SYSTEMD_UNIT)), userUnitExists = existsSync(userUnitFile(SYSTEMD_UNIT)) }: {
   platform?: NodeJS.Platform; uid?: number; requested?: ServiceScope | null; purpose?: "install" | "manage";
   systemUnitExists?: boolean; userUnitExists?: boolean;
 } = {}): ServiceScope {
@@ -375,7 +375,7 @@ export async function installService(spec: ServiceSpec, { platform = process.pla
       await fs.writeFile(file, unit, { mode: 0o644 });
     } else {
       // Root moving back to a user unit: retire the system one so the two never fight over the port.
-      const systemFile = path.join(SYSTEM_UNIT_DIR, spec.unit);
+      const systemFile = path.posix.join(SYSTEM_UNIT_DIR, spec.unit);
       if ((process.getuid?.() ?? -1) === 0 && existsSync(systemFile)) {
         await exec("systemctl", ["disable", "--now", spec.unit]).catch(() => {});
         await fs.rm(systemFile, { force: true });

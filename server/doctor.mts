@@ -350,7 +350,7 @@ export async function collectDoctorFacts(input: DoctorInput): Promise<DoctorFact
     gatewayLog: { file: logFile, bytes: logBytes },
     service: {
       supported, installed, scope: input.spec.scope, file: supported ? serviceFile(input.spec, platform) : null, active, systemd,
-      systemUnitElsewhere: linux && !installed && input.spec.scope === "user" && existsSync(path.join(SYSTEM_UNIT_DIR, input.spec.unit)),
+      systemUnitElsewhere: linux && !installed && input.spec.scope === "user" && existsSync(path.posix.join(SYSTEM_UNIT_DIR, input.spec.unit)),
     },
     linger,
     gateway: { running: Boolean(health?.ok), version: health?.version ?? null, url: `http://127.0.0.1:${input.port}` },
