@@ -294,3 +294,38 @@ test("coarse landscape retains content scrolling and bounded Settings/dialog dec
   assert.equal(computed(".settings-modal").maxWidth, "100%");
   assert.equal(computed(".dialog-body").overflowY, "auto");
 });
+
+test("bundled mobile cascade keeps sheets, file viewer, and search aligned with --app-top/--app-height and keyboard state", () => {
+  viewport(390, 844, "coarse");
+  const style = stylesForViewport();
+  document.documentElement.style.setProperty("--app-top", "24px");
+  document.documentElement.style.setProperty("--app-height", "520px");
+  host.innerHTML = [
+    '<div class="bot-modal-backdrop workspace-page-backdrop"><div data-bot-modal class="workspace-page-sheet"><div class="bot-modal-header"></div></div></div>',
+    '<div class="bot-modal-backdrop"><div data-bot-modal class="search-dialog"><div class="search-results"></div><div class="search-field"></div></div></div>',
+    '<div class="bot-modal-backdrop"><div data-bot-modal class="settings-modal"><div class="settings-content"></div></div></div>',
+    '<div class="import-workspace-footer"></div>',
+  ].join("");
+  try {
+    const computed = (selector: string) => getComputedStyle(host.querySelector(selector)!);
+    // workspace-page-backdrop wins over layout.css's padding: 0 and lowers its header to 60px.
+    const workspaceBackdrop = host.querySelector(".bot-modal-backdrop.workspace-page-backdrop");
+    workspaceBackdrop.style.setProperty("--dialog-top", "59px");
+    assert.equal(getComputedStyle(workspaceBackdrop).paddingTop, "59px");
+    assert.equal(getComputedStyle(workspaceBackdrop).top, "24px");
+    assert.equal(getComputedStyle(workspaceBackdrop).height, "520px");
+    assert.equal(computed(".workspace-page-sheet > .bot-modal-header").minHeight, "60px");
+    assert.equal(computed(".search-results").paddingTop, "16px");
+
+    // Keyboard open trims bottom home-indicator padding on active sheets.
+    document.documentElement.dataset.keyboard = "open";
+    assert.equal(computed(".search-field").paddingBottom, "14px");
+    assert.equal(computed(".settings-modal .settings-content").paddingBottom, "16px");
+    assert.equal(computed(".import-workspace-footer").paddingBottom, "12px");
+  } finally {
+    delete document.documentElement.dataset.keyboard;
+    document.documentElement.style.removeProperty("--app-top");
+    document.documentElement.style.removeProperty("--app-height");
+    style.remove();
+  }
+});

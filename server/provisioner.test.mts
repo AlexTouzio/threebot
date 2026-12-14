@@ -384,3 +384,48 @@ test("provisioner skips Bots active on another machine so synced Bots are never 
   assert.equal(saves, 0, "must not overwrite projectId or mainThreadId of a Bot active on another machine");
   assert.equal(t3.requests.length, 0, "must not create a local project or launch a local thread for a remote Bot");
 });
+
+test("a T3 restart is logged once, backs the ticks off, and recovers with one line, without wedging", async (t) => {
+  const { startProvisioner } = await import("./provisioner.mts");
+  let clock = 1_800_000_000_000;
+  let down = true;
+  let connects = 0, closes = 0, projectsAsked = 0;
+  const logs: string[] = [];
+  const refused = () => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:3773"), { code: "ECONNREFUSED" }) });
+  const fake = () => ({
+    ws: { addEventListener() {} },
+    async connect() { connects++; if (down) throw refused(); },
+    async http(path: string) {
+      if (path !== "/api/projects") throw new Error(`unexpected ${path}`);
+      projectsAsked++;
+      if (down) throw Object.assign(new Error("HTTP 503 /api/projects"), { body: "starting" });
+      return { projects: [] };
+    },
+    async call() { return {}; },
+    close() { closes++; },
+  });
+  const provisioner = startProvisioner({
+    t3Url: "http://127.0.0.1:1", token: "x", intervalMs: 5_000, maxBackoffMs: 30_000,
+    listBots: async () => [], saveBot: async () => {}, getSettings: async () => ({}),
+    createClient: fake as any, log: (line) => logs.push(line), now: () => clock,
+  });
+  t.after(() => provisioner.stop());
+  // The start tick and a forced one (runNow ignores the backoff).
+  await provisioner.runNow();
+  assert.equal(connects, 2);
+  assert.equal(closes, 2, "a socket that failed to open is closed at once");
+  // 55 s of 1 s timer ticks while T3 is down: backed off (20, 30 s after two failures), and one log line a minute.
+  for (let i = 0; i < 55; i++) { clock += 1_000; await provisioner.poll(); }
+  assert.ok(connects <= 4, `ticks back off while T3 is down, got ${connects} connects`);
+  assert.equal(logs.filter((line) => line.includes("unreachable")).length, 1, logs.join("\n"));
+  assert.match(logs[0]!, /\[provisioner\] T3 unreachable: fetch failed/);
+  // T3 is back: within the backoff the next tick reconnects, says so once, and carries on.
+  down = false;
+  for (let i = 0; i < 31 && projectsAsked === 0; i++) { clock += 1_000; await provisioner.poll(); }
+  assert.equal(projectsAsked, 1);
+  assert.match(logs.at(-1)!, /\[provisioner\] T3 reachable again after \d+ failed ticks/);
+  // Back to normal cadence: the next tick runs without any backoff.
+  clock += 5_000;
+  await provisioner.poll();
+  assert.equal(projectsAsked, 2);
+});

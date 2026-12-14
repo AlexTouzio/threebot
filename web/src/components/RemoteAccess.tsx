@@ -101,7 +101,12 @@ export function UpdatePopover({ anchor, release, onClose }: { anchor: HTMLElemen
   useLayoutEffect(() => {
     const r = anchor.getBoundingClientRect();
     const sheet = window.innerWidth < 640;
-    setPlace(sheet ? { left: 8, right: 8, bottom: 8, maxHeight: "min(80vh, calc(100vh - 16px))" }
+    setPlace(sheet ? {
+      left: "max(8px, env(safe-area-inset-left, 0px))",
+      right: "max(8px, env(safe-area-inset-right, 0px))",
+      bottom: "max(8px, env(safe-area-inset-bottom, 0px))",
+      maxHeight: "min(80dvh, calc(var(--app-height, 100dvh) - env(safe-area-inset-top, 0px) - max(8px, env(safe-area-inset-bottom, 0px)) - 8px))",
+    }
       : { left: Math.max(8, Math.min(r.left, window.innerWidth - 368)), bottom: Math.max(8, window.innerHeight - r.top + 8), width: 360, maxHeight: Math.max(240, r.top - 16) });
   }, [anchor]);
   useEffect(() => {

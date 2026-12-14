@@ -855,3 +855,58 @@ test("long routine runs past the projection message window preserve routine attr
 
   notifier.stop();
 });
+
+test("a T3 restart: the shell stream resubscribes once at a time, backs off, logs one line each way, and resolves what was answered in the gap", async () => {
+  const logs: string[] = [];
+  let failing = 0;
+  let subscriptions = 0, live = 0, mostLive = 0;
+  let handler: ((event: any) => void) | null = null;
+  let end: ((error?: Error) => void) | null = null;
+  const refused = () => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:3773"), { code: "ECONNREFUSED" }) });
+  const streams = {
+    subscribeShell(onItem: (event: any) => void) {
+      subscriptions += 1;
+      if (failing > 0) { failing -= 1; return { done: Promise.reject(refused()), cancel() {} }; }
+      live += 1; mostLive = Math.max(mostLive, live);
+      let cancelled = false;
+      handler = onItem;
+      const done = new Promise<void>((resolve, reject) => { end = (error) => (error ? reject(error) : resolve()); });
+      return { done, cancel() { if (!cancelled) { cancelled = true; live -= 1; } } };
+    },
+    subscribeTasks() { throw new Error("no routines in this test"); },
+  };
+  const bot = { slug: "alpha", name: "Alpha", projectId: "project", mainThreadId: "thread-1", notifications: true, hidden: false };
+  const sent: any[] = [];
+  const notifier = createPushNotifier({
+    connect: async () => { throw new Error("streams are shared"); }, streams: streams as any,
+    bots: async () => [bot as any], send: async (payload) => { sent.push(payload); }, retryMs: 5, maxRetryMs: 20, log: (line) => logs.push(line),
+  });
+  void notifier.start();
+  await until(() => handler !== null);
+  const main = (pending: boolean) => ({ id: "thread-1", projectId: "project", status: pending ? "waiting" : "running", pendingRuntimeRequest: pending ? { id: "r-1" } : null, lineage: { parentThreadId: null } });
+  handler!({ kind: "snapshot", snapshot: { threads: [main(false)] } });
+  handler!({ kind: "thread.updated", thread: main(true) });
+  await until(() => sent.length === 1);
+  assert.equal(sent[0].kind, "waiting");
+
+  // T3 restarts: the stream drops and the next six subscriptions are refused while it starts again.
+  failing = 6;
+  const before = subscriptions;
+  handler = null;
+  end!(new Error("socket closed 1006 "));
+  await until(() => handler !== null);
+  assert.equal(subscriptions - before, 7, "six refused tries, then one that works");
+  assert.equal(mostLive, 1, "never two live subscriptions: the old one is cancelled before the next");
+  assert.equal(live, 1);
+  // The request was answered during the gap: the new snapshot closes its notice.
+  handler!({ kind: "snapshot", snapshot: { threads: [main(false)] } });
+  await until(() => sent.length === 2);
+  assert.deepEqual([sent[1].kind, sent[1].tag], ["resolved", "waiting:alpha:thread-1"]);
+  // One line when it went away, one when it came back: not one per retry.
+  const t3Lines = logs.filter((line) => line.includes("T3"));
+  assert.equal(t3Lines.length, 2, t3Lines.join("\n"));
+  assert.match(t3Lines[0]!, /push: T3 shell stream ended: socket closed/);
+  assert.match(t3Lines[1]!, /push: T3 streams back after 6 failed reconnects/);
+  notifier.stop();
+  assert.equal(live, 0);
+});

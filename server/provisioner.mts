@@ -5,6 +5,7 @@
 //   existing project, whose project stays as the user named it.
 import { randomUUID } from "node:crypto";
 import { isT3Timeout, T3Client } from "./t3rpc.mts";
+import { createThrottledLog, isTransientT3Error } from "./t3-transient.mts";
 import { syncBotProject } from "./bot-avatar.mts";
 import { pickReadyModel, type T3ProviderSummary } from "./t3-setup.mts";
 import type { Bot, BotPatch } from "./main-bot.mts";
@@ -207,9 +208,16 @@ export async function seedInstructions(bot: Bot, { writeInstructions, saveBot, l
   return "written";
 }
 
-export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, beforeRequest, localEnvironmentId, intervalMs = 5000, callTimeoutMs = T3_CALL_TIMEOUT_MS }: {
+export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, beforeRequest, localEnvironmentId, intervalMs = 5000, callTimeoutMs = T3_CALL_TIMEOUT_MS, maxBackoffMs = 30_000, log = (line: string) => console.error(line), now = () => Date.now(), createClient }: {
   t3Url: string; token: string; beforeRequest?: () => Promise<unknown>; listBots: () => Promise<Bot[]>; saveBot: (slug: string, patch: BotPatch) => Promise<unknown>;
   getSettings: () => Promise<ProvisionerSettings>; intervalMs?: number; callTimeoutMs?: number;
+  /** While T3 is unreachable, ticks are skipped for up to this long (doubling from `intervalMs`). */
+  maxBackoffMs?: number;
+  /** Where unreachable-T3 errors go, at most once a minute (default console.error). */
+  log?: (line: string) => void;
+  now?: () => number;
+  /** For tests: the T3 client to use instead of a real one. */
+  createClient?: () => T3Client;
   /** Writes a Bot's standing instructions into its AGENTS.md; absent in tests that don't need files. */
   writeInstructions?: (bot: Bot, text: string) => Promise<unknown>;
   /** Local T3's environmentId so Bots active on another machine are never clobbered by this host's provisioner. */
@@ -217,11 +225,21 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
 }) {
   let client: T3Client | null = null;
   let inFlight: Promise<void> | null = null;
+  /** T3 restarts: the first unreachable tick is logged, repeats at most once a minute, and ticks back off. */
+  const quiet = createThrottledLog(log, { now });
+  let unreachable = 0;
+  let resumeAt = 0;
 
   async function connect() {
     if (client) return client;
-    const c = new T3Client({ baseUrl: t3Url, token, clientLabel: "bot-gateway", beforeRequest, timeoutMs: callTimeoutMs });
-    await c.connect();
+    const c = createClient ? createClient() : new T3Client({ baseUrl: t3Url, token, clientLabel: "bot-gateway", beforeRequest, timeoutMs: callTimeoutMs });
+    try {
+      await c.connect();
+    } catch (error) {
+      // A half-opened socket must not linger until its own timeout.
+      try { c.close(); } catch {}
+      throw error;
+    }
     c.ws.addEventListener("close", () => {
       if (client === c) client = null;
     });
@@ -234,6 +252,10 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
       const bots = await listBots();
       const c = await connect();
       const { projects } = await c.http("/api/projects");
+      // T3 answers: whatever happens later in this tick, it is reachable again.
+      if (unreachable) quiet.recover("t3", `[provisioner] T3 reachable again after ${unreachable} failed tick${unreachable === 1 ? "" : "s"}`);
+      unreachable = 0;
+      resumeAt = 0;
       const byId = new Map<string, T3Project>(projects.map((p: T3Project) => [p.id, p]));
       const settings = await getSettings();
       const localId = localEnvironmentId ? await localEnvironmentId().catch(() => null) : null;
@@ -263,13 +285,20 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
             } else if (owesBrief(bot)) await deliverBrief(c, bot, saveBot);
           }
         } catch (error) {
-          // A T3 that stopped answering would make every later Bot wait out its own timeout: end the tick and reconnect.
-          if (isT3Timeout(error)) throw error;
+          // A T3 that stopped answering (or went away mid-tick, a restart) would make every later Bot wait out its
+          // own timeout or fail the same way: end the tick and reconnect.
+          if (isT3Timeout(error) || isTransientT3Error(error)) throw error;
           console.error(`[provisioner] ${bot.slug}:`, (error as Error).message ?? error);
         }
       }
     } catch (err) {
-      console.error("[provisioner]", (err as Error).message ?? err);
+      if (isTransientT3Error(err)) {
+        unreachable += 1;
+        resumeAt = now() + Math.min(maxBackoffMs, intervalMs * 2 ** (unreachable - 1));
+        quiet.warn("t3", `[provisioner] T3 unreachable: ${(err as Error).message ?? err}`);
+      } else {
+        console.error("[provisioner]", (err as Error).message ?? err);
+      }
       try { client?.close(); } catch {}
       client = null;
     }
@@ -301,8 +330,9 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
     }
   }
 
-  function runTick() {
+  function runTick(force = false) {
     if (inFlight) return inFlight;
+    if (!force && now() < resumeAt) return Promise.resolve();
     const p = tick().finally(() => {
       if (inFlight === p) inFlight = null;
     });
@@ -311,9 +341,11 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
   }
   const runNow = async () => {
     if (inFlight) await inFlight;
-    await runTick();
+    await runTick(true);
   };
   const timer = setInterval(() => { void runTick(); }, intervalMs);
   void runTick();
-  return { stop: () => { clearInterval(timer); client?.close(); client = null; }, runNow };
+  /** One timer tick, as the interval runs it: skipped while backing off from an unreachable T3. */
+  const poll = () => runTick();
+  return { stop: () => { clearInterval(timer); client?.close(); client = null; }, runNow, poll };
 }

@@ -66,7 +66,6 @@ const bundle = await buildOnce({
             export { createElement, act, useState } from "react";
             export { createRoot } from "react-dom/client";
             export { ModelPicker, ModelLabel, modelDisplayName, listModelItems } from ${JSON.stringify(`${src}components/ModelPicker.tsx`)};
-            export { QuickModelPicker } from ${JSON.stringify(`${src}components/QuickModelPicker.tsx`)};
             export {
               buildProviderAccountMeta,
               buildAccountQuotaMap,
@@ -111,7 +110,6 @@ const {
   ModelLabel,
   modelDisplayName,
   listModelItems,
-  QuickModelPicker,
   buildProviderAccountMeta,
   buildAccountQuotaMap,
   findAmbiguousModels,
@@ -412,7 +410,7 @@ test("ModelPicker differentiates same-model accounts, shows real quota remaining
   assert.ok(crossAccountRows.every((row) => row.getAttribute("data-instance-id") === "claude-work"));
 });
 
-test("ModelPicker and QuickModelPicker surface sign-in state/action, block picking non-ready models, and preserve existing selection IDs", async () => {
+test("ModelPicker surfaces sign-in state/action, block picking non-ready models, and preserve existing selection IDs", async () => {
   const readyCodex = {
     instanceId: "codex-main",
     driver: "codex",
@@ -438,9 +436,10 @@ test("ModelPicker and QuickModelPicker surface sign-in state/action, block picki
 
   await act(async () => {
     root.render(
-      h(QuickModelPicker, {
+      h(ModelPicker, {
+        key: "adapter",
         value: { instanceId: "claude-work", model: "claude-opus-5-5" },
-        onModel: (sel) => selections.push(sel),
+        onChange: (sel) => selections.push(sel),
         onSignInProvider: (provider) => signInCalls.push(provider.instanceId),
       }),
     );
@@ -454,25 +453,25 @@ test("ModelPicker and QuickModelPicker surface sign-in state/action, block picki
 
   await click(trigger);
 
-  // QuickModelPicker tabs are labeled (phone-clear) and open on the current selection's account.
-  const claudeTab = host.querySelector('[data-provider-tab="claude-work"]');
+  // Tabs are labeled (phone-clear) and the panel opens on the current selection's account.
+  const claudeTab = document.querySelector('[data-provider-tab="claude-work"]');
   assert.ok(claudeTab);
   assert.match(claudeTab.textContent ?? "", /Claude \(Work\)/);
 
-  const banner = host.querySelector('[data-account-banner="claude-work"]');
+  const banner = document.querySelector('[data-account-banner="claude-work"]');
   assert.ok(banner);
   assert.match(banner.textContent ?? "", /Sign in needed/);
   assert.match(banner.textContent ?? "", /Session expired/);
 
   // Non-ready non-selected model is disabled and does not emit a selection.
-  const sonnetBtn = host.querySelector<HTMLButtonElement>('[data-instance-id="claude-work"][data-model-slug="claude-sonnet-4-5"]');
+  const sonnetBtn = document.querySelector<HTMLButtonElement>('[data-instance-id="claude-work"][data-model-slug="claude-sonnet-4-5"]');
   assert.ok(sonnetBtn);
   assert.equal(sonnetBtn.disabled, true);
   await click(sonnetBtn);
   assert.equal(selections.length, 0);
 
   // Clicking Sign in forwards the exact provider to onSignInProvider.
-  const signInBtn = host.querySelector('[data-provider-signin="claude-work"]');
+  const signInBtn = document.querySelector('[data-provider-signin="claude-work"]');
   await click(signInBtn);
   assert.deepEqual(signInCalls, ["claude-work"]);
 
@@ -497,6 +496,7 @@ test("ModelPicker and QuickModelPicker surface sign-in state/action, block picki
   await act(async () => {
     root.render(
       h(ModelPicker, {
+        key: "default-sign-in",
         value: { instanceId: "claude-work", model: "claude-opus-5-5" },
         onChange: () => {},
       }),
@@ -513,7 +513,7 @@ test("ModelPicker and QuickModelPicker surface sign-in state/action, block picki
   assert.equal(authRequests[0]?.body.instanceId, "claude-work");
 });
 
-test("QuickModelPicker differentiates same-model accounts on labeled tabs, shows effort-slider account badge, and preserves unknown selection fallbacks", async () => {
+test("ModelPicker differentiates same-model accounts on labeled tabs, shows the options-footer account badge, and preserves unknown selection fallbacks", async () => {
   const resetsAt = new Date(Date.now() + 90 * 60_000).toISOString();
   const personal = {
     instanceId: "claude-personal",
@@ -539,9 +539,9 @@ test("QuickModelPicker differentiates same-model accounts on labeled tabs, shows
   const picked: Array<{ instanceId: string; model: string }> = [];
   const Harness = () => {
     const [val, setVal] = useState({ instanceId: "claude-personal", model: "claude-opus-5-5", options: [{ id: "effort", value: "medium" }] });
-    return h(QuickModelPicker, {
+    return h(ModelPicker, {
       value: val,
-      onModel: (next) => {
+      onChange: (next) => {
         picked.push(next);
         setVal(next);
       },
@@ -556,18 +556,28 @@ test("QuickModelPicker differentiates same-model accounts on labeled tabs, shows
   await click(host.querySelector(".model-trigger"));
 
   // Both same-driver tabs show distinct email labels, and only Personal shows its 16% quota.
-  const personalTab = host.querySelector('[data-provider-tab="claude-personal"]');
-  const workTab = host.querySelector('[data-provider-tab="claude-work"]');
+  const personalTab = document.querySelector('[data-provider-tab="claude-personal"]');
+  const workTab = document.querySelector('[data-provider-tab="claude-work"]');
   assert.match(personalTab?.textContent ?? "", /me@gmail\.com.*16%/);
   assert.match(workTab?.textContent ?? "", /me@acme\.com/);
   assert.doesNotMatch(workTab?.textContent ?? "", /%/);
 
   // Switch to Work tab and pick Opus 5.5 -> emits claude-work explicitly.
   await click(workTab);
-  const workOpus = host.querySelector('[data-instance-id="claude-work"][data-model-slug="claude-opus-5-5"]');
+  const workOpus = document.querySelector('[data-instance-id="claude-work"][data-model-slug="claude-opus-5-5"]');
   await click(workOpus);
   assert.equal(picked.at(-1)?.instanceId, "claude-work");
   assert.equal(picked.at(-1)?.model, "claude-opus-5-5");
+
+  // The options footer names the account the effort applies to, and its pills write that account's effort.
+  const footer = document.querySelector(".mp-options");
+  assert.ok(footer);
+  assert.equal(footer.querySelector(".model-account-tag")?.textContent, "me@acme.com");
+  const high = [...footer.querySelectorAll<HTMLElement>('[role="radio"]')].find((el) => el.textContent === "High") ?? null;
+  await click(high);
+  assert.deepEqual(picked.at(-1), { instanceId: "claude-work", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] });
+  assert.equal(high?.getAttribute("aria-checked"), "true");
+  assert.match(host.querySelector(".model-trigger")?.textContent ?? "", /Opus 5\.5.*High/);
 
   // Unknown selection ID preserves fallback slug text without silently rerouting.
   const fallbackEvents: unknown[] = [];
@@ -583,7 +593,7 @@ test("QuickModelPicker differentiates same-model accounts on labeled tabs, shows
   assert.equal(fallbackEvents.length, 0);
 });
 
-test("ModelPicker and QuickModelPicker reuse the shared normalized dashboard cache with zero redundant HTTP fetches", async () => {
+test("ModelPicker reuses the shared normalized dashboard cache across opens with zero redundant HTTP fetches", async () => {
   const resetsAt = new Date(Date.now() + 4 * 3_600_000).toISOString();
   const dashboardCalls: string[] = [];
   const mockDashboard = {
@@ -623,20 +633,21 @@ test("ModelPicker and QuickModelPicker reuse the shared normalized dashboard cac
 
   // Closed picker triggers zero fetches.
   await act(async () => {
-    root.render(h(QuickModelPicker, { value: { instanceId: "claude-main", model: "claude-opus-5-5" }, onModel: () => {} }));
+    root.render(h(ModelPicker, { value: { instanceId: "claude-main", model: "claude-opus-5-5" }, onChange: () => {} }));
     await flush();
   });
   assert.equal(dashboardCalls.length, 0);
 
-  // Opening QuickModelPicker fetches dashboard once and displays 75% left.
+  // Opening the picker fetches dashboard once and displays 75% left.
   await click(host.querySelector(".model-trigger"));
   assert.equal(dashboardCalls.length, 1);
-  assert.match(host.textContent ?? "", /75% left/);
+  assert.match(document.body.textContent ?? "", /75% left/);
   assert.ok(peekCachedProviderLimits() !== null);
 
-  // Opening full ModelPicker ("All options") reuses the warm cache with ZERO extra fetches.
-  const allOptions = [...host.querySelectorAll("button")].find((btn) => btn.textContent?.includes("All options")) ?? null;
-  await click(allOptions);
+  // Closing and opening it again reuses the warm cache with ZERO extra fetches.
+  await click(document.querySelector("[data-bot-modal] .bot-modal-dismiss"));
+  assert.equal(document.querySelector("[data-bot-modal]"), null, "the panel closed");
+  await click(host.querySelector(".model-trigger"));
   assert.equal(dashboardCalls.length, 1, "ModelPicker reuses shared dashboard cache");
   assert.match(document.body.textContent ?? "", /75% left/);
 
