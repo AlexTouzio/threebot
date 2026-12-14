@@ -1117,6 +1117,22 @@ test("a Windows installer update remembers itself, so the next start reports upd
     await stuck.autoUpdate.failed(to, new Error("the installer didn't restart Threebot"));
     assert.equal(state().pending, null);
     assert.equal((await stuck.autoUpdate.status()).notice?.kind, "failed");
+
+    // Threebot.exe saw the new version fail and couldn't put the old one back: a start of the old
+    // version still says the update failed; a late start of the new one keeps "Updated to".
+    await stuck.autoUpdate.dismiss();
+    record("failed");
+    const failedRecord = routes(from);
+    await failedRecord.boot();
+    assert.equal((await failedRecord.autoUpdate.status()).notice?.kind, "failed");
+    assert.ok(state().skip.includes(to));
+    assert.equal((await routes(from).startSelfUpdate()).started, true);
+    const late = routes(to);
+    await late.boot();
+    record("failed");
+    const lateAgain = routes(to);
+    await lateAgain.boot();
+    assert.equal((await lateAgain.autoUpdate.status()).notice?.kind, "updated");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

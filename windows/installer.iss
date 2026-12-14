@@ -112,6 +112,41 @@ end;
 var
   BackupAvailable: Boolean;
   InstallSucceeded: Boolean;
+  HoldsTrialLock: Boolean;
+
+function GetCurrentProcessId: Cardinal; external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+function TrialLockFile(): String;
+begin
+  Result := ExpandConstant('{app}\.update-trial.lock');
+end;
+
+// Threebot.exe holds {app}\.update-trial.lock while it tries an update or puts the old version back
+// (rollback.go acquireTrialLock). Wait for that to finish, then hold the lock with this Setup's pid
+// until every file is in place: a launch in between (a click on the shortcut while the progress bar
+// is up) waits instead of trying, restoring or cleaning up half-copied folders.
+procedure TakeTrialLock();
+var
+  Waited: Integer;
+begin
+  Waited := 0;
+  while FileExists(TrialLockFile()) and (Waited < 300) do
+  begin
+    Sleep(1000);
+    Waited := Waited + 1;
+  end;
+  if Waited >= 300 then
+    Log('Rollback: Threebot.exe still holds the update lock after 5 minutes; going ahead');
+  ForceDirectories(ExpandConstant('{app}'));
+  HoldsTrialLock := SaveStringToFile(TrialLockFile(), IntToStr(GetCurrentProcessId()) + #13#10, False);
+end;
+
+procedure ReleaseTrialLock();
+begin
+  if HoldsTrialLock then
+    DeleteFile(TrialLockFile());
+  HoldsTrialLock := False;
+end;
 
 function ReadAppVersion(Dir: String): String;
 var
@@ -174,19 +209,48 @@ begin
   Result := RenameFile(Backup + '\pending.tmp', Backup + '\pending');
 end;
 
+// A restore Threebot.exe was cut off in (rollback.go restoreBackup) leaves the marker and part of the
+// backup: finish it, so the version known to start is whole again before it is backed up. True once
+// nothing of it is left in the backup.
+function FinishRestore(App, Backup: String): Boolean;
+begin
+  if DirExists(Backup + '\app') then
+  begin
+    DelTree(App + '\app', True, True, True);
+    RenameWithRetry(Backup + '\app', App + '\app');
+  end;
+  if DirExists(Backup + '\runtime') then
+  begin
+    DelTree(App + '\runtime', True, True, True);
+    RenameWithRetry(Backup + '\runtime', App + '\runtime');
+  end;
+  if FileExists(Backup + '\Threebot.exe') then
+    FileCopy(Backup + '\Threebot.exe', App + '\Threebot.exe', False);
+  Result := (not DirExists(Backup + '\app')) and (not DirExists(Backup + '\runtime'));
+end;
+
 procedure PrepareRollback();
 var
   App, Backup: String;
 begin
   App := ExpandConstant('{app}');
   Backup := App + '\rollback';
-  // An update still on trial keeps the backup (and the marker, hashes and all) it was taken against:
-  // that version is the last one known to start, while the copy installed now never answered yet.
-  // Threebot.exe tries whatever version is installed, so the marker needs no change.
-  if FileExists(Backup + '\pending') and CompleteCopy(Backup) then
+  if FileExists(Backup + '\pending') then
   begin
-    BackupAvailable := True;
-    Exit;
+    // An update still on trial keeps the backup (and the marker, hashes and all) it was taken
+    // against: that version is the last one known to start, while the copy installed now never
+    // answered yet. Threebot.exe tries whatever version is installed, so the marker needs no change.
+    if CompleteCopy(Backup) then
+    begin
+      BackupAvailable := True;
+      Exit;
+    end;
+    if not FinishRestore(App, Backup) then
+    begin
+      Log('Rollback: could not finish an interrupted restore; leaving it for Threebot.exe');
+      Exit;
+    end;
+    Log('Rollback: finished an interrupted restore before backing up');
   end;
   DelTree(Backup, True, True, True);
   if not CompleteCopy(App) then
@@ -208,7 +272,10 @@ begin
     if RenameWithRetry(Backup + '\app', App + '\app') then
       DelTree(Backup, True, True, True)
     else
+    begin
       Log('Rollback: could not move the app back either; it stays in ' + Backup);
+      DeleteFile(Backup + '\.in-progress'); // nothing is being built any more
+    end;
     Exit;
   end;
   if FileExists(App + '\Threebot.exe') then
@@ -241,12 +308,14 @@ begin
     FileCopy(Backup + '\Threebot.exe', App + '\Threebot.exe', False);
   DelTree(Backup, True, True, True);
   Log('Rollback: the upgrade did not finish; restored the previous version');
+  ReleaseTrialLock(); // the launch below takes it
   if FileExists(App + '\Threebot.exe') then
     Exec(App + '\Threebot.exe', '--background', App, SW_HIDE, ewNoWait, ResultCode);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  TakeTrialLock();
   StopGateway();
   PrepareRollback();
   Result := '';
@@ -255,7 +324,10 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     InstallSucceeded := True;
+    ReleaseTrialLock(); // every file is in place: the next launch tries the new version
+  end;
 end;
 
 procedure DeinitializeSetup();
@@ -263,6 +335,7 @@ begin
   // Inno Setup has already undone its own file copies; a complete copy left in place is never replaced.
   if BackupAvailable and not InstallSucceeded and not CompleteCopy(ExpandConstant('{app}')) then
     RestoreRollback();
+  ReleaseTrialLock();
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

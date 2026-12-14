@@ -298,6 +298,97 @@ func TestSettleUpdateWaitsForAnotherLaunchHoldingTheLock(t *testing.T) {
 	}
 }
 
+// installer.iss holds the trial lock, with Setup's pid, from before it moves the working copy aside
+// until every new file is in place. A launch in between (a click on the shortcut while the progress bar
+// is up) must not try, restore or clean up anything.
+func TestALaunchWhileTheInstallerRunsTouchesNothing(t *testing.T) {
+	installDir, home := t.TempDir(), t.TempDir()
+	upgrade(t, installDir, "1.0.0", "1.0.1")
+	if err := os.Remove(filepath.Join(installDir, "runtime", "node.exe")); err != nil { // still being copied
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(installDir, ".failed-7"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(installDir, trialLockName)
+	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d\r\n", os.Getppid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newFake(installDir, "1.0.1")
+	if got := settleUpdate(installDir, home, g.ops()); got != trialBusy || len(g.starts) != 0 || g.stops != 0 {
+		t.Fatalf("outcome %v, starts %v, stops %d", got, g.starts, g.stops)
+	}
+	if !hasMarker(installDir) || !isRealDir(filepath.Join(rollbackDir(installDir), "app")) || !isRealDir(filepath.Join(installDir, ".failed-7")) {
+		t.Fatal("a launch touched the folders while the installer held the lock")
+	}
+	// The installer finishes and lets go: the next try settles the update.
+	writeInstall(t, installDir, "1.0.1")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if got := settleUpdate(installDir, home, g.ops()); got != trialPassed {
+		t.Fatalf("outcome %v", got)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatal("the lock is released after a trial")
+	}
+	// No update pending: a launch still takes and releases the lock.
+	if got := settleUpdate(installDir, home, g.ops()); got != noTrial {
+		t.Fatalf("outcome %v", got)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatal("the lock is released when nothing was pending")
+	}
+}
+
+func TestWaitForTrialLockGivesUpWhileALiveProcessHoldsIt(t *testing.T) {
+	installDir := t.TempDir()
+	lock := filepath.Join(installDir, trialLockName)
+	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d\n", os.Getppid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := waitForTrialLock(installDir, 1500*time.Millisecond); ok {
+		t.Fatal("took a lock a live process holds")
+	}
+	go func() { time.Sleep(500 * time.Millisecond); _ = os.Remove(lock) }()
+	release, ok := waitForTrialLock(installDir, 10*time.Second)
+	if !ok {
+		t.Fatal("didn't take the lock once it was free")
+	}
+	release()
+}
+
+func TestAnUnreadableMarkerIsDiscardedOnlyBesideACompleteCopy(t *testing.T) {
+	installDir, home := t.TempDir(), t.TempDir()
+	upgrade(t, installDir, "1.0.0", "1.0.1")
+	marker := filepath.Join(rollbackDir(installDir), pendingFileName)
+	if err := os.WriteFile(marker, []byte("from=garbage\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(installDir, "app")); err != nil {
+		t.Fatal(err)
+	}
+	g := newFake(installDir, "1.0.1")
+	if got := settleUpdate(installDir, home, g.ops()); got != noTrial || !isRealDir(rollbackDir(installDir)) {
+		t.Fatalf("outcome %v; the only complete copy must stay", got)
+	}
+	writeInstall(t, installDir, "1.0.1")
+	if got := settleUpdate(installDir, home, g.ops()); got != noTrial || isRealDir(rollbackDir(installDir)) {
+		t.Fatalf("outcome %v; an untrusted backup beside a complete copy goes", got)
+	}
+	if !strings.Contains(strings.Join(g.logs, "\n"), "discarding a rollback copy whose marker can't be read") {
+		t.Fatalf("logs %v", g.logs)
+	}
+}
+
+func TestAMarkerWithABOMInTheVersionStillParses(t *testing.T) {
+	sum := strings.Repeat("cd", 32)
+	m, err := parseMarker([]byte("from=\ufeff0.1.55\r\nto=0.1.56\r\nnode_sha256=" + sum + "\r\n"))
+	if err != nil || m.From != "0.1.55" {
+		t.Fatalf("%+v %v", m, err)
+	}
+}
+
 func TestATrialLockLeftByAProcessThatIsGoneIsTakenOverAtOnce(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("processAlive is Windows-only")

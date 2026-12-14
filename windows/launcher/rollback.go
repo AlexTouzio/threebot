@@ -47,8 +47,12 @@ const (
 	// A little more than the 90 seconds `threebot update` gives a new version on macOS and Linux: the
 	// first start after an install can be slow while antivirus scans the new files.
 	trialTimeout = 2 * time.Minute
-	// How long the version put back gets to answer before the launcher reports it isn't answering either.
-	restoredTimeout = 60 * time.Second
+	// How long the version put back gets to answer before the launcher reports it isn't answering
+	// either: as long as a first start, which antivirus can slow down just the same.
+	restoredTimeout = 2 * time.Minute
+	// How long a launch waits for the installer or another launch to let go of the trial lock: a
+	// whole trial and rollback, and some time for the installer to finish copying files.
+	busyWait = trialTimeout + restoredTimeout + 2*time.Minute
 	// A lock older than this, or held by a process that is gone, belongs to a launcher that died.
 	staleLockAfter = 30 * time.Minute
 	// A backup marked in progress for longer than this was abandoned by an installer that died.
@@ -73,7 +77,7 @@ func parseMarker(data []byte) (updateMarker, error) {
 		if !found {
 			continue
 		}
-		value = strings.TrimSpace(value)
+		value = strings.TrimPrefix(strings.TrimSpace(value), "\ufeff") // a VERSION file saved with a BOM
 		switch strings.TrimSpace(key) {
 		case "from":
 			m.From = value
@@ -421,6 +425,20 @@ func acquireTrialLock(installDir string, now time.Time) (func(), bool) {
 	return func() {}, false
 }
 
+// waitForTrialLock takes the trial lock, waiting up to timeout for whoever holds it.
+func waitForTrialLock(installDir string, timeout time.Duration) (func(), bool) {
+	deadline := time.Now().Add(timeout)
+	for {
+		if release, ok := acquireTrialLock(installDir, time.Now()); ok {
+			return release, true
+		}
+		if !time.Now().Before(deadline) {
+			return func() {}, false
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 // updateRecord is what the gateway reads from windows-update.json (see server/release.mts).
 type updateRecord struct {
 	Kind    string `json:"kind"` // "updated", "rolledBack" or "failed"
@@ -482,25 +500,30 @@ const (
 // settleUpdate runs before the gateway is started normally, only for the install folder itself. With
 // outcome noTrial or trialBusy the caller goes on as usual; with any other, a gateway was started.
 func settleUpdate(installDir, home string, ops gatewayOps) trialOutcome {
-	if !hasMarker(installDir) {
-		if backupInProgress(installDir, ops.now()) {
-			return trialBusy // the installer is moving the working copy aside right now
-		}
-		cleanupLeftovers(installDir, ops.now())
-		return noTrial
+	if backupInProgress(installDir, ops.now()) {
+		return trialBusy // the installer or a bundle is moving the working copy aside right now
 	}
+	// Taken before anything is looked at: the installer holds it (with its own pid) from before it
+	// moves the working copy aside until every file is in place, and another launch holds it while it
+	// tries an update or puts the old version back.
 	release, ok := acquireTrialLock(installDir, ops.now())
 	if !ok {
 		return trialBusy
 	}
 	defer release()
 	defer func() { cleanupLeftovers(installDir, ops.now()) }()
+	if !hasMarker(installDir) {
+		return noTrial
+	}
 
 	m, err := readMarker(installDir)
 	if err != nil {
-		ops.log("Windows update: leaving an unreadable rollback marker alone: " + err.Error())
+		// Without a version and hashes to check it against, the backup can't be trusted to restore.
 		if completeCopy(installDir) {
+			ops.log("Windows update: discarding a rollback copy whose marker can't be read: " + err.Error())
 			_ = discardBackup(installDir)
+		} else {
+			ops.log("Windows update: leaving a rollback copy whose marker can't be read: " + err.Error())
 		}
 		return noTrial
 	}

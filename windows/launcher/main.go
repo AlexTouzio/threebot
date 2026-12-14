@@ -86,15 +86,20 @@ func run(background bool) error {
 	// else must not touch folders beside it.
 	outcome := noTrial
 	if sameDir(filepath.Dir(appDir), installDir) {
-		outcome = settleUpdate(installDir, home, liveGatewayOps(home))
+		ops := liveGatewayOps(home)
+		outcome = settleUpdate(installDir, home, ops)
+		// The installer is still putting files in place, or another launch is trying the update or
+		// putting the old version back: wait for it to let go, then settle again. Usually nothing is
+		// left to do and the gateway it started is already answering.
+		for deadline := time.Now().Add(busyWait); outcome == trialBusy && time.Now().Before(deadline); {
+			time.Sleep(time.Second)
+			outcome = settleUpdate(installDir, home, ops)
+		}
 	}
 	var healthy bool
 	switch outcome {
 	case trialPassed, trialRolled, trialStuck:
 		healthy = healthyFor(1500 * time.Millisecond)
-	case trialBusy:
-		// Another launch (the installer's) is trying the update or putting the old version back.
-		healthy = waitHealthy(trialTimeout + restoredTimeout)
 	default:
 		healthy = healthyFor(1500 * time.Millisecond)
 		if !healthy {
@@ -163,10 +168,16 @@ func prepare(root, installDir, home string) (appDir, nodeExe string, err error) 
 	// An installed copy without VERSION is incomplete, so treat it as needing a fresh install.
 	payloadVersion := readVersion(payloadApp)
 	if installedVersion := readVersion(installedApp); installedVersion == "" || installedVersion != payloadVersion {
-		stopGateway(home) // the running gateway holds the files we are about to replace
 		if err := os.MkdirAll(installDir, 0o755); err != nil {
 			return "", "", err
 		}
+		// Never while the installer or another launch is busy with an update in the same folder.
+		release, ok := waitForTrialLock(installDir, busyWait)
+		if !ok {
+			return "", "", errors.New("another Threebot update is still finishing; try again in a few minutes")
+		}
+		defer release()
+		stopGateway(home) // the running gateway holds the files we are about to replace
 		// Keep the copy that works until the new one has answered once (rollback.go).
 		var undo func()
 		if safeVersion.MatchString(payloadVersion) {
@@ -218,7 +229,7 @@ func readVersion(appDir string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(data))
+	return strings.TrimPrefix(strings.TrimSpace(string(data)), "\ufeff")
 }
 
 // replaceTree stages a complete copy next to dst, then swaps it in. A failed copy leaves the old

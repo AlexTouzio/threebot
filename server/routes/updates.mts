@@ -110,14 +110,23 @@ export function createUpdateRoutes({
     if (!record?.at) return;
     await autoUpdateStore.update((cur) => {
       if (cur.windowsRecordAt === record.at) return {};
-      const alreadyShown = cur.notice?.kind === "rolledBack" && cur.notice.version === record.to;
-      if (record.kind !== "rolledBack" || record.from !== version || alreadyShown) return { windowsRecordAt: record.at };
-      logUpdate(`Windows update: ${record.to} didn't start, Threebot.exe rolled back to ${version}`);
+      if (record.kind === "updated") return { windowsRecordAt: record.at };
+      // "failed": the new version didn't answer and the backup couldn't be put back either.
+      const kind = record.kind;
+      if (record.from !== version) {
+        // Running the version on trial after all: it came up late, so "updated" (from settle) is true.
+        if (kind === "failed") logUpdate(`Windows update: Threebot.exe saw ${record.to} fail (${record.reason ?? "no reason given"}), but it is running now`);
+        return { windowsRecordAt: record.at };
+      }
+      if (cur.notice?.kind === kind && cur.notice.version === record.to) return { windowsRecordAt: record.at };
+      logUpdate(kind === "rolledBack"
+        ? `Windows update: ${record.to} didn't start, Threebot.exe rolled back to ${version}`
+        : `Windows update: ${record.to} failed: ${record.reason ?? "no reason given"}; still on ${version}`);
       return {
         windowsRecordAt: record.at,
         pending: null,
         skip: [...new Set([...(cur.skip ?? []), record.to])],
-        notice: { kind: "rolledBack", version: record.to, from: version, url: `https://github.com/${REPO}/releases/tag/v${record.to}`, at: record.at },
+        notice: { kind, version: record.to, from: version, url: `https://github.com/${REPO}/releases/tag/v${record.to}`, at: record.at },
       };
     });
   }

@@ -79,6 +79,14 @@ if ($Mode -eq "trial") {
 }
 
 # ---------- rollback ----------
+# A folder can stay locked for a moment after the gateway stops (Defender scanning what it just ran).
+function Move-WithRetry([string]$From, [string]$To) {
+  for ($i = 1; ; $i++) {
+    try { Move-Item -LiteralPath $From -Destination $To -ErrorAction Stop; return }
+    catch { if ($i -ge 30) { throw }; Start-Sleep -Seconds 1 }
+  }
+}
+
 $broken = "9.9.9-broken"
 Wait-Until { (Get-HealthVersion) -eq $installed } "the installed gateway ($installed) to answer before the test"
 Stop-Gateway
@@ -86,8 +94,8 @@ Stop-Gateway
 # The backup, exactly as installer.iss's PrepareRollback takes it.
 if (Test-Path $Rollback) { Remove-Item -Recurse -Force $Rollback }
 New-Item -ItemType Directory -Path $Rollback | Out-Null
-Move-Item (Join-Path $InstallDir "app") (Join-Path $Rollback "app")
-Move-Item (Join-Path $InstallDir "runtime") (Join-Path $Rollback "runtime")
+Move-WithRetry (Join-Path $InstallDir "app") (Join-Path $Rollback "app")
+Move-WithRetry (Join-Path $InstallDir "runtime") (Join-Path $Rollback "runtime")
 Copy-Item (Join-Path $InstallDir "Threebot.exe") (Join-Path $Rollback "Threebot.exe")
 $marker = "from=$installed`r`nto=$broken`r`nnode_sha256=$(Get-Sha256 (Join-Path $Rollback 'runtime\node.exe'))`r`nlauncher_sha256=$(Get-Sha256 (Join-Path $Rollback 'Threebot.exe'))`r`n"
 [System.IO.File]::WriteAllText((Join-Path $Rollback "pending"), $marker)
