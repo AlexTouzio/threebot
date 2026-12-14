@@ -97,7 +97,7 @@ Threebot bundles its canonical Markdown documentation (`docs/`) locally so both 
   - `GET /api/docs` (optional `?q=` search query) returns `{ docs: [{ slug, title, summary, category, headings, score? }] }`.
   - `GET /api/docs/:slug` returns raw Markdown (`text/markdown; charset=utf-8`), or JSON `{ slug, title, summary, category, headings, content }` when `Accept: application/json` or `?format=json` is requested.
 - **Agent MCP tool** (`server/docs-mcp.mts`): Exposes read-only `threebot_docs` (`{ action: "list" | "search" | "read", query?: string, slug?: string }`) on the `bot` MCP server with bounded response sizes so any Bot can answer setup, mobile PWA, remote access, MCP, routine, theme, or troubleshooting questions accurately right in chat.
-- **Single-source public sync** (`scripts/sync-docs.mts`): Generates `web/public/welcome/llms.txt`, `web/public/welcome/llms-full.txt`, and `web/public/welcome/docs/` index and per-guide HTML pages from canonical `docs/`, guarded by anti-drift checks in `server/docs-registry.test.mts`.
+- **Single-source public sync** (`scripts/sync-docs.mts`): Generates `web/public/welcome/llms.txt`, `web/public/welcome/llms-full.txt`, `sitemap.xml`, and `web/public/welcome/docs/` index and per-guide HTML pages from canonical `docs/`. It also writes the `/roadmap/` shipped-release rows and filter counts and the home page's recent releases from `release-notes/vX.Y.Z.md` (between `<!-- sync:…:start/end -->` markers), and the site's fallback version from `package.json`. Anti-drift checks in `server/docs-registry.test.mts` fail CI until it has run.
 
 ## Reviewed drafts & optional gateway delivery
 
