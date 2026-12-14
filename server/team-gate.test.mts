@@ -28,7 +28,12 @@ async function fixture() {
   const alice = await team.store.acceptInvite({ token, username: "alice", name: "Alice", password: "long enough pw" });
   const invite2 = team.store.createInvite({ role: "member", createdBy: OWNER_ID });
   const bob = await team.store.acceptInvite({ token: invite2.token, username: "bob", name: "Bob", password: "long enough pw" });
-  team.store.setBotAccess("bob-crm", { ownerId: bob.id, visibility: "private" });
+  // Everyone may chat with the office Bot; Bob's CRM Bot is closed except to the "Sales" role (Bob).
+  team.store.saveAccess({
+    revision: team.store.accessSet().revision,
+    everyone: { office: "chat", "bob-crm": "none" },
+    roles: [{ id: "sales", name: "Sales", agents: { "bob-crm": "manage" }, memberIds: [bob.id] }],
+  }, { slugs: BOTS.map((b) => b.slug) });
   const ALICE: Actor = { id: alice.id, name: "Alice", role: "member", owner: false };
   function request(method: string, url: string, body?: unknown) {
     const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]) as any;
@@ -58,7 +63,8 @@ test("members: admin areas refused, Bot list filtered, owner unaffected", async 
     assert.deepEqual(list.sent.body.bots.map((b: any) => b.slug), ["office"]);
     assert.equal((await f.gate(f.ALICE, "GET", "/api/bots/bob-crm")).sent.status, 403);
     assert.equal((await f.gate(f.ALICE, "GET", "/api/bots/office")).handled, false);
-    assert.equal((await f.gate(f.ALICE, "PUT", "/api/bots/office", {})).sent.status, 403, "shared isn't owned");
+    assert.equal((await f.gate(f.ALICE, "PUT", "/api/bots/office", {})).sent.status, 403, "chat isn't enough to change settings");
+    assert.equal((await f.gate(f.ALICE, "DELETE", "/api/bots/office")).sent.status, 403, "deleting stays admin-only");
     assert.equal((await f.gate(OWNER_ACTOR, "GET", "/api/vault")).handled, false);
   } finally { f.cleanup(); }
 });
@@ -66,7 +72,8 @@ test("members: admin areas refused, Bot list filtered, owner unaffected", async 
 test("members can't write shared memory or touch others' Bots through body parameters", async () => {
   const f = await fixture();
   try {
-    f.team.store.setBotAccess("office", { ownerId: f.ALICE.id, visibility: "shared" });
+    const set = f.team.store.accessSet();
+    f.team.store.saveAccess({ revision: set.revision, everyone: { ...set.everyone, office: "manage" }, roles: set.roles }, { slugs: BOTS.map((b) => b.slug) });
     f.team.invalidateBots();
     const shared = await f.gate(f.ALICE, "PUT", "/api/memory", { slug: "office", scope: "shared", text: "x" });
     assert.equal(shared.sent.status, 403);
@@ -79,7 +86,7 @@ test("members can't write shared memory or touch others' Bots through body param
   } finally { f.cleanup(); }
 });
 
-test("a member's new Bot is private to them; remote machines are refused", async () => {
+test("members can make Bots on this machine; a new Bot is open to everyone (OpenBot's default)", async () => {
   const f = await fixture();
   try {
     const remote = await f.gate(f.ALICE, "POST", "/api/bots", { name: "X", environmentId: "remote-1" });
@@ -88,7 +95,7 @@ test("a member's new Bot is private to them; remote machines are refused", async
     assert.equal(created.handled, false);
     created.res.statusCode = 200;
     created.res.end(JSON.stringify({ slug: "notes" }));
-    assert.deepEqual(f.team.store.botAccess("notes"), { slug: "notes", ownerId: f.ALICE.id, visibility: "private" });
+    assert.deepEqual(f.team.store.levelsFor(f.ALICE.id, ["notes"]), { notes: "manage" });
   } finally { f.cleanup(); }
 });
 
@@ -102,6 +109,16 @@ test("thread previews only carry the member's threads to the handler", async () 
     assert.equal((await f.gate(f.ALICE, "GET", "/api/thread-meta?thread=t-bob")).sent.status, 403);
     assert.equal((await f.gate(f.ALICE, "GET", "/t3/api/orchestration/threads/t-bob/history")).sent.status, 403);
     assert.equal((await f.gate(f.ALICE, "GET", "/t3/api/orchestration/threads/t-office/history")).handled, false);
+  } finally { f.cleanup(); }
+});
+
+test("rooms: open to members; adding a Bot needs chat on it; deleting stays admin-only", async () => {
+  const f = await fixture();
+  try {
+    assert.equal((await f.gate(f.ALICE, "GET", "/api/rooms")).handled, false);
+    assert.equal((await f.gate(f.ALICE, "POST", "/api/rooms", { name: "x", members: ["office", "bob-crm"] })).sent.status, 403);
+    assert.equal((await f.gate(f.ALICE, "POST", "/api/rooms/r1/messages", { text: "hi" })).handled, false);
+    assert.equal((await f.gate(f.ALICE, "DELETE", "/api/rooms/r1")).sent.status, 403);
   } finally { f.cleanup(); }
 });
 

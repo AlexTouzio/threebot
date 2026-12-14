@@ -30,10 +30,11 @@ const BOTS: ViewBot[] = [
   { slug: "alice-notes", projectId: "p-alice", mainThreadId: "t-alice", workspaceRoot: "/data/bots/alice-notes" },
   { slug: "bob-crm", projectId: "p-bob", mainThreadId: "t-bob", workspaceRoot: "/data/bots/bob-crm" },
 ];
-const ACCESS = new Map([
-  ["alice-notes", { slug: "alice-notes", ownerId: ALICE.id, visibility: "private" as const }],
-  ["bob-crm", { slug: "bob-crm", ownerId: BOB.id, visibility: "private" as const }],
-]);
+// Alice may chat with the office Bot, manages her notes Bot, and doesn't see Bob's CRM Bot.
+const LEVELS = { office: "chat", "alice-notes": "manage", "bob-crm": "none" } as const;
+// Carol may only read the office Bot.
+const CAROL: Actor = { id: "33333333-3333-4333-8333-333333333333", name: "Carol", role: "member", owner: false };
+const CAROL_LEVELS = { office: "view", "alice-notes": "none", "bob-crm": "none" } as const;
 
 function threadsIndex() {
   const index = createThreadIndex();
@@ -55,7 +56,7 @@ function threadsIndex() {
 }
 
 const viewOf = (actor: Actor, granted?: Map<string, string | null>) =>
-  buildView({ actor, bots: BOTS, access: ACCESS, threads: threadsIndex(), granted });
+  buildView({ actor, bots: BOTS, levels: actor.id === CAROL.id ? { ...CAROL_LEVELS } : { ...LEVELS }, threads: threadsIndex(), granted });
 
 // ---------- Store ----------
 
@@ -110,16 +111,32 @@ test("invites expire, reject weak passwords, reserved and duplicate usernames", 
   }
 });
 
-test("Bots default to shared; removing a person keeps their Bots private under the owner", async () => {
+test("levels: Everyone defaults to manage, roles add, the highest wins, saves are revision-checked", async () => {
   const dir = tmp();
   try {
     const store = createTeamStore(path.join(dir, "team.db"));
-    assert.deepEqual(store.botAccess("legacy"), { slug: "legacy", ownerId: OWNER_ID, visibility: "shared" });
-    const { token } = store.createInvite({ role: "member", createdBy: OWNER_ID });
-    const user = await store.acceptInvite({ token, username: "carol", name: "Carol", password: "long enough pw" });
-    store.setBotAccess("carol-bot", { ownerId: user.id, visibility: "private" });
-    store.removeUser(user.id);
-    assert.deepEqual(store.botAccess("carol-bot"), { slug: "carol-bot", ownerId: OWNER_ID, visibility: "private" });
+    const join = async (username: string) => {
+      const { token } = store.createInvite({ role: "member", createdBy: OWNER_ID });
+      return store.acceptInvite({ token, username, name: username, password: "long enough pw" });
+    };
+    const ana = await join("ana");
+    const ben = await join("ben");
+    const slugs = ["office", "hr", "new-bot"];
+    assert.deepEqual(store.levelsFor(ana.id, slugs), { office: "manage", hr: "manage", "new-bot": "manage" }, "a server with no roles works as before");
+    const saved = store.saveAccess({
+      revision: store.accessSet().revision,
+      everyone: { office: "chat", hr: "none" },
+      roles: [{ id: "hr-team", name: "HR", agents: { hr: "manage", office: "view" }, memberIds: [ana.id, "not-a-user"] }],
+    }, { slugs });
+    assert.deepEqual(saved.roles[0].memberIds, [ana.id], "unknown people are dropped");
+    assert.deepEqual(store.levelsFor(ana.id, slugs), { office: "chat", hr: "manage", "new-bot": "manage" });
+    assert.deepEqual(store.levelsFor(ben.id, slugs), { office: "chat", hr: "none", "new-bot": "manage" });
+    assert.throws(() => store.saveAccess({ revision: saved.revision - 1, everyone: {}, roles: [] }, { slugs }), /changed the roles/);
+    assert.throws(() => store.saveAccess({ revision: saved.revision, everyone: { hr: "admin" }, roles: [] }, { slugs }), /Invalid level/);
+    store.removeUser(ana.id);
+    assert.deepEqual(store.accessSet().roles[0].memberIds, [], "leaving removes a person from every role");
+    store.forgetBot("hr");
+    assert.equal(store.accessSet().everyone.hr, undefined, "a deleted Bot loses its levels");
     store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -128,13 +145,14 @@ test("Bots default to shared; removing a person keeps their Bots private under t
 
 // ---------- Views ----------
 
-test("a member sees shared Bots and their own private Bots, never someone else's", () => {
+test("a member's levels decide what they see and change", () => {
   const alice = viewOf(ALICE);
   assert.equal(alice.canSeeBot("office"), true);
   assert.equal(alice.canSeeBot("alice-notes"), true);
   assert.equal(alice.canSeeBot("bob-crm"), false);
   assert.equal(alice.canManageBot("office"), false);
   assert.equal(alice.canManageBot("alice-notes"), true);
+  assert.equal(alice.canSeeBot("unlisted"), false, "a Bot the gateway hasn't listed stays closed");
   assert.equal(alice.canSeeThread("t-office-2"), true);
   assert.equal(alice.canSeeThread("t-alice"), true);
   assert.equal(alice.canSeeThread("t-bob"), false);
@@ -168,11 +186,15 @@ test("member REST rules are default-deny", () => {
   assert.equal(rule("GET", "/api/machines").kind, "deny");
   assert.equal(rule("POST", "/api/access/password").kind, "deny");
   assert.equal(rule("GET", "/api/bots").kind, "list-bots");
-  assert.deepEqual(rule("PUT", "/api/bots/bob-crm"), { kind: "bot", slug: "bob-crm", manage: true });
-  assert.deepEqual(rule("GET", "/api/bots/bob-crm/avatar.png"), { kind: "bot", slug: "bob-crm", manage: false });
+  assert.deepEqual(rule("PUT", "/api/bots/bob-crm"), { kind: "bot", slug: "bob-crm", need: "manage" });
+  assert.deepEqual(rule("GET", "/api/bots/bob-crm/avatar.png"), { kind: "bot", slug: "bob-crm", need: "view" });
+  assert.equal(rule("DELETE", "/api/bots/office").kind, "deny", "deleting a Bot stays admin-only");
+  assert.equal(rule("DELETE", "/api/rooms/r1").kind, "deny");
+  assert.equal(rule("POST", "/api/rooms/r1/messages").kind, "allow");
+  assert.equal(rule("POST", "/api/rooms").kind, "room-members");
   assert.equal(rule("POST", "/api/bots/bob-crm/release").kind, "deny");
   assert.equal(rule("GET", "/api/bots/bob-crm/export").kind, "deny");
-  assert.deepEqual(memberRestRule("GET", "/api/memory", new URL("http://x/api/memory?slug=bob-crm")), { kind: "bot", slug: "bob-crm", manage: false });
+  assert.deepEqual(memberRestRule("GET", "/api/memory", new URL("http://x/api/memory?slug=bob-crm")), { kind: "bot", slug: "bob-crm", need: "view" });
 });
 
 test("member T3 HTTP: history needs the thread, provider sign-in stays admin-only", () => {
@@ -196,7 +218,7 @@ test("member RPC: thread requests need a visible thread; admin operations are re
   assert.equal(memberRpcDecision("pullRequests.detail", {}, alice).allow, false);
   assert.equal(memberRpcDecision("something.new", {}, alice).allow, false, "unknown tags are refused");
   assert.equal(memberRpcDecision("projects.mutate", { type: "project.delete", projectId: "p-alice" }, alice).allow, false);
-  assert.equal(memberRpcDecision("projects.mutate", { type: "project.update", projectId: "p-office", title: "x" }, alice).allow, false, "a shared Bot isn't theirs to rename");
+  assert.equal(memberRpcDecision("projects.mutate", { type: "project.update", projectId: "p-office", title: "x" }, alice).allow, false, "chat isn't enough to rename");
   assert.equal(memberRpcDecision("projects.mutate", { type: "project.update", projectId: "p-alice", title: "x" }, alice).allow, true);
 });
 
@@ -214,15 +236,30 @@ test("member commands: messages are attributed; forks and creates are scoped", (
   assert.equal(memberRpcDecision("orchestration.dispatchCommand", { type: "project.create" }, alice).allow, false);
 });
 
-test("member routines: only routines of visible Bots, by id seen on this socket", () => {
+test("member routines: changing one needs manage on its Bot, by id seen on this socket", () => {
   const alice = viewOf(ALICE);
-  const known = new Set(["task-office"]);
-  const opts = { knownTask: (id: string) => known.has(id) };
-  assert.equal(memberRpcDecision("scheduledTasks.runNow", { id: "task-office" }, alice, opts).allow, true);
+  const known = new Map([["task-office", { threadId: null, projectId: "p-office" }], ["task-notes", { threadId: "t-alice", projectId: null }]]);
+  const opts = { knownTask: (id: string) => known.get(id) };
+  assert.equal(memberRpcDecision("scheduledTasks.runNow", { id: "task-notes" }, alice, opts).allow, true);
+  assert.equal(memberRpcDecision("scheduledTasks.runNow", { id: "task-office" }, alice, opts).allow, false, "chat isn't enough for routines");
   assert.equal(memberRpcDecision("scheduledTasks.runNow", { id: "task-bob" }, alice, opts).allow, false);
   assert.equal(memberRpcDecision("scheduledTasks.upsert", { projectId: "p-bob", title: "x" }, alice, opts).allow, false);
   assert.equal(memberRpcDecision("scheduledTasks.upsert", { projectId: "p-alice", title: "x" }, alice, opts).allow, true);
-  assert.equal(memberRpcDecision("scheduledTasks.upsert", { id: "task-bob", projectId: "p-alice" }, alice, opts).allow, false, "can't overwrite someone else's routine by id");
+  assert.equal(memberRpcDecision("scheduledTasks.upsert", { id: "task-office", projectId: "p-alice" }, alice, opts).allow, false, "can't take over a routine of a Bot they don't manage");
+});
+
+test("view level: read everything, write nothing", () => {
+  const carol = viewOf(CAROL);
+  assert.equal(memberRpcDecision("orchestration.subscribeThread", { threadId: "t-office" }, carol).allow, true);
+  assert.equal(memberRpcDecision("projects.readFile", { cwd: "/data/bots/office", relativePath: "x" }, carol).allow, true);
+  const send = memberRpcDecision("orchestration.dispatchCommand", { type: "message.dispatch", threadId: "t-office", text: "hi" }, carol);
+  assert.equal(send.allow, false);
+  assert.match((send as { reason: string }).reason, /read this Bot but not write/);
+  assert.equal(memberRpcDecision("orchestration.forceStopThread", { threadId: "t-office" }, carol).allow, false);
+  assert.equal(memberRpcDecision("orchestration.dispatchCommand", { type: "thread.create", threadId: "n", projectId: "p-office" }, carol).allow, false);
+  assert.equal(memberRpcDecision("attachments.createUploadUrl", { threadId: "t-office" }, carol).allow, false);
+  const hidden = memberRpcDecision("orchestration.subscribeThread", { threadId: "t-bob" }, carol);
+  assert.match((hidden as { reason: string }).reason, /isn't shared/, "a hidden Bot isn't named as read-only");
 });
 
 test("shell filtering drops other people's Bots and threads", () => {
@@ -277,7 +314,7 @@ test("a removed member's open socket stops seeing anything", () => {
   let removed = false;
   const filter = createMemberRpcFilter({
     viewFor: (granted) => removed
-      ? buildView({ actor: ALICE, bots: [], access: new Map(), threads: threadsIndex(), granted })
+      ? buildView({ actor: ALICE, bots: [], levels: {}, threads: threadsIndex(), granted })
       : viewOf(ALICE, granted),
   });
   const ask = (id: string) => filter.fromClient(JSON.stringify({ _tag: "Request", id, tag: "orchestration.subscribeThread", payload: { threadId: "t-office" }, headers: [] }));

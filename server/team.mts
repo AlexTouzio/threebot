@@ -16,12 +16,14 @@ import {
   type View,
   type ViewBot,
 } from "./team-access.mts";
+import { levelRank, type AccessLevel } from "./team-store.mts";
 import { createMemberRpcFilter, type MemberRpcFilter } from "./team-ws.mts";
 import { createTeamStore, type TeamStore } from "./team-store.mts";
 
 type SendFn = (res: ServerResponse, status: number, body: unknown, headers?: Record<string, string>) => void;
 
 const BOTS_TTL_MS = 2_000;
+const atLeast = (level: AccessLevel, need: AccessLevel) => levelRank(level) >= levelRank(need);
 /** Gateway events members receive, without payloads: each only tells the app to refetch (filtered) data. */
 const MEMBER_EVENTS = new Set<GatewayEventName>(["bots", "rooms"]);
 
@@ -53,11 +55,23 @@ export function createTeam({ appDir, listBots, send, readBody, environmentPath, 
   }
 
   const NOBODY_BOTS: ViewBot[] = [];
+  // Levels are read per socket frame: cache them per person until the access set or the Bot list changes.
+  const levelCache = new Map<string, { version: number; list: ViewBot[]; levels: Record<string, AccessLevel> }>();
+  function levelsOf(userId: string, list: ViewBot[]): Record<string, AccessLevel> {
+    const version = store.version();
+    const hit = levelCache.get(userId);
+    if (hit && hit.version === version && hit.list === list) return hit.levels;
+    const levels = store.levelsFor(userId, list.map((bot) => bot.slug));
+    if (levelCache.size > 500) levelCache.clear();
+    levelCache.set(userId, { version, list, levels });
+    return levels;
+  }
+
   function viewWith(actor: Actor, list: ViewBot[], granted?: Map<string, string | null>): View {
     const live = current(actor);
     // A removed or disabled member keeps an open socket only until its next frame, and sees nothing meanwhile.
-    if (!live) return buildView({ actor: { ...actor, role: "member" }, bots: NOBODY_BOTS, access: new Map(), threads });
-    return buildView({ actor: live, bots: list, access: store.allBotAccess(), threads, granted });
+    if (!live) return buildView({ actor: { ...actor, role: "member" }, bots: NOBODY_BOTS, levels: {}, threads });
+    return buildView({ actor: live, bots: list, levels: isAdmin(live) ? {} : levelsOf(live.id, list), threads, granted });
   }
 
   async function viewFor(actor: Actor): Promise<View> {
@@ -110,15 +124,24 @@ export function createTeam({ appDir, listBots, send, readBody, environmentPath, 
   async function gate(req: IncomingMessage, res: ServerResponse, url: URL, actor: Actor): Promise<boolean> {
     const live = current(actor);
     if (!live) { send(res, 401, { error: "login required" }); return true; }
-    if (isAdmin(live)) return false;
-    const method = req.method ?? "GET";
+    const method = (req.method ?? "GET").toUpperCase();
+    if (isAdmin(live)) {
+      // A deleted Bot loses its levels, so a later Bot with the same name starts open like any new one.
+      const deleted = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})$/.exec(url.pathname);
+      if (deleted && method === "DELETE") onJsonResponse(res, (status) => { if (status === 200) { store.forgetBot(deleted[1]); invalidateBots(); } });
+      return false;
+    }
     const rule = memberRestRule(method, url.pathname, url);
     const view = await viewFor(live);
+    const refuse = (level: AccessLevel, need: AccessLevel) => {
+      if (level === "none") return deny(res, "That Bot isn't shared with you.");
+      return deny(res, need === "manage" ? "Only someone who manages this Bot can change that." : "You can read this Bot but not write to it.");
+    };
     switch (rule.kind) {
       case "allow":
         return false;
       case "deny":
-        deny(res);
+        deny(res, rule.reason);
         return true;
       case "events":
         memberEvents.handle(req, res);
@@ -131,38 +154,36 @@ export function createTeam({ appDir, listBots, send, readBody, environmentPath, 
         return true;
       }
       case "create-bot": {
+        // Members may make Bots, as in OpenBot. A new Bot is open to everyone until an admin closes it.
         const input = await peekBody(req, 8 << 20);
         const env = typeof input?.environmentId === "string" ? input.environmentId : null;
         if (env && env !== "local") { deny(res, "Members can only make Bots on this machine."); return true; }
-        onJsonResponse(res, (status, body) => {
-          if (status === 200 && typeof body?.slug === "string") {
-            store.setBotAccess(body.slug, { ownerId: live.id, visibility: "private" });
-            invalidateBots();
-          }
-        });
+        onJsonResponse(res, (status) => { if (status === 200) invalidateBots(); });
         return false;
       }
-      case "bot":
-        if (!view.canSeeBot(rule.slug) || (rule.manage && !view.canManageBot(rule.slug))) {
-          deny(res, rule.manage ? "Only the Bot's owner or an admin can change it." : "That Bot isn't shared with you.");
-          return true;
-        }
-        if (rule.manage && method.toUpperCase() === "DELETE") onJsonResponse(res, (status) => { if (status === 200) store.forgetBot(rule.slug); });
+      case "bot": {
+        const level = view.botLevel(rule.slug);
+        if (!atLeast(level, rule.need)) { refuse(level, rule.need); return true; }
         return false;
+      }
       case "bot-body": {
         const body = await peekBody(req);
         const slug = typeof body?.slug === "string" ? body.slug : "";
-        if (!view.canManageBot(slug)) { deny(res, "Only the Bot's owner or an admin can change it."); return true; }
-        // Shared memory is read by every Bot in the business: only admins write it.
+        const level = view.botLevel(slug);
+        if (!atLeast(level, rule.need)) { refuse(level, rule.need); return true; }
+        // Shared memory is read by every Bot in the business: only admins write it (like OpenBot's shared instructions).
         if (body?.scope === "shared") { deny(res, "Only an admin can change the team's shared memory."); return true; }
         return false;
       }
-      case "thread":
-        if (!view.canSeeThread(rule.threadId)) { deny(res, "That conversation isn't shared with you."); return true; }
+      case "thread": {
+        const level = view.threadLevel(rule.threadId);
+        if (!atLeast(level, rule.need)) { refuse(level, rule.need); return true; }
         return false;
+      }
       case "thread-body": {
         const body = await peekBody(req, 64 * 1024);
-        if (!view.canSeeThread(typeof body?.threadId === "string" ? body.threadId : "")) { deny(res, "That conversation isn't shared with you."); return true; }
+        const level = view.threadLevel(typeof body?.threadId === "string" ? body.threadId : "");
+        if (!atLeast(level, rule.need)) { refuse(level, rule.need); return true; }
         return false;
       }
       case "thread-previews": {
@@ -171,6 +192,17 @@ export function createTeam({ appDir, listBots, send, readBody, environmentPath, 
         const visible = Object.fromEntries(Object.entries(stamps).filter(([threadId]) => view.canSeeThread(threadId)));
         const raw = Buffer.from(JSON.stringify({ ...body, stamps: visible }));
         Object.defineProperty(req, Symbol.asyncIterator, { configurable: true, value: async function* () { yield raw; } });
+        return false;
+      }
+      case "room-members": {
+        // Adding a Bot to a room needs chat on it (OpenBot checks the same when a channel is saved).
+        const body = await peekBody(req, 64 * 1024);
+        if (Array.isArray(body?.members)) {
+          for (const slug of body.members) {
+            const level = view.botLevel(typeof slug === "string" ? slug : "");
+            if (!atLeast(level, "chat")) { refuse(level, "chat"); return true; }
+          }
+        }
         return false;
       }
       case "t3-http": {
@@ -186,6 +218,7 @@ export function createTeam({ appDir, listBots, send, readBody, environmentPath, 
         return false;
       }
     }
+    return false;
   }
 
   /** For the T3 socket: a filter for members, null for admins. Throws when the request has no actor. */

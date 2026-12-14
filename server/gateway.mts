@@ -483,11 +483,7 @@ const teamRoutes = createTeamRoutes({
   canInvite: async () => auth.hasAccess || (await auth.passwordRequired()),
   makeMemberSession: auth.makeMemberSession, cookieName: auth.cookieName, isHttps,
   readBody, requireJson, send,
-  botExists: async (slug) => Boolean(await botWorkspace.getBot(slug)),
-  visibleBotSlugs: async (actor) => {
-    const view = await team.viewFor(actor);
-    return (await botWorkspace.listBots()).map((bot) => bot.slug).filter((slug) => view.canSeeBot(slug));
-  },
+  botSlugs: async () => (await botWorkspace.listBots()).map((bot) => bot.slug),
   onChange: () => { team.invalidateBots(); events.emit("bots", { action: "team" }); },
 });
 const webhookRoutes = createWebhookRoutes({

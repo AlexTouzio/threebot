@@ -42,14 +42,14 @@ test("a member's socket only reaches T3 for their Bots, and streams come back fi
   const threads = createThreadIndex();
   threads.apply({ kind: "snapshot", snapshot: { threads: [{ id: "t-office", projectId: "p-office" }, { id: "t-bob", projectId: "p-bob" }] } });
   const bots = [{ slug: "office", projectId: "p-office" }, { slug: "bob-crm", projectId: "p-bob" }];
-  const access = new Map([["bob-crm", { slug: "bob-crm", ownerId: "bob", visibility: "private" as const }]]);
+  const levels = { office: "chat", "bob-crm": "none" } as const;
 
   const gateway = http.createServer();
   gateway.on("upgrade", (req, socket, head) => {
     void upgradeT3(req, socket, head, new URL(req.url!, "http://x"), {
       authed: async () => true,
       resolveEnvironment: async () => ({ baseUrl: `http://127.0.0.1:${t3Port}`, token: "t3-token" }) as any,
-      memberFilter: async () => createMemberRpcFilter({ viewFor: (granted) => buildView({ actor: ALICE, bots, access, threads, granted }) }),
+      memberFilter: async () => createMemberRpcFilter({ viewFor: (granted) => buildView({ actor: ALICE, bots, levels: { ...levels }, threads, granted }) }),
     });
   });
   const gwPort = await listen(gateway);
@@ -91,7 +91,7 @@ test("members can't open another machine's socket or the screen stream", async (
     void upgradeT3(req, socket, head, new URL(req.url!, "http://x"), {
       authed: async () => true,
       resolveEnvironment: async () => { throw new Error("must not be reached"); },
-      memberFilter: async () => createMemberRpcFilter({ viewFor: () => buildView({ actor: ALICE, bots: [], access: new Map(), threads: createThreadIndex() }) }),
+      memberFilter: async () => createMemberRpcFilter({ viewFor: () => buildView({ actor: ALICE, bots: [], levels: {}, threads: createThreadIndex() }) }),
     });
   });
   const port = await listen(gateway);

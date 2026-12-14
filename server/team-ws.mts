@@ -13,6 +13,7 @@ import {
   isDropped,
   memberRpcDecision,
   type RpcFilter,
+  type TaskScope,
   type View,
 } from "./team-access.mts";
 
@@ -40,9 +41,10 @@ export function createMemberRpcFilter({ viewFor, onDenied }: {
 }): MemberRpcFilter {
   const granted = new Map<string, string | null>();
   const filters = new Map<string, RpcFilter>();
-  const knownTasks = new Set<string>();
-  const knownTask = (id: string) => knownTasks.has(id);
-  const seeTask = (id: string) => { if (knownTasks.size < MAX_TRACKED) knownTasks.add(id); };
+  // Routines this socket has been shown, with where they run, so a change can be checked against that Bot.
+  const knownTasks = new Map<string, TaskScope>();
+  const knownTask = (id: string) => knownTasks.get(id);
+  const seeTask = (id: string, scope: TaskScope) => { if (knownTasks.size < MAX_TRACKED || knownTasks.has(id)) knownTasks.set(id, scope); };
 
   function fromClient(text: string) {
     let msg: any;
@@ -80,7 +82,9 @@ export function createMemberRpcFilter({ viewFor, onDenied }: {
       case "tasks": return filterTasksValue(value, view, seeTask);
       case "task-result": {
         const task = (value as any)?.task;
-        if (task && typeof task.id === "string") seeTask(task.id);
+        if (task && typeof task.id === "string") {
+          seeTask(task.id, { threadId: typeof task.threadId === "string" ? task.threadId : null, projectId: typeof task.projectId === "string" ? task.projectId : null });
+        }
         return value;
       }
     }

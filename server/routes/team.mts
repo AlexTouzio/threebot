@@ -1,12 +1,13 @@
 // Team mode routes.
 //   Public (before sign-in): GET /api/team/invite?token=…, POST /api/team/join
-//   Signed in:               GET /api/team/me, PUT /api/team/me/password, PUT /api/team/bots/:slug
+//   Signed in:               GET /api/team/me, PUT /api/team/me/password, GET /api/team/access
+//   Admins:                  PUT /api/team/access (Everyone and custom roles, OpenBot's model)
 //   Admins:                  GET /api/team, POST /api/team/invites, DELETE /api/team/invites/:id,
 //                            PATCH /api/team/users/:id, PUT /api/team/users/:id/password, DELETE /api/team/users/:id
 import type { IncomingMessage } from "node:http";
 import { createLoginLimiter, type LoginLimiter } from "../auth-limiter.mts";
 import { isAdmin, type Actor } from "../team-access.mts";
-import { OWNER_ID, TeamError, type TeamStore } from "../team-store.mts";
+import { TeamError, type TeamStore } from "../team-store.mts";
 import { createRouter, type SendFn } from "./router.mts";
 
 const NO_STORE = { "cache-control": "no-store" };
@@ -21,8 +22,7 @@ export function createTeamRoutes({
   readBody,
   requireJson,
   send,
-  botExists,
-  visibleBotSlugs,
+  botSlugs,
   onChange,
   limiter = createLoginLimiter({ freeAttempts: 6 }),
 }: {
@@ -36,9 +36,8 @@ export function createTeamRoutes({
   readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
   requireJson: (req: IncomingMessage) => void;
   send: SendFn;
-  botExists: (slug: string) => Promise<boolean>;
-  /** Slugs of the Bots this actor can see. */
-  visibleBotSlugs: (actor: Actor) => Promise<string[]>;
+  /** Every Bot's slug on this machine. */
+  botSlugs: () => Promise<string[]>;
   /** Called after any change that affects what people see (closes stale sockets, refreshes lists). */
   onChange?: (what: { userId?: string; slug?: string }) => void;
   limiter?: LoginLimiter;
@@ -119,45 +118,37 @@ export function createTeamRoutes({
     return send(res, 200, { ok: true }, NO_STORE);
   }));
 
-  /** Who owns each Bot this person can see, and whether it's shared: drives the sharing switch and badges. */
-  router.get("/api/team/bots", wrap(async ({ req, res }) => {
+  /**
+   * Access levels (OpenBot's agent-access model). An admin reads the whole set: Everyone, the custom roles,
+   * and `mine`. A member reads only `mine`: their level for each Bot they can see.
+   */
+  router.get("/api/team/access", wrap(async ({ req, res }) => {
     const actor = await requireActor(req);
-    const slugs = await visibleBotSlugs(actor);
-    const people = new Map(store.listUsers().map((user) => [user.id, user.name]));
-    const bots = Object.fromEntries(slugs.map((slug) => {
-      const access = store.botAccess(slug);
-      return [slug, { ...access, ownerName: access.ownerId === OWNER_ID ? "Owner" : people.get(access.ownerId) ?? "Someone", mine: access.ownerId === actor.id }];
-    }));
-    return send(res, 200, { bots }, NO_STORE);
+    const slugs = await botSlugs();
+    if (isAdmin(actor)) {
+      const set = store.accessSet();
+      return send(res, 200, { ...set, mine: Object.fromEntries(slugs.map((slug) => [slug, "manage"])) }, NO_STORE);
+    }
+    const levels = store.levelsFor(actor.id, slugs);
+    const mine = Object.fromEntries(Object.entries(levels).filter(([, level]) => level !== "none"));
+    return send(res, 200, { revision: store.accessSet().revision, mine }, NO_STORE);
   }));
 
-  /** Share or unshare a Bot. Its owner or an admin may; only admins may hand it to someone else. */
-  router.put(/^\/api\/team\/bots\/([a-z0-9][a-z0-9-]{0,62})$/, wrap(async ({ req, res, match }) => {
+  /** Saves the whole set with the revision it was read at; 409 when another admin saved in between. */
+  router.put("/api/team/access", wrap(async ({ req, res }) => {
     requireJson(req);
-    const actor = await requireActor(req);
-    const slug = match![1];
-    if (!(await botExists(slug))) throw new TeamError("No such Bot.", 404);
-    const current = store.botAccess(slug);
-    if (!isAdmin(actor) && current.ownerId !== actor.id) throw new TeamError("Only the Bot's owner or an admin can change who sees it.", 403);
-    const body = await readBody(req, 4096);
-    const visibility = body?.visibility === "private" || body?.visibility === "shared" ? body.visibility : undefined;
-    let ownerId: string | undefined;
-    if (typeof body?.ownerId === "string" && body.ownerId !== current.ownerId) {
-      if (!isAdmin(actor)) throw new TeamError("Only an admin can give a Bot to someone else.", 403);
-      if (body.ownerId !== OWNER_ID && !store.activeUser(body.ownerId)) throw new TeamError("No such person.", 404);
-      ownerId = body.ownerId;
-    }
-    const access = store.setBotAccess(slug, { visibility, ownerId });
-    onChange?.({ slug });
-    return send(res, 200, { access }, NO_STORE);
+    await requireAdmin(req);
+    const body = await readBody(req, 256 * 1024);
+    const set = store.saveAccess({ revision: body?.revision, everyone: body?.everyone, roles: body?.roles }, { slugs: await botSlugs() });
+    onChange?.({});
+    return send(res, 200, set, NO_STORE);
   }));
 
   // ---------- Admins ----------
 
   router.get("/api/team", wrap(async ({ req, res }) => {
     await requireAdmin(req);
-    const bots = Object.fromEntries(store.allBotAccess());
-    return send(res, 200, { users: store.listUsers(), invites: store.listInvites(), bots, canInvite: await canInvite() }, NO_STORE);
+    return send(res, 200, { users: store.listUsers(), invites: store.listInvites(), access: store.accessSet(), canInvite: await canInvite() }, NO_STORE);
   }));
 
   router.post("/api/team/invites", wrap(async ({ req, res }) => {

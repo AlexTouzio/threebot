@@ -1,19 +1,25 @@
-// Team mode access rules: who is asking (an Actor), what they may see (a View), and the decisions for
-// HTTP routes and T3 RPC requests made by members.
+// Team mode access rules: who is asking (an Actor), what they may do with each Bot (a View), and the
+// decisions for HTTP routes and T3 RPC requests made by members.
 //
-// Admins (the owner and anyone promoted) are not filtered at all. Members are default-deny: only the
-// routes and RPC tags listed here pass, and each one is checked against the Bots the member can see.
+// The model follows OpenBot's agent access: each Bot has a level for each member.
+//   none   the member doesn't see the Bot: lists, events and streams leave it out, its routes refuse.
+//   view   read its conversations, files and memory; every write is refused.
+//   chat   also send, react, stop, reset, answer its prompts and approvals, start conversations.
+//   manage also change its settings, instructions, memory and routines. Deleting a Bot stays admin-only.
+// Admins (the owner and anyone promoted) always manage and are not filtered. Members are default-deny:
+// only the routes and RPC tags listed here pass, each checked against the member's level for that Bot.
 //
-// "Private" is a boundary inside the app. Every Bot still runs as the same OS user, so a Bot told to read
-// another Bot's folder can. Isolation from the Bots themselves needs one machine (or VM) per person.
-import type { BotAccess, TeamRole, TeamStore } from "./team-store.mts";
-import { OWNER_ID } from "./team-store.mts";
+// Levels are a rule inside the app, not a wall between Bots: every Bot runs as the same OS user, so a
+// Bot with full access can read another Bot's folder. Isolation between people needs separate machines.
+import { levelRank, OWNER_ID, type AccessLevel, type TeamRole } from "./team-store.mts";
 
 export type Actor = { id: string; name: string; role: TeamRole; owner: boolean };
 
 export const OWNER_ACTOR: Actor = Object.freeze({ id: OWNER_ID, name: "Owner", role: "admin", owner: true });
 
 export const isAdmin = (actor: Actor | null | undefined) => actor?.role === "admin";
+
+const atLeast = (level: AccessLevel, need: AccessLevel) => levelRank(level) >= levelRank(need);
 
 /** The parts of a Bot the rules read. */
 export type ViewBot = {
@@ -27,16 +33,21 @@ export type ViewBot = {
 
 export type ThreadRef = { id: string; projectId?: string | null; lineage?: { rootThreadId?: string | null; parentThreadId?: string | null } | null };
 
-/** What one actor may see right now. */
+/** What one actor may do right now. */
 export interface View {
   readonly actor: Actor;
   readonly all: boolean;
+  botLevel(slug: string): AccessLevel;
   canSeeBot(slug: string): boolean;
+  canChatBot(slug: string): boolean;
   canManageBot(slug: string): boolean;
+  projectLevel(projectId: unknown): AccessLevel;
   canSeeProject(projectId: unknown): boolean;
   canManageProject(projectId: unknown): boolean;
   canSeeWorkspace(cwd: unknown): boolean;
+  threadLevel(thread: unknown): AccessLevel;
   canSeeThread(thread: unknown): boolean;
+  canChatThread(thread: unknown): boolean;
   /** Threads this connection created before the shell stream reported them. */
   grantThread(threadId: string, projectId: string | null): void;
 }
@@ -51,43 +62,37 @@ function normalizePath(value: string) {
   return value.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
-export function buildView({ actor, bots, access, threads, granted = new Map() }: {
+const ADMIN_VIEW = (actor: Actor): View => ({
+  actor, all: true,
+  botLevel: () => "manage", canSeeBot: () => true, canChatBot: () => true, canManageBot: () => true,
+  projectLevel: () => "manage", canSeeProject: () => true, canManageProject: () => true, canSeeWorkspace: () => true,
+  threadLevel: () => "manage", canSeeThread: () => true, canChatThread: () => true, grantThread: () => {},
+});
+
+/**
+ * @param levels the member's level per Bot slug (from TeamStore.levelsFor). A Bot missing here is `none`:
+ *   a Bot the gateway hasn't listed yet stays closed until the next refresh.
+ */
+export function buildView({ actor, bots, levels, threads, granted = new Map() }: {
   actor: Actor;
   bots: ViewBot[];
-  access: Map<string, BotAccess> | ((slug: string) => BotAccess);
+  levels: Record<string, AccessLevel>;
   threads: ThreadLookup;
   /** Per-connection threads created by this actor that T3 hasn't reported yet (threadId → projectId). */
   granted?: Map<string, string | null>;
 }): View {
-  if (isAdmin(actor)) {
-    return {
-      actor, all: true,
-      canSeeBot: () => true, canManageBot: () => true, canSeeProject: () => true, canManageProject: () => true,
-      canSeeWorkspace: () => true, canSeeThread: () => true, grantThread: () => {},
-    };
-  }
-  const accessOf = (slug: string): BotAccess => typeof access === "function"
-    ? access(slug)
-    : access.get(slug) ?? { slug, ownerId: OWNER_ID, visibility: "shared" };
-  const visible = new Set<string>();
-  const managed = new Set<string>();
-  for (const bot of bots) {
-    const a = accessOf(bot.slug);
-    if (a.ownerId === actor.id) { visible.add(bot.slug); managed.add(bot.slug); } else if (a.visibility === "shared") visible.add(bot.slug);
-  }
+  if (isAdmin(actor)) return ADMIN_VIEW(actor);
+  const botLevel = (slug: string): AccessLevel => levels[slug] ?? "none";
   const projectOwner = new Map<string, string>();
   const rootOwner = new Map<string, string>();
   const workspaces = new Map<string, string>();
   for (const bot of bots) {
-    if (bot.projectId) {
-      // Adopted Bots share a T3 project with whatever else lives there: the project only counts for its threads
-      // through the Bot's own roots, but listing/reading the project itself is the Bot's.
-      if (!projectOwner.has(bot.projectId)) projectOwner.set(bot.projectId, bot.slug);
-    }
+    if (bot.projectId && !projectOwner.has(bot.projectId)) projectOwner.set(bot.projectId, bot.slug);
     if (bot.mainThreadId) rootOwner.set(bot.mainThreadId, bot.slug);
     for (const id of bot.ownedThreadIds ?? []) rootOwner.set(id, bot.slug);
     if (bot.workspaceRoot) workspaces.set(normalizePath(bot.workspaceRoot), bot.slug);
   }
+  // Adopted Bots share their T3 project with whatever else lives there: only their own roots are theirs.
   const adoptedProjects = new Set(bots.filter((bot) => bot.adopted && bot.projectId).map((bot) => bot.projectId!));
 
   function threadOwner(thread: ThreadRef): string | undefined {
@@ -98,66 +103,75 @@ export function buildView({ actor, bots, access, threads, granted = new Map() }:
     return projectOwner.get(pid);
   }
 
-  const view: View = {
+  const projectLevel = (projectId: unknown): AccessLevel => {
+    const pid = str(projectId);
+    const slug = pid ? projectOwner.get(pid) : undefined;
+    return slug ? botLevel(slug) : "none";
+  };
+
+  function threadLevel(input: unknown): AccessLevel {
+    if (typeof input === "string") {
+      // A granted id only counts until T3 reports the thread: from then on its owner decides, so naming
+      // someone else's existing thread as a "new" one gains nothing.
+      const reported = threads.get(input);
+      if (!reported) {
+        if (!granted.has(input)) return "none";
+        const pid = granted.get(input);
+        return pid ? projectLevel(pid) : "chat";
+      }
+      const slug = threadOwner(reported);
+      return slug ? botLevel(slug) : "none";
+    }
+    // A thread object straight from T3 (a shell event) is fresher than the index.
+    if (input && typeof input === "object" && typeof (input as ThreadRef).id === "string") {
+      const slug = threadOwner(input as ThreadRef);
+      return slug ? botLevel(slug) : "none";
+    }
+    return "none";
+  }
+
+  return {
     actor, all: false,
-    canSeeBot: (slug) => visible.has(slug),
-    canManageBot: (slug) => managed.has(slug),
-    canSeeProject(projectId) {
-      const pid = str(projectId);
-      const slug = pid ? projectOwner.get(pid) : undefined;
-      return Boolean(slug && visible.has(slug));
-    },
-    canManageProject(projectId) {
-      const pid = str(projectId);
-      const slug = pid ? projectOwner.get(pid) : undefined;
-      return Boolean(slug && managed.has(slug));
-    },
+    botLevel,
+    canSeeBot: (slug) => atLeast(botLevel(slug), "view"),
+    canChatBot: (slug) => atLeast(botLevel(slug), "chat"),
+    canManageBot: (slug) => atLeast(botLevel(slug), "manage"),
+    projectLevel,
+    canSeeProject: (projectId) => atLeast(projectLevel(projectId), "view"),
+    canManageProject: (projectId) => atLeast(projectLevel(projectId), "manage"),
     canSeeWorkspace(cwd) {
       const dir = str(cwd);
       if (!dir) return false;
       const target = normalizePath(dir);
       for (const [root, slug] of workspaces) {
-        if ((target === root || target.startsWith(root + "/")) && visible.has(slug)) return true;
+        if ((target === root || target.startsWith(root + "/")) && atLeast(botLevel(slug), "view")) return true;
       }
       return false;
     },
-    canSeeThread(input) {
-      if (typeof input === "string") {
-        // A granted id only counts until T3 reports the thread: from then on its owner decides, so naming
-        // someone else's existing thread as a "new" one gains nothing.
-        const reported = threads.get(input);
-        if (!reported) return granted.has(input);
-        const slug = threadOwner(reported);
-        return Boolean(slug && visible.has(slug));
-      }
-      // A thread object straight from T3 (a shell event) is fresher than the index.
-      if (input && typeof input === "object" && typeof (input as ThreadRef).id === "string") {
-        const slug = threadOwner(input as ThreadRef);
-        return Boolean(slug && visible.has(slug));
-      }
-      return false;
-    },
+    threadLevel,
+    canSeeThread: (thread) => atLeast(threadLevel(thread), "view"),
+    canChatThread: (thread) => atLeast(threadLevel(thread), "chat"),
     grantThread(threadId, projectId) {
       if (threads.get(threadId)) return;
       if (granted.size > 5000) granted.clear();
       granted.set(threadId, projectId);
     },
   };
-  return view;
 }
 
 // ---------- HTTP rules for members ----------
 
 export type RestRule =
   | { kind: "allow" }
-  | { kind: "deny" }
+  | { kind: "deny"; reason?: string }
   | { kind: "list-bots" }
   | { kind: "create-bot" }
-  | { kind: "bot"; slug: string; manage: boolean }
-  | { kind: "bot-body"; manage: boolean }
-  | { kind: "thread"; threadId: string }
-  | { kind: "thread-body" }
+  | { kind: "bot"; slug: string; need: AccessLevel }
+  | { kind: "bot-body"; need: AccessLevel }
+  | { kind: "thread"; threadId: string; need: AccessLevel }
+  | { kind: "thread-body"; need: AccessLevel }
   | { kind: "thread-previews" }
+  | { kind: "room-members" }
   | { kind: "events" }
   | { kind: "t3-http"; path: string };
 
@@ -180,7 +194,11 @@ const allowExact = new Map<string, Set<string>>([
   ["/api/push/badge.png", new Set(["GET"])],
   ["/api/push/test", new Set(["POST"])],
   ["/api/bot-identities", new Set(["GET"])],
+  // Rooms (group chats) are open to every member, as OpenBot's channels are. Adding a Bot checks chat.
+  ["/api/rooms", new Set(["GET"])],
 ]);
+
+const ADMIN_ONLY = "Only an admin can do that.";
 
 /** What a member's request to `path` needs. Anything not listed is admin-only. */
 export function memberRestRule(method: string, path: string, url: URL): RestRule {
@@ -190,28 +208,37 @@ export function memberRestRule(method: string, path: string, url: URL): RestRule
   if (path === "/api/bots" && m === "GET") return { kind: "list-bots" };
   if (path === "/api/bots" && m === "POST") return { kind: "create-bot" };
   if ((path === "/api/memory" || path === "/api/instructions") && m === "GET") {
-    return { kind: "bot", slug: url.searchParams.get("slug") ?? "", manage: false };
+    return { kind: "bot", slug: url.searchParams.get("slug") ?? "", need: "view" };
   }
-  if ((path === "/api/memory" || path === "/api/instructions") && m === "PUT") return { kind: "bot-body", manage: true };
+  if ((path === "/api/memory" || path === "/api/instructions") && m === "PUT") return { kind: "bot-body", need: "manage" };
   let match: RegExpExecArray | null;
   if ((match = new RegExp(`^/api/bots/${SLUG}/(avatar(?:/[a-f0-9]{64})?\\.png|badge\\.png|budget)$`).exec(path)) && m === "GET") {
-    return { kind: "bot", slug: match[1], manage: false };
+    return { kind: "bot", slug: match[1], need: "view" };
   }
   if ((match = new RegExp(`^/api/bots/${SLUG}/memory/notes(?:/[^/]+)?$`).exec(path)) && m === "GET") {
-    return { kind: "bot", slug: match[1], manage: false };
+    return { kind: "bot", slug: match[1], need: "view" };
   }
   if ((match = new RegExp(`^/api/bots/${SLUG}$`).exec(path))) {
-    if (m === "GET") return { kind: "bot", slug: match[1], manage: false };
-    if (m === "PUT" || m === "DELETE") return { kind: "bot", slug: match[1], manage: true };
+    if (m === "GET") return { kind: "bot", slug: match[1], need: "view" };
+    if (m === "PUT") return { kind: "bot", slug: match[1], need: "manage" };
+    if (m === "DELETE") return { kind: "deny", reason: "Only an admin can delete a Bot." };
   }
-  if (path === "/api/thread-meta" && m === "GET") return { kind: "thread", threadId: url.searchParams.get("thread") ?? "" };
-  if ((path === "/api/thread-meta/reactions" || path === "/api/thread-meta/voice-calls") && m === "POST") return { kind: "thread-body" };
+  if (path === "/api/thread-meta" && m === "GET") return { kind: "thread", threadId: url.searchParams.get("thread") ?? "", need: "view" };
+  if ((path === "/api/thread-meta/reactions" || path === "/api/thread-meta/voice-calls") && m === "POST") return { kind: "thread-body", need: "chat" };
   if (path === "/api/thread-previews" && m === "POST") return { kind: "thread-previews" };
   if ((match = /^\/api\/t3\/threads\/([^/]+)\/(snooze|tags)$/.exec(path)) && (m === "POST" || m === "PUT")) {
-    return { kind: "thread", threadId: decodeURIComponent(match[1]) };
+    try { return { kind: "thread", threadId: decodeURIComponent(match[1]), need: "chat" }; } catch { return { kind: "deny" }; }
   }
+  // Rooms: create and change membership need chat on every Bot named; delete stays with admins.
+  if (path === "/api/rooms" && m === "POST") return { kind: "room-members" };
+  if ((match = /^\/api\/rooms\/([^/]+)$/.exec(path))) {
+    if (m === "GET") return { kind: "allow" };
+    if (m === "PATCH") return { kind: "room-members" };
+    if (m === "DELETE") return { kind: "deny", reason: "Only an admin can delete a room." };
+  }
+  if (/^\/api\/rooms\/[^/]+\/(messages|stop|reset)$/.test(path) && m === "POST") return { kind: "allow" };
   if (path.startsWith("/t3/")) return { kind: "t3-http", path };
-  return { kind: "deny" };
+  return { kind: "deny", reason: ADMIN_ONLY };
 }
 
 /** T3 HTTP paths (behind /t3/, this machine only) a member may use. The chat socket is filtered separately. */
@@ -222,9 +249,10 @@ export function memberT3HttpRule(method: string, t3Path: string): { allow: true 
     try { return { thread: decodeURIComponent(history[1]) }; } catch { return { allow: false }; }
   }
   if (m !== "GET" && m !== "HEAD") {
-    // Attachment uploads go to a URL the RPC filter only issues for visible threads.
+    // Attachment uploads go to a URL the RPC filter only issues for threads the member can chat in.
     return m === "PUT" && /^\/(api\/)?attachments\/uploads\/[A-Za-z0-9_-]{8,}/.test(t3Path) ? { allow: true } : { allow: false };
   }
+  // Like OpenBot (a known limit there too), an attachment URL isn't checked against its Bot; its id is random.
   const ok = /^\/(\.well-known\/t3\/environment|api\/environment)$/.test(t3Path)
     || /^\/(api\/)?(assets|attachments)\/[A-Za-z0-9_.\-/%]+$/.test(t3Path)
     || t3Path === "/api/usage-limits";
@@ -274,22 +302,30 @@ export type RpcDecision =
   | { allow: true; filter?: RpcFilter; rewrite?: unknown; grant?: { threadId: string; projectId: string | null } }
   | { allow: false; reason: string };
 
+/** Where a routine runs: its thread or its project. */
+export type TaskScope = { threadId: string | null; projectId: string | null };
+
 // Server-wide reads with nothing per-Bot in them. Anything listing threads or machines is filtered or denied.
 const allowAll = new Set([
   "server.getConfig", "subscribeServerConfig", "subscribeDeviceState", "server.setHtmlPreviewTheme",
 ]);
 
-const threadScoped = new Set([
+/** Reading a conversation: view. */
+const threadReads = new Set([
   "orchestration.subscribeThread", "orchestration.getThreadProjection", "orchestration.getTurnDiff",
-  "orchestration.getThreadFamily", "orchestration.searchThread", "orchestration.forceStopThread",
-  "threadHandoff.options", "threadHandoff.start", "threadHandoff.cancel", "peerLinks.subscribeThread",
-  "preview.list", "preview.open", "preview.close", "secrets.answerRequest", "agentFeedback.answerRequest",
-  "peerLinks.answerRequest",
+  "orchestration.getThreadFamily", "orchestration.searchThread", "peerLinks.subscribeThread", "preview.list",
 ]);
 
-const workspaceScoped = new Set(["projects.listEntries", "projects.searchEntries", "projects.readFile"]);
+/** Acting in a conversation: chat. */
+const threadWrites = new Set([
+  "orchestration.forceStopThread", "threadHandoff.options", "threadHandoff.start", "threadHandoff.cancel",
+  "preview.open", "preview.close", "secrets.answerRequest", "agentFeedback.answerRequest", "peerLinks.answerRequest",
+]);
 
-const memberCommands = new Set([
+const workspaceReads = new Set(["projects.listEntries", "projects.searchEntries", "projects.readFile"]);
+
+/** Commands a member may send with chat access to the conversation's Bot. */
+const chatCommands = new Set([
   "message.dispatch", "thread.create", "thread.launch", "thread.stop", "thread.delete", "thread.archive",
   "thread.fork", "thread.visit", "thread.settle", "thread.group.set", "thread.tags.set", "thread.snooze.set",
   "subagent.stop", "queue.resume", "queued-run.cancel", "queued-run.start", "queued-run.edit",
@@ -297,6 +333,16 @@ const memberCommands = new Set([
 ]);
 
 const deny = (reason: string): RpcDecision => ({ allow: false, reason });
+const NOT_SHARED = "That Bot isn't shared with you.";
+const VIEW_ONLY = "You can read this Bot but not write to it.";
+const MANAGE_ONLY = "Only someone who manages this Bot can change that.";
+
+/** Refusal for a level below `need`: hidden Bots read as unknown, visible ones say why. */
+function below(level: AccessLevel, need: AccessLevel): RpcDecision | null {
+  if (atLeast(level, need)) return null;
+  if (level === "none") return deny(NOT_SHARED);
+  return deny(need === "manage" ? MANAGE_ONLY : VIEW_ONLY);
+}
 
 /** Prefixes a member's chat message with their name, so the Bot and teammates know who wrote it. */
 export function attributeText(text: unknown, actor: Actor): unknown {
@@ -305,57 +351,70 @@ export function attributeText(text: unknown, actor: Actor): unknown {
   return text.startsWith(tag) ? text : `${tag} ${text}`;
 }
 
-export function memberRpcDecision(tag: string, payload: any, view: View, opts: { knownTask?: (id: string) => boolean } = {}): RpcDecision {
+export function memberRpcDecision(tag: string, payload: any, view: View, opts: { knownTask?: (id: string) => TaskScope | undefined } = {}): RpcDecision {
   if (view.all) return { allow: true };
   const p = payload && typeof payload === "object" ? payload : {};
   if (allowAll.has(tag)) return { allow: true };
   if (tag === "orchestration.subscribeShell" || tag === "orchestration.getArchivedShellSnapshot") return { allow: true, filter: "shell" };
   if (tag === "orchestration.searchThreads" || tag === "orchestration.getOlderSettledThreads") return { allow: true, filter: "thread-list" };
-  if (threadScoped.has(tag)) {
-    return view.canSeeThread(str(p.threadId)) ? { allow: true } : deny("That conversation isn't shared with you.");
-  }
-  if (workspaceScoped.has(tag)) {
-    return view.canSeeWorkspace(p.cwd) ? { allow: true } : deny("That Bot isn't shared with you.");
-  }
+  if (threadReads.has(tag)) return below(view.threadLevel(str(p.threadId)), "view") ?? { allow: true };
+  if (threadWrites.has(tag)) return below(view.threadLevel(str(p.threadId)), "chat") ?? { allow: true };
+  if (workspaceReads.has(tag)) return view.canSeeWorkspace(p.cwd) ? { allow: true } : deny(NOT_SHARED);
   if (tag === "assets.createUrl" || tag === "attachments.createUploadUrl") {
+    const need: AccessLevel = tag === "assets.createUrl" ? "view" : "chat";
     const resource = p.resource && typeof p.resource === "object" ? p.resource : p;
-    if (str(resource.threadId)) return view.canSeeThread(resource.threadId) ? { allow: true } : deny("That conversation isn't shared with you.");
-    if (str(resource.projectId)) return view.canSeeProject(resource.projectId) ? { allow: true } : deny("That Bot isn't shared with you.");
-    if (str(resource.cwd)) return view.canSeeWorkspace(resource.cwd) ? { allow: true } : deny("That Bot isn't shared with you.");
+    if (str(resource.threadId)) return below(view.threadLevel(resource.threadId), need) ?? { allow: true };
+    if (str(resource.projectId)) return below(view.projectLevel(resource.projectId), need) ?? { allow: true };
+    if (str(resource.cwd) && need === "view") return view.canSeeWorkspace(resource.cwd) ? { allow: true } : deny(NOT_SHARED);
     return deny("Members can only open files from their Bots.");
   }
   if (tag === "orchestration.launchThread") {
-    if (!view.canSeeProject(p.projectId)) return deny("That Bot isn't shared with you.");
+    const refused = below(view.projectLevel(p.projectId), "chat");
+    if (refused) return refused;
     const threadId = str(p.threadId);
     return { allow: true, ...(threadId ? { grant: { threadId, projectId: str(p.projectId) } } : {}) };
   }
   if (tag === "orchestration.dispatchCommand") return memberCommandDecision(p, view);
   if (tag === "projects.mutate") {
-    if (p.type === "project.update" && view.canManageProject(p.projectId)) {
-      // Members may rename or re-model Bots they own; archiving the project stays with admins.
-      return "archived" in p ? deny("Only an admin can archive a Bot.") : { allow: true };
+    if (p.type === "project.update") {
+      if ("archived" in p) return deny("Only an admin can archive a Bot.");
+      return below(view.projectLevel(p.projectId), "manage") ?? { allow: true };
     }
-    return deny("Only an admin can change projects.");
+    return deny(ADMIN_ONLY);
   }
+  // Routines are Bot settings: listing needs view, any change (or running one now) needs manage.
   if (tag === "scheduledTasks.subscribe") return { allow: true, filter: "tasks" };
   if (tag === "scheduledTasks.upsert") {
     const id = str(p.id);
-    if (id && !opts.knownTask?.(id)) return deny("That routine isn't shared with you.");
-    const scopedOk = str(p.threadId) ? view.canSeeThread(p.threadId) : str(p.projectId) ? view.canSeeProject(p.projectId) : false;
-    return scopedOk ? { allow: true, filter: "task-result" } : deny("Routines must belong to one of your Bots.");
+    if (id) {
+      const scope = opts.knownTask?.(id);
+      if (!scope) return deny(NOT_SHARED);
+      const refused = below(scopeLevel(scope, view), "manage");
+      if (refused) return refused;
+    }
+    const target: TaskScope = { threadId: str(p.threadId), projectId: str(p.projectId) };
+    if (!target.threadId && !target.projectId) return deny("Routines must belong to a Bot.");
+    return below(scopeLevel(target, view), "manage") ?? { allow: true, filter: "task-result" };
   }
   if (tag.startsWith("scheduledTasks.")) {
     const id = str(p.id);
-    return id && opts.knownTask?.(id) ? { allow: true } : deny("That routine isn't shared with you.");
+    const scope = id ? opts.knownTask?.(id) : undefined;
+    if (!scope) return deny(NOT_SHARED);
+    return below(scopeLevel(scope, view), "manage") ?? { allow: true };
   }
-  return deny("Only an admin can do that.");
+  return deny(ADMIN_ONLY);
+}
+
+function scopeLevel(scope: TaskScope, view: View): AccessLevel {
+  return scope.threadId ? view.threadLevel(scope.threadId) : view.projectLevel(scope.projectId);
 }
 
 function memberCommandDecision(command: any, view: View): RpcDecision {
   const type = str(command.type);
-  if (!type || !memberCommands.has(type)) return deny("Only an admin can do that.");
+  if (!type || !chatCommands.has(type)) return deny(ADMIN_ONLY);
   if (type === "thread.create" || type === "thread.launch") {
-    if (!view.canSeeProject(command.projectId)) return deny("That Bot isn't shared with you.");
+    const refused = below(view.projectLevel(command.projectId), "chat");
+    if (refused) return refused;
     const threadId = str(command.threadId);
     return { allow: true, ...(threadId ? { grant: { threadId, projectId: str(command.projectId) } } : {}) };
   }
@@ -363,21 +422,24 @@ function memberCommandDecision(command: any, view: View): RpcDecision {
     // Forks (side chats) name their source and the new thread; the new one belongs to the same Bot.
     const source = str(command.sourceThreadId);
     const target = str(command.targetThreadId);
-    if (!source || !target || !view.canSeeThread(source)) return deny("That conversation isn't shared with you.");
-    return { allow: true, grant: { threadId: target, projectId: null } };
+    if (!source || !target) return deny(NOT_SHARED);
+    return below(view.threadLevel(source), "chat") ?? { allow: true, grant: { threadId: target, projectId: null } };
   }
   const threadId = str(command.threadId);
-  if (!threadId || !view.canSeeThread(threadId)) return deny("That conversation isn't shared with you.");
+  const refused = below(view.threadLevel(threadId), "chat");
+  if (refused) return refused;
   if (type === "message.dispatch") return { allow: true, rewrite: { ...command, text: attributeText(command.text, view.actor) } };
   return { allow: true };
 }
 
-/** Values of a `scheduledTasks.subscribe` chunk with only the routines of visible Bots. Reports their ids. */
-export function filterTasksValue(value: any, view: View, seen: (id: string) => void): any {
+/** Values of a `scheduledTasks.subscribe` chunk with only the routines of visible Bots. Reports their scope. */
+export function filterTasksValue(value: any, view: View, seen: (id: string, scope: TaskScope) => void): any {
   if (view.all || !value || typeof value !== "object" || !Array.isArray(value.tasks)) return value;
   const tasks = value.tasks.filter((task: any) => {
-    const ok = task && typeof task === "object" && (str(task.threadId) ? view.canSeeThread(task.threadId) : view.canSeeProject(task.projectId));
-    if (ok && typeof task.id === "string") seen(task.id);
+    if (!task || typeof task !== "object") return false;
+    const scope: TaskScope = { threadId: str(task.threadId), projectId: str(task.projectId) };
+    const ok = atLeast(scopeLevel(scope, view), "view");
+    if (ok && typeof task.id === "string") seen(task.id, scope);
     return ok;
   });
   return { ...value, tasks };
@@ -415,8 +477,8 @@ export function createThreadIndex(): ThreadLookup & { apply(event: any): void; s
     apply(event) {
       if (!event || typeof event !== "object") return;
       if (event.kind === "snapshot" && Array.isArray(event.snapshot?.threads)) {
-        // Project-only enrichment snapshots carry no roster; only full ones add threads (never remove: a
-        // stale entry only keeps a thread with the Bot it already belonged to).
+        // Project-only enrichment snapshots carry no roster; full ones add threads (never remove: a stale
+        // entry only keeps a thread with the Bot it already belonged to).
         for (const thread of event.snapshot.threads) put(thread);
         return;
       }
@@ -424,14 +486,4 @@ export function createThreadIndex(): ThreadLookup & { apply(event: any): void; s
       if (event.kind === "thread.removed" && typeof event.threadId === "string") threads.delete(event.threadId);
     },
   };
-}
-
-/** Store-backed helper: the bot slugs one actor can see, for routes that only need slugs. */
-export function visibleSlugs(store: Pick<TeamStore, "allBotAccess">, actor: Actor, slugs: string[]): string[] {
-  if (isAdmin(actor)) return slugs;
-  const access = store.allBotAccess();
-  return slugs.filter((slug) => {
-    const a = access.get(slug);
-    return !a || a.visibility === "shared" || a.ownerId === actor.id;
-  });
 }

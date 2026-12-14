@@ -1,4 +1,9 @@
-// Team mode storage: people who sign in to this Threebot, one-time invites, and who can see which Bot.
+// Team mode storage: people who sign in to this Threebot, one-time invites, and access roles.
+//
+// Access follows OpenBot's model: each Bot has a level for every member (none, view, chat, manage). The
+// Everyone role holds a level per Bot (manage for a Bot it doesn't list, so a new Bot is open to the team
+// until an admin closes it). Custom roles hold a level per Bot (none for a Bot they don't list) and their
+// members. A member gets the highest level of Everyone and of each role that names them; admins always manage.
 //
 // Kept in its own SQLite file (team.db beside the app data) so the fork's team tables never collide with
 // upstream migrations in threebot.db. With no member rows the gateway behaves exactly as before: the app
@@ -9,7 +14,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export type TeamRole = "admin" | "member";
-export type BotVisibility = "shared" | "private";
+export type AccessLevel = "none" | "view" | "chat" | "manage";
+export const ACCESS_LEVELS: readonly AccessLevel[] = ["none", "view", "chat", "manage"];
+export const levelRank = (level: AccessLevel) => ACCESS_LEVELS.indexOf(level);
+export const isLevel = (value: unknown): value is AccessLevel => typeof value === "string" && (ACCESS_LEVELS as readonly string[]).includes(value);
 
 /** The built-in owner: whoever signs in with the app password or another owner-level method. */
 export const OWNER_ID = "owner";
@@ -34,7 +42,11 @@ export type TeamInvite = {
   usedBy: string | null;
 };
 
-export type BotAccess = { slug: string; ownerId: string; visibility: BotVisibility };
+export type AccessRole = { id: string; name: string; agents: Record<string, AccessLevel>; memberIds: string[] };
+/** The whole access set. `everyone` lists only Bots with a level other than the default manage. */
+export type AccessSet = { revision: number; everyone: Record<string, AccessLevel>; roles: AccessRole[] };
+export const ROLE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_ROLES = 100;
 
 export const INVITE_TTL_MS = 7 * 24 * 3600 * 1000;
 export const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/;
@@ -117,6 +129,7 @@ export function createTeamStore(dbPath: string, { now = () => Date.now() }: { no
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
+    PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS team_users (
       id TEXT PRIMARY KEY,
       username TEXT NOT NULL UNIQUE,
@@ -137,10 +150,29 @@ export function createTeamStore(dbPath: string, { now = () => Date.now() }: { no
       used_at TEXT,
       used_by TEXT
     );
-    CREATE TABLE IF NOT EXISTS team_bot_access (
+    CREATE TABLE IF NOT EXISTS team_everyone_levels (
       slug TEXT PRIMARY KEY,
-      owner_id TEXT NOT NULL,
-      visibility TEXT NOT NULL CHECK (visibility IN ('shared', 'private'))
+      level TEXT NOT NULL CHECK (level IN ('none', 'view', 'chat', 'manage'))
+    );
+    CREATE TABLE IF NOT EXISTS team_roles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      position INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS team_role_levels (
+      role_id TEXT NOT NULL REFERENCES team_roles(id) ON DELETE CASCADE,
+      slug TEXT NOT NULL,
+      level TEXT NOT NULL CHECK (level IN ('none', 'view', 'chat', 'manage')),
+      PRIMARY KEY (role_id, slug)
+    );
+    CREATE TABLE IF NOT EXISTS team_role_members (
+      role_id TEXT NOT NULL REFERENCES team_roles(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      PRIMARY KEY (role_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS team_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
     );
   `);
 
@@ -256,11 +288,12 @@ export function createTeamStore(dbPath: string, { now = () => Date.now() }: { no
     changed();
   }
 
-  /** Removes a person. Their private Bots pass to the owner, still private, so nothing is exposed to the team. */
+  /** Removes a person and takes them out of every role. */
   function removeUser(id: string): boolean {
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("UPDATE team_bot_access SET owner_id = ? WHERE owner_id = ?").run(OWNER_ID, id);
+      db.prepare("DELETE FROM team_role_members WHERE user_id = ?").run(id);
+      bumpRevision();
       const result = db.prepare("DELETE FROM team_users WHERE id = ?").run(id);
       db.exec("COMMIT");
       changed();
@@ -271,36 +304,111 @@ export function createTeamStore(dbPath: string, { now = () => Date.now() }: { no
     }
   }
 
-  // ---------- Bot access ----------
+  // ---------- Access roles (OpenBot's agent-access model) ----------
 
-  /** Bots without a row predate team mode (or were made by the owner) and are shared with everyone. */
-  function botAccess(slug: string): BotAccess {
-    const row = db.prepare("SELECT slug, owner_id, visibility FROM team_bot_access WHERE slug = ?").get(slug) as { slug: string; owner_id: string; visibility: string } | undefined;
-    return row
-      ? { slug: row.slug, ownerId: row.owner_id, visibility: row.visibility === "private" ? "private" : "shared" }
-      : { slug, ownerId: OWNER_ID, visibility: "shared" };
+  function revision(): number {
+    const row = db.prepare("SELECT value FROM team_meta WHERE key = 'access_revision'").get() as { value: string } | undefined;
+    return row ? Number(row.value) || 0 : 0;
   }
 
-  function allBotAccess(): Map<string, BotAccess> {
-    const rows = db.prepare("SELECT slug, owner_id, visibility FROM team_bot_access").all() as Array<{ slug: string; owner_id: string; visibility: string }>;
-    return new Map(rows.map((row) => [row.slug, { slug: row.slug, ownerId: row.owner_id, visibility: row.visibility === "private" ? "private" : "shared" }]));
+  function bumpRevision() {
+    db.prepare("INSERT INTO team_meta (key, value) VALUES ('access_revision', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1").run();
   }
 
-  function setBotAccess(slug: string, access: { ownerId?: string; visibility?: BotVisibility }): BotAccess {
-    const current = botAccess(slug);
-    const next: BotAccess = {
-      slug,
-      ownerId: access.ownerId ?? current.ownerId,
-      visibility: access.visibility === "private" || access.visibility === "shared" ? access.visibility : current.visibility,
+  /** The whole set, as admins read and save it. */
+  function accessSet(): AccessSet {
+    const everyone: Record<string, AccessLevel> = {};
+    for (const row of db.prepare("SELECT slug, level FROM team_everyone_levels").all() as Array<{ slug: string; level: AccessLevel }>) everyone[row.slug] = row.level;
+    const roles = (db.prepare("SELECT id, name FROM team_roles ORDER BY position, name").all() as Array<{ id: string; name: string }>).map((role) => ({
+      id: role.id,
+      name: role.name,
+      agents: Object.fromEntries((db.prepare("SELECT slug, level FROM team_role_levels WHERE role_id = ?").all(role.id) as Array<{ slug: string; level: AccessLevel }>).map((r) => [r.slug, r.level])),
+      memberIds: (db.prepare("SELECT user_id FROM team_role_members WHERE role_id = ? ORDER BY user_id").all(role.id) as Array<{ user_id: string }>).map((r) => r.user_id),
+    }));
+    return { revision: revision(), everyone, roles };
+  }
+
+  /**
+   * One person's level for each Bot in `slugs`: the highest of Everyone (manage when unlisted) and of each
+   * role that names them (none when unlisted). Admins are not asked here; they always manage.
+   */
+  function levelsFor(userId: string, slugs: string[]): Record<string, AccessLevel> {
+    const set = accessSet();
+    const mine = set.roles.filter((role) => role.memberIds.includes(userId));
+    const out: Record<string, AccessLevel> = {};
+    for (const slug of slugs) {
+      let best: AccessLevel = set.everyone[slug] ?? "manage";
+      for (const role of mine) {
+        const level = role.agents[slug] ?? "none";
+        if (levelRank(level) > levelRank(best)) best = level;
+      }
+      out[slug] = best;
+    }
+    return out;
+  }
+
+  /**
+   * Saves the whole set when `expected` is still the current revision (409 otherwise). Levels of Bots the
+   * saving admin can't see are kept as they were; levels of Bots that no longer exist are dropped.
+   */
+  function saveAccess(input: { revision: unknown; everyone: unknown; roles: unknown }, { slugs }: { slugs: string[] }): AccessSet {
+    if (input.revision !== revision()) throw new TeamError("Someone else changed the roles. Reload and try again.", 409, "access_conflict");
+    const known = new Set(slugs);
+    const levels = (value: unknown, what: string): Record<string, AccessLevel> => {
+      if (value == null) return {};
+      if (typeof value !== "object" || Array.isArray(value)) throw new TeamError(`Invalid ${what}.`);
+      const out: Record<string, AccessLevel> = {};
+      for (const [slug, level] of Object.entries(value)) {
+        if (!isLevel(level)) throw new TeamError(`Invalid level for ${slug}.`);
+        if (known.has(slug)) out[slug] = level;
+      }
+      return out;
     };
-    db.prepare("INSERT INTO team_bot_access (slug, owner_id, visibility) VALUES (?, ?, ?) ON CONFLICT(slug) DO UPDATE SET owner_id = excluded.owner_id, visibility = excluded.visibility")
-      .run(next.slug, next.ownerId, next.visibility);
+    const everyone = levels(input.everyone, "Everyone levels");
+    if (!Array.isArray(input.roles) || input.roles.length > MAX_ROLES) throw new TeamError("Invalid roles.");
+    const users = new Set(listUsers().map((user) => user.id));
+    const seen = new Set<string>();
+    const roles = input.roles.map((raw: any) => {
+      const id = typeof raw?.id === "string" && ROLE_ID_RE.test(raw.id) ? raw.id : randomUUID();
+      if (seen.has(id)) throw new TeamError("Two roles have the same id.");
+      seen.add(id);
+      const name = cleanName(raw?.name, "");
+      if (!name) throw new TeamError("Every role needs a name.");
+      const memberIds: string[] = Array.isArray(raw?.memberIds)
+        ? [...new Set<string>(raw.memberIds.filter((m: unknown): m is string => typeof m === "string" && users.has(m)))]
+        : [];
+      return { id, name, agents: levels(raw?.agents, "role levels"), memberIds };
+    });
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      // Bots outside the saving admin's list keep their rows (none today: admins see every Bot).
+      db.prepare("DELETE FROM team_everyone_levels").run();
+      for (const [slug, level] of Object.entries(everyone)) {
+        if (level !== "manage") db.prepare("INSERT INTO team_everyone_levels (slug, level) VALUES (?, ?)").run(slug, level);
+      }
+      db.prepare("DELETE FROM team_roles").run();
+      roles.forEach((role, position) => {
+        db.prepare("INSERT INTO team_roles (id, name, position) VALUES (?, ?, ?)").run(role.id, role.name, position);
+        for (const [slug, level] of Object.entries(role.agents)) {
+          if (level !== "none") db.prepare("INSERT INTO team_role_levels (role_id, slug, level) VALUES (?, ?, ?)").run(role.id, slug, level);
+        }
+        for (const userId of role.memberIds) db.prepare("INSERT INTO team_role_members (role_id, user_id) VALUES (?, ?)").run(role.id, userId);
+      });
+      bumpRevision();
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
     changed();
-    return next;
+    return accessSet();
   }
 
+  /** A deleted Bot loses its levels, so a new Bot that reuses the name starts open, like any new Bot. */
   function forgetBot(slug: string) {
-    db.prepare("DELETE FROM team_bot_access WHERE slug = ?").run(slug);
+    db.prepare("DELETE FROM team_everyone_levels WHERE slug = ?").run(slug);
+    db.prepare("DELETE FROM team_role_levels WHERE slug = ?").run(slug);
+    bumpRevision();
     changed();
   }
 
@@ -318,9 +426,9 @@ export function createTeamStore(dbPath: string, { now = () => Date.now() }: { no
     updateUser,
     setPassword,
     removeUser,
-    botAccess,
-    allBotAccess,
-    setBotAccess,
+    accessSet,
+    levelsFor,
+    saveAccess,
     forgetBot,
     /** Bumps on every change, so callers can cache derived views. */
     version: () => version,
