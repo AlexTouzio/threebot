@@ -23,7 +23,14 @@ export function createAuthRoutes({
   isHttps,
   limiter = createLoginLimiter({ freeAttempts: 4 }),
   getLocale,
+  memberLogin,
+  identify,
+  teamActive,
 }: {
+  /** Team mode: checks a member's username and password, returning their session value. */
+  memberLogin?: (username: string, password: unknown) => Promise<string | null>;
+  identify?: (req: IncomingMessage) => Promise<{ id: string; name: string; role: string; owner: boolean } | null>;
+  teamActive?: () => boolean;
   cookieName: string;
   makeSession: () => string;
   sign: (value: string) => string;
@@ -83,8 +90,14 @@ export function createAuthRoutes({
         { "retry-after": String(retryAfterSeconds), "cache-control": "no-store" },
       );
     }
-    const { password } = await readBody(req, 4096);
-    const ok = !(await passwordRequired()) || (await passwordMatches(password));
+    const { password, username } = await readBody(req, 4096);
+    // Team mode: a username signs in that person; without one, the app password signs in the owner.
+    const memberSession = typeof username === "string" && username.trim() && memberLogin
+      ? await memberLogin(username, password)
+      : null;
+    const ok = typeof username === "string" && username.trim()
+      ? Boolean(memberSession)
+      : !(await passwordRequired()) || (await passwordMatches(password));
     if (!ok) {
       const failure = limiter.recordFailure(key);
       console.warn(`failed login from ${ip}${device ? " (known device)" : ""}`);
@@ -98,7 +111,7 @@ export function createAuthRoutes({
     }
     limiter.recordSuccess(key);
     const secure = isHttps(req) ? "; Secure" : "";
-    const session = `${cookieName}=${makeSession()}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}${secure}`;
+    const session = `${cookieName}=${memberSession ?? makeSession()}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}${secure}`;
     return send(res, 200, { ok: true }, { "set-cookie": device ? session : [session, newDeviceCookie(secure)] });
   });
 
@@ -106,6 +119,14 @@ export function createAuthRoutes({
     const needsPassword = await passwordRequired();
     // Cloudflare's login only helps requests that came through Cloudflare; on this machine or the LAN, use the password.
     const accessLogin = hasAccess && !(needsPassword && !req.headers["cf-ray"]);
+    if (identify) {
+      const actor = await identify(req);
+      return send(res, 200, {
+        authenticated: Boolean(actor), passwordRequired: needsPassword, accessLogin,
+        team: Boolean(teamActive?.()),
+        user: actor ? { id: actor.id, name: actor.name, role: actor.role, owner: actor.owner } : null,
+      });
+    }
     return send(res, 200, { authenticated: await authed(req), passwordRequired: needsPassword, accessLogin });
   });
 

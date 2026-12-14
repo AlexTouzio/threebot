@@ -8,6 +8,7 @@ import { encodeBody, isCompressible, pickEncoding } from "./static-compression.m
 import { createPendingQueue, MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BYTES, MAX_WS_PAYLOAD, messageBytes, sendWithin } from "./ws-limits.mts";
 import type { HttpError } from "./routes/router.mts";
 import { createThrottledLog } from "./t3-transient.mts";
+import type { MemberRpcFilter } from "./team-ws.mts";
 
 // Every open chat tab reconnects while T3 restarts: one line per 30 s, not one per tab per retry.
 const upstreamErrors = createThrottledLog((line) => console.error(line), { windowMs: 30_000 });
@@ -109,15 +110,23 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD });
 /** Chats are text and shrink about 7×. Without context takeover, short messages go out as they are. */
 const chatWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD, perMessageDeflate: { serverNoContextTakeover: true, clientNoContextTakeover: true } });
 
-export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, { authed, resolveEnvironment }: {
+export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, { authed, resolveEnvironment, memberFilter }: {
   authed: (req: IncomingMessage) => Promise<boolean>;
   resolveEnvironment: (environmentId: string | null) => Promise<EnvironmentTarget>;
+  /** Team mode: a filter for a member's socket, null for admins (unfiltered). */
+  memberFilter?: (req: IncomingMessage) => Promise<MemberRpcFilter | null>;
 }) {
   let route;
   try { route = environmentPath(url.pathname); } catch { socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); return; }
   const isPreview = route.path === "/api/preview-stream/ws";
   if ((route.path !== "/ws" && !isPreview) || !(await authed(req).catch(() => false))) {
     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+    return socket.destroy();
+  }
+  const filter = memberFilter ? await memberFilter(req).catch(() => undefined) : null;
+  // A failed lookup fails closed; members only reach this machine's chat socket, never the screen stream.
+  if (filter === undefined || (filter && (isPreview || route.environmentId))) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     return socket.destroy();
   }
   let environment: EnvironmentTarget;
@@ -137,11 +146,24 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
       for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES);
     });
     client.on("message", (data, isBinary) => {
-      const msg = isBinary ? data : data.toString();
+      let msg: RawData | string = isBinary ? data : data.toString();
+      if (filter) {
+        // Members speak JSON text only; each request is checked before it can reach T3.
+        if (isBinary) return client.terminate();
+        const verdict = filter.fromClient(msg as string);
+        if (verdict.reply) sendWithin(client, verdict.reply, MAX_CLIENT_BUFFERED_BYTES);
+        if (verdict.forward === undefined) return;
+        msg = verdict.forward;
+      }
       if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, msg, MAX_UPSTREAM_BUFFERED_BYTES);
       else if (upstream.readyState === WebSocket.CONNECTING && !queue.push(msg, messageBytes(msg))) client.terminate();
     });
-    upstream.on("message", (data, isBinary) => sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES));
+    upstream.on("message", (data, isBinary) => {
+      if (!filter) return sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES);
+      if (isBinary) return;
+      const out = filter.fromUpstream(data.toString());
+      if (out !== null) sendWithin(client, out, MAX_CLIENT_BUFFERED_BYTES);
+    });
     const closeBoth = () => { try { client.close(); } catch {} try { upstream.close(); } catch {} };
     upstream.on("close", closeBoth);
     upstream.on("error", (e) => { upstreamErrors.warn(`chat:${environment.baseUrl}`, `upstream ws error ${e.message}`); closeBoth(); });

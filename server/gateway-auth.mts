@@ -17,6 +17,8 @@ import { exposureConfig, onTailnet, tailnetUserAllowed } from "./exposure.mts";
 import { createAccessStore, createRemoteAccess, createTailscale, remoteAppOrigin } from "./remote-access.mts";
 import { allowedOrigins } from "./request-origin.mts";
 import { safeEqual } from "./safe-equal.mts";
+import { OWNER_ACTOR, type Actor } from "./team-access.mts";
+import type { TeamStore } from "./team-store.mts";
 
 export { createLoginLimiter, isDirectLocalRequest, isTrustedLocalRequest, trustLocalEnabled };
 
@@ -44,6 +46,8 @@ export interface GatewayAuthOptions {
   secondaryProfile: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   onSessionRotated?: () => void;
+  /** Team mode: people who sign in with their own username. Without it, only the owner exists. */
+  team?: TeamStore;
 }
 
 export async function createGatewayAuth({
@@ -55,6 +59,7 @@ export async function createGatewayAuth({
   secondaryProfile,
   env = process.env,
   onSessionRotated,
+  team,
 }: GatewayAuthOptions) {
   const secretPath = path.join(appDir, "session-secret");
   if (!existsSync(secretPath)) await fs.writeFile(secretPath, randomBytes(32).toString("hex"), { mode: 0o600 });
@@ -70,14 +75,37 @@ export async function createGatewayAuth({
     return `${v}.${sign(v)}`;
   }
 
+  /** The owner's session: exactly `v1.<expiry>.<sig>`. Member sessions never pass here. */
   function validSession(raw: string | undefined) {
     if (!raw) return false;
-    const i = raw.lastIndexOf(".");
-    const v = raw.slice(0, i);
-    const sig = raw.slice(i + 1);
-    const expected = sign(v);
-    if (!safeEqual(sig, expected)) return false;
-    return Number(v.split(".")[1]) > Date.now();
+    const parts = raw.split(".");
+    if (parts.length !== 3 || parts[0] !== "v1") return false;
+    const v = `${parts[0]}.${parts[1]}`;
+    if (!safeEqual(parts[2], sign(v))) return false;
+    return Number(parts[1]) > Date.now();
+  }
+
+  // ---------- Team mode: member sessions ----------
+  // `m1.<expiry>.<userId>.<sig>`, signed under its own prefix so it can never be read as an owner session.
+  function makeMemberSession(userId: string) {
+    const exp = Date.now() + 30 * 24 * 3600 * 1000;
+    const v = `m1.${exp}.${userId}`;
+    return `${v}.${sign(`member.${v}`)}`;
+  }
+
+  function memberIdFromSession(raw: string | undefined): string | null {
+    if (!raw?.startsWith("m1.")) return null;
+    const parts = raw.split(".");
+    if (parts.length !== 4 || !/^[0-9a-f-]{36}$/.test(parts[2])) return null;
+    const v = parts.slice(0, 3).join(".");
+    if (!safeEqual(parts[3], sign(`member.${v}`))) return null;
+    return Number(parts[1]) > Date.now() ? parts[2] : null;
+  }
+
+  function memberActor(raw: string | undefined): Actor | null {
+    const id = team ? memberIdFromSession(raw) : null;
+    const user = id ? team!.activeUser(id) : null;
+    return user ? { id: user.id, name: user.name, role: user.role, owner: false } : null;
   }
 
   /** A new password signs everyone out: sessions from before it stop working. */
@@ -179,7 +207,7 @@ export async function createGatewayAuth({
 
   const publicPortClosed = (req: IncomingMessage) => exposure.landingOnly && !onTailnet(req, exposure);
 
-  async function authed(req: IncomingMessage) {
+  async function ownerAuthed(req: IncomingMessage) {
     // Tailscale identity is the only way in on this port, and it counts nowhere else.
     if (onTailnet(req, exposure)) return tailnetUserAllowed(req, exposure);
     // Explicit THREEBOT_TRUST_LOCAL opt-in: only unproxied direct loopback requests with a loopback Host.
@@ -191,7 +219,22 @@ export async function createGatewayAuth({
     }
     if (await passwordRequired()) return validSession(jar[COOKIE]);
     // No password: Cloudflare Access is the only way in. Without Access configured either, it's an open dev setup.
+    // With a team, an open setup would make every visitor the owner: only this machine counts then.
+    if (!verifyAccess && team?.teamActive()) return isDirectLocalRequest(req);
     return !verifyAccess;
+  }
+
+  /** Who is asking: a team member (by their session), the owner (any owner sign-in), or nobody. */
+  async function identify(req: IncomingMessage): Promise<Actor | null> {
+    if (!onTailnet(req, exposure)) {
+      const member = memberActor(cookies(req)[COOKIE]);
+      if (member) return member;
+    }
+    return (await ownerAuthed(req)) ? OWNER_ACTOR : null;
+  }
+
+  async function authed(req: IncomingMessage) {
+    return Boolean(await identify(req));
   }
 
   /** Stable non-secret identifier for the authenticated browser/user session (e.g. OAuth PKCE callback binding). */
@@ -201,7 +244,7 @@ export async function createGatewayAuth({
       return user ? `tailnet:${user}` : null;
     }
     const jar = cookies(req);
-    if (jar[COOKIE] && validSession(jar[COOKIE])) {
+    if (jar[COOKIE] && (validSession(jar[COOKIE]) || memberIdFromSession(jar[COOKIE]))) {
       return `session:${createHash("sha256").update(jar[COOKIE]).digest("hex").slice(0, 24)}`;
     }
     const accessToken = accessTokenFrom(req, jar);
@@ -218,6 +261,9 @@ export async function createGatewayAuth({
     sign,
     makeSession,
     validSession,
+    makeMemberSession,
+    identify,
+    team: team ?? null,
     sessionIdFromRequest,
     rotateSessionSecret,
     reloadSessionSecret,

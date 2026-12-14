@@ -97,6 +97,8 @@ import { createT3Adapter } from "./t3-adapter.mts";
 import { createSharedT3Streams } from "./t3-observations.mts";
 import { createProviderAuthSessions, createT3ExtendedRpc } from "./t3-extended-rpc.mts";
 import { proxyT3, upgradeT3 } from "./t3-proxy.mts";
+import { createTeam } from "./team.mts";
+import { createTeamRoutes } from "./routes/team.mts";
 import { createSharedT3Client, T3Client } from "./t3rpc.mts";
 import { createThreadLinkResolver } from "./thread-link.mts";
 import { createThreadMeta, createThreadPreviews } from "./thread-meta.mts";
@@ -254,9 +256,16 @@ const version = currentVersion();
 const selfUpdating = installedRuntime() && process.env.THREEBOT_SERVICE === "1";
 
 // ---------- auth, sync, vault, secret masking & persistence ----------
+// Team mode: people with their own sign-in, private and shared Bots. Inert until the first invite is accepted.
+const team = createTeam({
+  appDir, send, readBody, environmentPath,
+  listBots: () => botWorkspace.listBots(),
+});
+localStreams.subscribeShell(team.threads.apply);
 const auth = await createGatewayAuth({
   appDir, dataRoot, localPort: cfg.port, envPassword: cfg.password, appUrl, secondaryProfile,
   onSessionRotated: () => { void secretMasker?.refresh().catch(() => {}); },
+  team: team.store,
 });
 
 const botMcpTokenPath = path.join(path.dirname(cfg.vaultKeyFile), ".bot-mcp-token");
@@ -268,7 +277,7 @@ if (!botMcpToken) {
 }
 const mcpTokenBroker = createMcpTokenBroker();
 
-const events = createEventStream();
+const events = team.wrapEvents(createEventStream());
 const db = createDatabase(path.join(appDir, "threebot.db"));
 db.migrateFromJson(appDir);
 const recordAudit = (entry: AuditInput) => {
@@ -462,6 +471,24 @@ const authRoutes = createAuthRoutes({
   passwordRequired: auth.passwordRequired, passwordMatches: auth.passwordMatches,
   authed: auth.authed, hasAccess: auth.hasAccess, readBody, send, isHttps,
   limiter: auth.loginLimiter, getLocale: settingsStore.resolveLocale,
+  memberLogin: async (username, password) => {
+    const user = await team.store.verifyLogin(username, password);
+    return user ? auth.makeMemberSession(user.id) : null;
+  },
+  identify: auth.identify,
+  teamActive: () => team.store.teamActive(),
+});
+const teamRoutes = createTeamRoutes({
+  store: team.store, identify: auth.identify,
+  canInvite: async () => auth.hasAccess || (await auth.passwordRequired()),
+  makeMemberSession: auth.makeMemberSession, cookieName: auth.cookieName, isHttps,
+  readBody, requireJson, send,
+  botExists: async (slug) => Boolean(await botWorkspace.getBot(slug)),
+  visibleBotSlugs: async (actor) => {
+    const view = await team.viewFor(actor);
+    return (await botWorkspace.listBots()).map((bot) => bot.slug).filter((slug) => view.canSeeBot(slug));
+  },
+  onChange: () => { team.invalidateBots(); events.emit("bots", { action: "team" }); },
 });
 const webhookRoutes = createWebhookRoutes({
   webhookToken: process.env.THREEBOT_WEBHOOK_TOKEN?.trim() || undefined,
@@ -875,6 +902,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, 403, { error: "cross-site request refused" });
     }
     if (await authRoutes.handle(req, res, url)) return;
+    // Team routes check who is asking themselves: joining with an invite happens before any sign-in.
+    if (p.startsWith("/api/team")) { if (await teamRoutes.handle(req, res, url)) return; }
     if (await webhookRoutes.handle(req, res, url)) return;
     if (p === "/mcp/bot") return await handleMcpHttp(req, res, { tools: botTools, resolveAuth: botWorkspace.resolveMcpAuth, readBody });
     if (p === "/mcp/executor" || p === "/mcp/executor/") {
@@ -882,7 +911,10 @@ const server = http.createServer(async (req, res) => {
       if (await executorProxyRoutes.handle(req, res, url)) return;
     }
     if (p.startsWith("/api/") || p.startsWith("/t3/")) {
-      if (!(await auth.authed(req))) return send(res, 401, { error: "login required" });
+      const actor = await auth.identify(req);
+      if (!actor) return send(res, 401, { error: "login required" });
+      // Team members only reach what team-access.mts allows; admins pass unchanged.
+      if (await team.gate(req, res, url, actor)) return;
     }
     if (p === "/api/events" && req.method === "GET") { events.handle(req, res); return; }
     if (p.startsWith("/t3/")) {
@@ -922,7 +954,7 @@ server.on("upgrade", async (req, socket, head) => {
   }
   const url = new URL(req.url!, "http://x");
   if (url.pathname === "/api/voice/cloud/live") return voiceRoutes.liveDictationUpgrade(req, socket, head, url);
-  return upgradeT3(req, socket, head, url, { authed: auth.authed, resolveEnvironment });
+  return upgradeT3(req, socket, head, url, { authed: auth.authed, resolveEnvironment, memberFilter: (r) => team.memberFilter(r, auth.identify) });
 });
 
 // ---------- startup & shutdown ----------
