@@ -2,7 +2,7 @@ import { memo } from "react";
 import { Clock, Send } from "lucide-react";
 import { queuedSender, queuedWork, useWorkCommand, type WorkState } from "../lib/runtimeApi";
 import { useApp } from "../store";
-import { useBotsByThread } from "./Cards";
+import { useBotsByThread } from "./ChatRows";
 
 export function WorkFeedback({ action }: { action: ReturnType<typeof useWorkCommand> }) {
   if (action.state === "idle") return null;

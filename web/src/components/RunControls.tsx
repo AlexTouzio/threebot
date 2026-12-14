@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Square } from "lucide-react";
 import { forceStopThread, selectThread, useApp, watchThread } from "../store";
-import { ApprovalCard, QuestionCard, SecretCard } from "./Cards";
-import { RequestCard } from "./T3Cards";
+import { optionalView } from "./optionalView";
+import { RetryableCard } from "./ChatRows";
 import { cardState } from "../lib/t3Cards";
 import { IconButton, Pill } from "./ui";
 import { buildEntries, isActiveRun, type Entry } from "../lib/transcript";
@@ -12,6 +12,14 @@ import { useDoubleEsc } from "../lib/doubleEsc";
 import { WorkFeedback } from "./QueuedWork";
 import { threadTarget } from "../lib/t3";
 import type { Bot, ThreadShell, TurnItem } from "../lib/types";
+
+// Approval, question, secret, and T3 request cards load only when a child or pending thread has one.
+const loadCards = () => import("./Cards");
+const loadT3Cards = () => import("./T3Cards");
+const ApprovalCard = optionalView(() => loadCards().then((module) => module.ApprovalCard));
+const QuestionCard = optionalView(() => loadCards().then((module) => module.QuestionCard));
+const SecretCard = optionalView(() => loadCards().then((module) => module.SecretCard));
+const RequestCard = optionalView(() => loadT3Cards().then((module) => module.RequestCard));
 
 /** Questions and sign-in refreshes stay in the child; everything else is an approval. */
 export function asksForApproval(thread: ThreadShell) {
@@ -35,7 +43,10 @@ export function ChildApprovals({ bot, threadId }: { bot: Bot; threadId: string }
 }
 
 function ChildApproval({ bot, child }: { bot: Bot; child: ThreadShell }) {
-  useEffect(() => watchThread(child.id), [child.id]);
+  useEffect(() => {
+    void loadCards().catch(() => {});
+    return watchThread(child.id);
+  }, [child.id]);
   const data = useApp((s) => s.threadData[child.id]);
   const approvals = useMemo(() => {
     const items = Object.values(data?.items ?? {}).filter((item: TurnItem) => item.type === "approval_request");
@@ -48,25 +59,37 @@ function ChildApproval({ bot, child }: { bot: Bot; child: ThreadShell }) {
   const name = child.title || "Subagent";
   return <div aria-label={`Approval from ${name}`} className="my-1">
     <button onClick={() => selectThread(bot, child.id)} className="px-2.5 pt-1 text-left text-[12.5px] text-muted hover:underline">From {name}</button>
-    {approvals.map((entry) => <ApprovalCard key={entry.id} entry={entry} threadId={child.id} />)}
+    {approvals.map((entry) => (
+      <RetryableCard key={entry.id}>
+        {({ key, loading, failed }) => <ApprovalCard key={key} loading={loading} failed={failed} entry={entry} threadId={child.id} />}
+      </RetryableCard>
+    ))}
   </div>;
 }
 
 export function PendingThreadCards({ bot, threadId, requestId }: { bot: Bot; threadId: string; requestId: string }) {
-  useEffect(() => watchThread(threadId), [threadId]);
+  useEffect(() => {
+    void loadCards().catch(() => {});
+    void loadT3Cards().catch(() => {});
+    return watchThread(threadId);
+  }, [threadId]);
   const data = useApp((s) => s.threadData[threadId]);
   const cards = useMemo(() => {
     if (!data?.loaded || data.stale) return [];
     return buildEntries(Object.values(data.items), { bot, botsByThread: new Map(), tasks: [], requests: data.requests, threadId: threadTarget(threadId).threadId }).flatMap((entry) => {
       if (entry.kind === "secret" && entry.item.id === requestId && secretStatus(entry.item) === "pending") {
-        return [<SecretCard key={entry.id} entry={entry} threadId={threadId} />];
+        return [<RetryableCard key={entry.id}>{({ key, loading, failed }) => <SecretCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>];
       }
       // T3's link, move and feedback cards (and newer requests): the shell names them by their item id.
       if (entry.kind === "card" && entry.item.id === requestId && cardState(entry.item, entry.item.threadId === threadTarget(threadId).threadId).kind === "pending") {
-        return [<RequestCard key={entry.id} entry={entry} threadId={threadId} />];
+        return [<RetryableCard key={entry.id}>{({ key, loading, failed }) => <RequestCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>];
       }
       if ((entry.kind !== "approval" && entry.kind !== "question") || (entry.request?.id ?? entry.item.requestId) !== requestId || requestStatus(entry.item, entry.request) !== "pending") return [];
-      return [entry.kind === "approval" ? <ApprovalCard key={entry.id} entry={entry} threadId={threadId} /> : <QuestionCard key={entry.id} entry={entry} threadId={threadId} />];
+      return [
+        entry.kind === "approval"
+          ? <RetryableCard key={entry.id}>{({ key, loading, failed }) => <ApprovalCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>
+          : <RetryableCard key={entry.id}>{({ key, loading, failed }) => <QuestionCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>,
+      ];
     });
   }, [bot, data, requestId, threadId]);
   if (cards.length) return <div className="min-w-0 px-2 pb-1 [overflow-wrap:anywhere]">{cards}</div>;

@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { WandSparkles } from "lucide-react";
 import type { BotRole } from "../lib/botRoles";
 import { AvatarPlayer } from "./avatarPlayer";
-import { ObjectAvatar } from "./ObjectAvatar";
+import { optionalView } from "./optionalView";
 import { isObjectShape, legacyValidatorRevision, objectDefinition, safeDefinition, subscribeLegacyValidator } from "../lib/objectAvatars";
 import { useApp } from "../store";
 import { botColor, type AvatarState } from "../lib/character";
@@ -13,6 +13,9 @@ import "./petdex-avatar.css";
 
 export { SHAPE_NAMES, COLORS, COLOR_NAMES, botColor } from "../lib/character";
 export type { AppAvatarState, AvatarState } from "../lib/character";
+
+// The canvas/material object renderer loads on first object avatar; the body silhouette fills in until then.
+const ObjectAvatar = optionalView(() => import("./ObjectAvatar").then((module) => module.ObjectAvatar));
 
 /** Re-renders once the 0.2 avatar validator loads, so a drawing only it accepts appears. */
 export function useLegacyValidatorRevision() {
@@ -73,9 +76,15 @@ export function Avatar({
     player.current?.update({ shape: engineShape, fill: botColor(color), size, state });
   }, [engineShape, color, size, state, picture]);
 
+  const silhouette = object ? (
+    <svg viewBox="0 0 100 100" className="block size-full" aria-hidden="true">
+      <path d={object.body.path} style={{ fill: botColor(color) }} />
+    </svg>
+  ) : null;
+
   return (
     <span className={clsx("relative inline-block shrink-0", className)} style={{ width: size, height: size }} data-avatar-state={state}>
-      {petdex ? <PetdexAvatar sheet={petdex} picture={picture} state={state} size={size} still={still} /> : picture ? <img src={picture} width={size} height={size} alt="" className="size-full rounded-full object-cover" /> : object ? <ObjectAvatar key={object.id} definition={object} color={color} size={size} state={state} material={material} still={still} /> : <svg ref={svg} width={size} height={size} className="overflow-visible" aria-hidden="true" />}
+      {petdex ? <PetdexAvatar sheet={petdex} picture={picture} state={state} size={size} still={still} /> : picture ? <img src={picture} width={size} height={size} alt="" className="size-full rounded-full object-cover" /> : object ? <ObjectAvatar key={object.id} definition={object} color={color} size={size} state={state} material={material} still={still} loading={silhouette} failed={silhouette} /> : <svg ref={svg} width={size} height={size} className="overflow-visible" aria-hidden="true" />}
       {role && (
         <span
           role="img"

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MessageChannel } from "node:worker_threads";
@@ -53,11 +53,15 @@ const bundle = await buildOnce({
       export { STATS_ASKED_KEY } from ${JSON.stringify(join(src, "lib/statsReminder.ts"))};
       export { useApp } from ${JSON.stringify(join(src, "store.ts"))};` : undefined,
   }],
-  ssr: { noExternal: true }, build: { ssr: "virtual:stats-reminder", write: false },
+  ssr: { noExternal: true }, build: { ssr: "virtual:stats-reminder", write: false, rollupOptions: { output: { entryFileNames: "stats-reminder.mjs", chunkFileNames: "[name]-[hash].mjs" } } },
 });
 const directory = await mkdtemp(join(tmpdir(), "stats-reminder-test-"));
+for (const output of bundle.output) {
+  const outPath = join(directory, output.fileName);
+  await mkdir(dirname(outPath), { recursive: true });
+  await writeFile(outPath, output.type === "chunk" ? output.code : output.source);
+}
 const file = join(directory, "stats-reminder.mjs");
-await writeFile(file, entryChunk(bundle).code);
 const { createElement: h, act, createRoot, SidebarReminders, STATS_ASKED_KEY, useApp } = await import(pathToFileURL(file).href);
 after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }

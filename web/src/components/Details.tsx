@@ -4,23 +4,26 @@ import clsx from "clsx";
 import { Brain, Ellipsis, ChevronsRight, ChevronLeft, CircleUser, FileText, Library as LibraryIcon, Monitor } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botRole } from "../lib/botRoles";
-import { SkillsView } from "./SkillsView";
 import { subagentStatus, threadIdentity } from "../lib/threadFamily";
-import { IconButton, Menu, Pill } from "./ui";
+import { IconButton, Menu, Pill, Spinner } from "./ui";
 import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
-import { ComputerThumbnail } from "./Computer";
 import type { Bot } from "../lib/types";
 import { appendPrompt } from "../lib/chatDrafts";
 import { taskForBot } from "../lib/routineAlerts";
 import { AvatarDialog, DetailsOverviewTab } from "./details/DetailsOverviewTab";
 import { RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
-import { DetailsMemoryTab } from "./details/DetailsMemoryTab";
-import { DetailsInstructionsTab } from "./details/DetailsInstructionsTab";
-import { DetailsLibraryTab } from "./details/DetailsLibraryTab";
+import { optionalView } from "./optionalView";
 import { useT } from "../i18n";
 
 export { scheduleText } from "../lib/routines";
 export { AvatarDialog, RoutineDetail, RoutineRow };
+
+// Non-initial Details sub-pages and secondary tabs load on first visit instead of bloating the Details chunk.
+const SkillsView = optionalView(() => import("./SkillsView").then((module) => module.SkillsView));
+const DetailsLibraryTab = optionalView(() => import("./details/DetailsLibraryTab").then((module) => module.DetailsLibraryTab));
+const DetailsInstructionsTab = optionalView(() => import("./details/DetailsInstructionsTab").then((module) => module.DetailsInstructionsTab));
+const DetailsMemoryTab = optionalView(() => import("./details/DetailsMemoryTab").then((module) => module.DetailsMemoryTab));
+const ComputerThumbnail = optionalView(() => import("./Computer").then((module) => module.ComputerThumbnail));
 
 // Details and Library stay in reach. Other sections become tabs while selected,
 // including when opened by a keyboard shortcut or a command palette action.
@@ -45,6 +48,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
   const [showRoutines, setShowRoutines] = useState(false);
   // Skills is a page of its own, like a routine: one sub-page at a time, and nothing is fetched until it opens.
   const [showSkills, setShowSkills] = useState(false);
+  const [skillsAttempt, setSkillsAttempt] = useState(0);
   const skillsHeading = useRef<HTMLHeadingElement | null>(null);
   const desktopSkills = useRef<HTMLButtonElement | null>(null);
   const mobileSkills = useRef<HTMLButtonElement | null>(null);
@@ -182,7 +186,17 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
       {openRoutine ? (
         <RoutineDetail key={`routine-detail:${openRoutine.id}`} bot={bot} task={openRoutine} onBack={() => setRoutine(null)} onEdit={() => routineChat(`Edit your routine: ${openRoutine.title}`)} leaveRef={leaveRoutine} />
       ) : showSkills ? (
-        <div className="details-content scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-6"><SkillsView mode="bot" bot={bot} onBack={backToDetails} headingRef={skillsHeading} /></div>
+        <div className="details-content scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+          <SkillsView
+            key={skillsAttempt}
+            mode="bot"
+            bot={bot}
+            onBack={backToDetails}
+            headingRef={skillsHeading}
+            loading={<div role="status" className="grid h-24 place-items-center text-muted"><Spinner size={16} /></div>}
+            failed={<SkillsLoadError onRetry={() => setSkillsAttempt((v) => v + 1)} />}
+          />
+        </div>
       ) : (
         <div className="details-content scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-6">
           <div className={clsx("details-profile flex flex-col items-center pt-1 pb-4", (tab !== "details" || showRoutines) && "details-profile-mobile-hidden")}>
@@ -269,14 +283,35 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
                 onCreateRoutine={() => routineChat(t("bots.routines.createPrompt"))}
               />
             )}
-            {tab === "library" && <DetailsLibraryTab bot={bot} />}
-            {tab === "instructions" && <DetailsInstructionsTab bot={bot} />}
-            {tab === "computer" && <ComputerThumbnail key={bot.slug} bot={bot} />}
-            {tab === "memory" && <DetailsMemoryTab bot={bot} />}
+            {tab === "library" && <DetailsLibraryTab bot={bot} loading={<div role="status" className="grid h-20 place-items-center text-muted"><Spinner size={16} /></div>} failed={<p role="alert" className="p-4 text-[13px] text-muted">{t("chat.needsConnection")}</p>} />}
+            {tab === "instructions" && <DetailsInstructionsTab bot={bot} loading={<div role="status" className="grid h-20 place-items-center text-muted"><Spinner size={16} /></div>} failed={<p role="alert" className="p-4 text-[13px] text-muted">{t("chat.needsConnection")}</p>} />}
+            {tab === "computer" && <ComputerThumbnail key={bot.slug} bot={bot} loading={<div role="status" className="grid h-20 place-items-center text-muted"><Spinner size={16} /></div>} failed={<p role="alert" className="p-4 text-[13px] text-muted">{t("chat.needsConnection")}</p>} />}
+            {tab === "memory" && <DetailsMemoryTab bot={bot} loading={<div role="status" className="grid h-20 place-items-center text-muted"><Spinner size={16} /></div>} failed={<p role="alert" className="p-4 text-[13px] text-muted">{t("chat.needsConnection")}</p>} />}
           </div>
         </div>
       )}
       {picker && <AvatarDialog key={bot.slug} bot={bot} onClose={() => setPicker(false)} />}
     </aside>
+  );
+}
+
+function SkillsLoadError({ onRetry }: { onRetry: () => void }) {
+  const t = useT();
+  const containerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    containerRef.current?.focus({ preventScroll: true });
+  }, []);
+  return (
+    <div
+      role="alert"
+      tabIndex={-1}
+      ref={containerRef}
+      className="flex flex-col items-start gap-2 p-4 text-[13px] text-muted outline-none"
+    >
+      <p>{t("chat.needsConnection")}</p>
+      <button type="button" onClick={onRetry} className="font-medium text-fg underline underline-offset-2">
+        {t("common.tryAgain")}
+      </button>
+    </div>
   );
 }

@@ -1,19 +1,17 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Avatar } from "./components/Avatar";
 import { Chat } from "./components/Chat";
-import { RemoteThread } from "./components/RemoteThread";
 import { ComputerDock } from "./components/ComputerDock";
 import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { Sidebar } from "./components/Sidebar";
 import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
-import { Modal, Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openWork, refreshBots, saveSettings, select, setDetailsOpen, setMainBot, setSidebarCompact, updateBot, useApp, useExecutorOn, useProjectsOn, type MainBotIntent } from "./store";
+import { Pill, Spinner } from "./components/ui";
+import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, useApp, useExecutorOn, useProjectsOn } from "./store";
 import { t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone } from "./lib/firstRun";
-import { buildHtmlPreviewThemePayload, useHtmlRenderTheme } from "./lib/useHtmlRenderTheme";
 import { appBadgeCount, syncAppBadge } from "./lib/notification";
 import { threadDot } from "./lib/notificationDots";
 import { api } from "./lib/api";
@@ -33,6 +31,7 @@ import { completedReplies, hasOwnRoutine, recordValueSignals } from "./lib/value
 import type { ReleaseSummary } from "./components/ReleaseNotes";
 
 const WhatsNewDialog = optionalView(() => import("./components/WhatsNewDialog").then(module => module.WhatsNewDialog));
+const RemoteThread = lazy(() => import("./components/RemoteThread").then((module) => ({ default: module.RemoteThread })));
 const BotMap = lazy(() => import("./components/BotMap").then((module) => ({ default: module.BotMap })));
 const ComputerOverlay = lazy(() => import("./components/ComputerOverlay").then((module) => ({ default: module.ComputerOverlay })));
 const ShareDialog = lazy(() => import("./components/ShareDialog").then((module) => ({ default: module.ShareDialog })));
@@ -53,6 +52,7 @@ const ProviderSetupDialog = lazy(() => import("./components/SetupGuide").then((m
 const FirstRunWizard = lazy(() => import("./components/FirstRunWizard").then((module) => ({ default: module.FirstRunWizard })));
 const ImportWorkspaceDialog = lazy(() => import("./components/ImportWorkspaceDialog").then((module) => ({ default: module.ImportWorkspaceDialog })));
 const TemplateStoreDialog = lazy(() => import("./components/TemplateStore").then((module) => ({ default: module.TemplateStoreDialog })));
+const MainBotDialog = lazy(() => import("./components/MainBotDialog").then((module) => ({ default: module.MainBotDialog })));
 
 // Open at startup (the desktop default): fetch the column alongside the chat, not after it.
 if (useApp.getState().detailsOpen) preloadDetails();
@@ -79,7 +79,6 @@ function useTheme() {
 }
 
 function useHtmlPreviewThemeSync() {
-  const activeTheme = useHtmlRenderTheme();
   const connection = useApp((s) => s.connection);
   const supported = useApp((s) => s.runtimeFeatures.htmlPreviewTheme === true);
   const lastSentRef = useRef<string>("");
@@ -88,14 +87,27 @@ function useHtmlPreviewThemeSync() {
       if (connection !== "open") lastSentRef.current = "";
       return;
     }
-    const payload = buildHtmlPreviewThemePayload(activeTheme);
-    const key = JSON.stringify(payload);
-    if (key === lastSentRef.current) return;
-    lastSentRef.current = key;
-    void t3.call("server.setHtmlPreviewTheme", { theme: payload }).catch(() => {
-      // Graceful no-op on older T3 Code servers without htmlPreviewTheme.
-    });
-  }, [activeTheme, connection, supported]);
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void import("./lib/useHtmlRenderTheme").then(({ buildHtmlPreviewThemePayload, readActiveHtmlRenderTheme, subscribeActiveTheme }) => {
+      if (!active) return;
+      const send = () => {
+        const payload = buildHtmlPreviewThemePayload(readActiveHtmlRenderTheme());
+        const key = JSON.stringify(payload);
+        if (key === lastSentRef.current) return;
+        lastSentRef.current = key;
+        void t3.call("server.setHtmlPreviewTheme", { theme: payload }).catch(() => {
+          // Graceful no-op on older T3 Code servers without htmlPreviewTheme.
+        });
+      };
+      send();
+      unsubscribe = subscribeActiveTheme(send);
+    }).catch(() => {});
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [connection, supported]);
 }
 
 function useLocaleSync() {
@@ -524,52 +536,6 @@ function WhatsNewHost() {
       onOpenChange={setOpen}
     />
   );
-}
-
-function MainBotDialog({ intent, initialSlug }: { intent: MainBotIntent; initialSlug?: string }) {
-  const bots = useApp((s) => s.bots);
-  const main = Object.values(bots).find((bot) => bot.primary);
-  const candidates = Object.values(bots).filter((bot) => !bot.primary).sort((a, b) => a.name.localeCompare(b.name));
-  const narrow = useNarrow();
-  const [query, setQuery] = useState("");
-  const matches = candidates.filter((bot) => `${bot.name} ${bot.label}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const [choice, setChoice] = useState<string | null>(initialSlug ?? null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const close = () => { if (!busy) openDialog(null); };
-  const replace = async () => {
-    if (!choice || !bots[choice] || bots[choice].primary) return;
-    setBusy(true);
-    setError("");
-    try {
-      await setMainBot(choice);
-      if (intent.kind === "hide") await updateBot(intent.slug, { hidden: true, pinned: false });
-      openDialog(intent.kind === "delete" ? { kind: "delete-bot", slug: intent.slug } : null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Couldn't change the main Bot");
-      setBusy(false);
-    }
-  };
-  return <Modal title="Choose a primary Bot" onClose={close} className="w-[440px] max-w-full">
-    <div className="min-h-0 overflow-y-auto p-4">
-      <p className="mb-3 text-[13.5px] text-muted">{intent.kind === "replace" ? `Choose a Bot to replace ${main?.name ?? "your main Bot"}.` : `Choose another main Bot before ${intent.kind === "hide" ? "hiding" : "deleting"} ${bots[intent.slug]?.name ?? "this Bot"}.`} Your main Bot appears first with a star.</p>
-      <input autoFocus={!narrow} type="search" aria-label="Search Bots" placeholder="Search Bots" disabled={busy} value={query} onChange={(event) => setQuery(event.target.value)} className="mb-3 h-10 w-full rounded-xl border border-line bg-transparent px-3 text-[16px] outline-none focus:border-line-strong" />
-      {candidates.length ? <div role="radiogroup" aria-label="Main Bot" className="space-y-1">
-        {matches.map((bot) => <label key={bot.slug} className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 text-left focus-within:border-line-strong ${choice === bot.slug ? "border-line-strong bg-active" : "border-transparent hover:bg-hover"}`}>
-          <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={36} />
-          <span className="min-w-0 flex-1"><span className="block truncate text-[14px]">{bot.name}</span>{bot.hidden && <span className="text-[12px] text-muted">Hidden · will be shown in sidebar</span>}</span>
-          <input type="radio" name="primary-bot" value={bot.slug} checked={choice === bot.slug} disabled={busy} onChange={() => setChoice(bot.slug)} className="size-4 shrink-0 accent-[var(--fg)]" />
-        </label>)}
-        {!matches.length && <p role="status" className="py-3 text-[13.5px] text-muted">No Bots match your search.</p>}
-      </div> : <p className="text-[13.5px] text-muted">Create another Bot to choose a different main Bot.</p>}
-      {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
-    </div>
-    <div className="flex shrink-0 justify-end gap-2 border-t border-line p-3">
-      <Pill variant="soft" disabled={busy} onClick={close}>Cancel</Pill>
-      {!candidates.length && <Pill variant="soft" onClick={() => openDialog("new-bot")}>Create Bot</Pill>}
-      <Pill disabled={busy || !choice || !bots[choice] || bots[choice].primary} onClick={replace}>{busy && <Spinner />} Confirm</Pill>
-    </div>
-  </Modal>;
 }
 
 function Welcome({ onOpenWizard }: { onOpenWizard: () => void }) {

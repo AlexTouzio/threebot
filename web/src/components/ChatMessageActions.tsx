@@ -5,13 +5,16 @@ import { copyText } from "../lib/t3";
 import { markThreadUnread, toggleReaction, toast, useApp } from "../store";
 import { MOBILE_CHAT_QUERY } from "../lib/chatBehavior";
 import { sentenceAt } from "../lib/reply";
-import { EmojiPicker } from "./EmojiPicker";
+import { optionalView } from "./optionalView";
 import "./ChatMessageActions.css";
-import { QuoteSelectionSheet } from "./QuoteSelectionSheet";
 import { useDraftLauncher } from "./MessageReviews";
 import { fullTime } from "../lib/messageTime";
 import { inBackSwipeZone } from "../lib/useEdgeSwipe";
 import { useT } from "../i18n";
+
+// Full emoji picker and quote-part sheet load only when opened from the message menu.
+const EmojiPicker = optionalView(() => import("./EmojiPicker").then((module) => module.EmojiPicker));
+const QuoteSelectionSheet = optionalView(() => import("./QuoteSelectionSheet").then((module) => module.QuoteSelectionSheet));
 
 type ActionState = "idle" | "copying" | "copied" | "copy-error" | "marking-unread" | "marked-unread" | "unread-error" | "selection-error";
 const QUICK_REACTIONS = ["👍", "👎", "❤️", "😂", "🎉", "😮", "🔥", "👀", "🙏", "😢", "💯"];
