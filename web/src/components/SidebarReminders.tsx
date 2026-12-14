@@ -4,8 +4,11 @@ import { api } from "../lib/api";
 import { hasCompletedReply } from "../lib/starReminder";
 import { rememberStatsAskedHere, statsAskedHere } from "../lib/statsReminder";
 import { useStarValueReached } from "../lib/valueSignals";
+import { optionalView } from "./optionalView";
 import { StarReminder } from "./StarReminder";
-import { StatsReminder } from "./UsageStats";
+
+// Loaded only for installs that have never answered the one-time usage stats prompt.
+const StatsReminder = optionalView(() => import("./UsageStats").then((module) => module.StatsReminder));
 
 /**
  * The quiet cards at the foot of the Bot list, one at a time: the usage stats question when it was never
