@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { buildOnce, entryChunk } from "./support.mts";
 
-const src = new URL("../src/lib/", import.meta.url).pathname;
+// A file path, not URL.pathname: a checkout under C:\Users\Some Name would give `Some%20Name` (#362).
+const src = fileURLToPath(new URL("../src/lib/", import.meta.url));
 const bundle = await buildOnce({
   configFile: false,
   logLevel: "silent",
