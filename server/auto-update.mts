@@ -38,6 +38,8 @@ export interface AutoUpdateState {
   skip?: string[];
   gaveUp?: string | null;
   notice?: AutoUpdateNotice | null;
+  /** The `at` of the desktop launcher's last windows-update.json this gateway has acted on. */
+  windowsRecordAt?: string | null;
 }
 export type AutoUpdateStore = ReturnType<typeof createAutoUpdateStore>;
 /** The fields of an update check's answer (release.mts's UpdateStatus) this file reads. */

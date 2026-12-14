@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -176,6 +176,24 @@ test("an old Node gets a private, checksummed Node; threebot lands on PATH; `up`
     assert.equal(again.code, 0, again.out);
     assert.equal(nodeRequests().length, 0, "no second Node download");
     assert.equal(readFileSync(rcFile(run), "utf8"), rc, "the startup file is unchanged");
+  } else {
+    // Again on Windows: the runtime\current junction is replaced without a prompt and without
+    // deleting the version folder it points at; a stale `previous` junction is replaced too.
+    const versionDir = path.join(run.home, "runtime", "versions", VERSION);
+    const stale = path.join(run.home, "runtime", "versions", "0.0.1");
+    mkdirSync(path.join(stale, "server"), { recursive: true });
+    writeFileSync(path.join(stale, "server", "cli.mjs"), "// stale");
+    rmSync(path.join(run.home, "runtime", "current"), { force: true });
+    symlinkSync(stale, path.join(run.home, "runtime", "current"), "junction");
+    symlinkSync(stale, path.join(run.home, "runtime", "previous"), "junction");
+    requests.length = 0;
+    const again = await install({ again: run, path: [oldNodeDir()], env: quiet, args: ["-NoUp"] });
+    assert.equal(again.code, 0, again.out);
+    assert.equal(nodeRequests().length, 0, "no second Node download");
+    assert.equal(realpathSync(path.join(run.home, "runtime", "current")), realpathSync(versionDir));
+    assert.equal(realpathSync(path.join(run.home, "runtime", "previous")), realpathSync(stale));
+    assert.ok(existsSync(path.join(versionDir, ".install-complete")), "the version folder survived");
+    assert.equal(readFileSync(path.join(stale, "server", "cli.mjs"), "utf8"), "// stale", "the old version folder survived");
   }
 });
 

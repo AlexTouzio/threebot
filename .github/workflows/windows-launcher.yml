@@ -64,7 +64,8 @@ jobs:
           $setup = (Resolve-Path "dist\windows\Threebot-Setup-$version.exe").Path
           $install = Join-Path $env:LOCALAPPDATA "Programs\Threebot"
           function Install-Threebot {
-            $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru
+            $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$env:RUNNER_TEMP\setup-$(Get-Random).log" -PassThru
+            $null = $p.Handle # keeps ExitCode reliable after WaitForExit
             if (-not $p.WaitForExit(600000)) { throw "Setup didn't finish" }
             if ($p.ExitCode -ne 0) { throw "Setup failed ($($p.ExitCode))" }
           }
@@ -85,3 +86,6 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File windows\test-rollback.ps1 -InstallDir $install -Mode rollback
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content (Join-Path $env:THREEBOT_HOME "logs\update.log")
+      - name: Show the setup logs
+        if: failure()
+        run: Get-ChildItem "$env:RUNNER_TEMP\setup-*.log" | ForEach-Object { Write-Host "----- $($_.Name)"; Get-Content $_ -Tail 80 }

@@ -1080,19 +1080,43 @@ test("a Windows installer update remembers itself, so the next start reports upd
     assert.equal(state().pending.from, from);
 
     // Threebot.exe's trial failed and put 0.1.55 back: that gateway's start-up says so.
-    writeFileSync(path.join(dataRoot, WINDOWS_UPDATE_RECORD), JSON.stringify({ kind: "rolledBack", from, to, at: "2026-12-14T10:00:00Z", healthy: true }));
+    const record = (kind: string) => writeFileSync(path.join(dataRoot, WINDOWS_UPDATE_RECORD), JSON.stringify({ kind, from, to, at: new Date(Date.now() + 1000).toISOString(), healthy: true }));
+    record("rolledBack");
     const rolledBack = routes(from);
     await rolledBack.boot();
     const notice = (await rolledBack.autoUpdate.status()).notice;
     assert.equal(notice?.kind, "rolledBack");
     assert.equal(notice?.version, to);
     assert.equal(state().pending, null);
+    // Dismissed, it stays dismissed on the next start: the record was already acted on.
+    await rolledBack.autoUpdate.dismiss(notice!.at);
+    const again = routes(from);
+    await again.boot();
+    assert.equal((await again.autoUpdate.status()).notice, null);
 
-    // Next time the trial passes: the new gateway reports "Updated to".
+    // The new version's gateway got as far as "Updated to" and then failed; Threebot.exe rolled it back.
     assert.equal((await routes(from).startSelfUpdate()).started, true);
+    const halfway = routes(to);
+    await halfway.boot();
+    assert.equal((await halfway.autoUpdate.status()).notice?.kind, "updated");
+    record("rolledBack");
+    const back = routes(from);
+    await back.boot();
+    assert.equal((await back.autoUpdate.status()).notice?.kind, "rolledBack", "the launcher's later rollback wins");
+
+    // Next time the trial passes: the new gateway reports "Updated to", and the launcher's record agrees.
+    assert.equal((await routes(from).startSelfUpdate()).started, true);
+    record("updated");
     const updated = routes(to);
     await updated.boot();
     assert.equal((await updated.autoUpdate.status()).notice?.kind, "updated");
+
+    // An installer that never took over: the pending update doesn't wait for some later restart.
+    const stuck = routes(from);
+    assert.equal((await stuck.startSelfUpdate()).started, true);
+    await stuck.autoUpdate.failed(to, new Error("the installer didn't restart Threebot"));
+    assert.equal(state().pending, null);
+    assert.equal((await stuck.autoUpdate.status()).notice?.kind, "failed");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

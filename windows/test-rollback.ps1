@@ -48,6 +48,8 @@ function Stop-Gateway {
     $id = 0
     if ([int]::TryParse((Get-Content $pidFile -Raw).Trim(), [ref]$id) -and $id -gt 0) {
       Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+      # Its files stay open until it has really exited.
+      Wait-Process -Id $id -Timeout 30 -ErrorAction SilentlyContinue
     }
     Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
   }
@@ -99,6 +101,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "app\server") |
 Remove-Item (Join-Path $ThreebotHome "windows-update.json") -Force -ErrorAction SilentlyContinue
 # WaitForExit on the launcher alone: Start-Process -Wait would also wait for the gateway it leaves running.
 $launcher = Start-Process -FilePath (Join-Path $InstallDir "Threebot.exe") -ArgumentList "--background" -PassThru
+$null = $launcher.Handle # keeps ExitCode and WaitForExit reliable in every PowerShell
 if (-not $launcher.WaitForExit($TimeoutSec * 1000)) { Fail "Threebot.exe --background didn't finish" }
 
 $now = Read-AppVersion $InstallDir

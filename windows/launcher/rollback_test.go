@@ -280,14 +280,15 @@ func TestSettleUpdateWaitsForAnotherLaunchHoldingTheLock(t *testing.T) {
 	installDir, home := t.TempDir(), t.TempDir()
 	upgrade(t, installDir, "1.0.0", "1.0.1")
 	lock := filepath.Join(installDir, trialLockName)
-	if err := os.WriteFile(lock, []byte("1\n"), 0o600); err != nil {
+	// Held by a live process (this test's parent): wait for it.
+	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d\n", os.Getppid())), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	g := newFake(installDir, "1.0.1")
 	if got := settleUpdate(installDir, home, g.ops()); got != trialBusy || len(g.starts) != 0 {
 		t.Fatalf("outcome %v, starts %v", got, g.starts)
 	}
-	// A lock from a launcher that died long ago is taken over.
+	// Even a live pid stops counting after staleLockAfter (Windows reuses pids).
 	old := time.Now().Add(-2 * staleLockAfter)
 	if err := os.Chtimes(lock, old, old); err != nil {
 		t.Fatal(err)
@@ -297,9 +298,34 @@ func TestSettleUpdateWaitsForAnotherLaunchHoldingTheLock(t *testing.T) {
 	}
 }
 
+func TestATrialLockLeftByAProcessThatIsGoneIsTakenOverAtOnce(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("processAlive is Windows-only")
+	}
+	installDir, home := t.TempDir(), t.TempDir()
+	upgrade(t, installDir, "1.0.0", "1.0.1")
+	gone := exec.Command("cmd", "/c", "exit 0")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if processAlive(gone.Process.Pid) {
+		t.Skip("the pid was reused already")
+	}
+	if !processAlive(os.Getpid()) {
+		t.Fatal("this process is alive")
+	}
+	if err := os.WriteFile(filepath.Join(installDir, trialLockName), []byte(fmt.Sprintf("%d\n", gone.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newFake(installDir, "1.0.1")
+	if got := settleUpdate(installDir, home, g.ops()); got != trialPassed {
+		t.Fatalf("outcome %v", got)
+	}
+}
+
 func TestCleanupLeftoversOnlyRemovesItsOwnFolders(t *testing.T) {
 	installDir := t.TempDir()
-	for _, name := range []string{".failed-123", ".failed-abc", "app"} {
+	for _, name := range []string{".failed-123", ".failed-abc"} {
 		if err := os.MkdirAll(filepath.Join(installDir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -319,7 +345,14 @@ func TestCleanupLeftoversOnlyRemovesItsOwnFolders(t *testing.T) {
 	} else if err := os.Symlink(outside, filepath.Join(installDir, ".failed-456")); err != nil {
 		t.Fatal(err)
 	}
-	cleanupLeftovers(installDir)
+	// Without a complete install beside them nothing is touched: they may hold the only working copy,
+	// or this isn't an install folder at all (a Threebot.exe copied to the Desktop).
+	cleanupLeftovers(installDir, time.Now())
+	if !isRealDir(filepath.Join(installDir, ".failed-123")) || !isRealDir(rollbackDir(installDir)) {
+		t.Fatal("cleanup ran without a complete install")
+	}
+	writeInstall(t, installDir, "1.0.0")
+	cleanupLeftovers(installDir, time.Now())
 	for name, want := range map[string]bool{".failed-123": false, ".failed-abc": true, "app": true, rollbackDirName: false} {
 		if _, err := os.Lstat(filepath.Join(installDir, name)); (err == nil) != want {
 			t.Fatalf("%s present = %v, want %v", name, err == nil, want)
@@ -327,6 +360,79 @@ func TestCleanupLeftoversOnlyRemovesItsOwnFolders(t *testing.T) {
 	}
 	if readFile(t, filepath.Join(outside, "precious.txt")) != "keep" {
 		t.Fatal("cleanup followed a junction out of the install folder")
+	}
+}
+
+func TestABackupBeingBuiltIsLeftAloneAndTheLaunchWaits(t *testing.T) {
+	installDir, home := t.TempDir(), t.TempDir()
+	writeInstall(t, installDir, "1.0.0")
+	dir := rollbackDir(installDir)
+	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, inProgressName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newFake(installDir, "1.0.0")
+	if got := settleUpdate(installDir, home, g.ops()); got != trialBusy || !isRealDir(dir) || len(g.starts) != 0 {
+		t.Fatalf("outcome %v, starts %v, backup kept %v", got, g.starts, isRealDir(dir))
+	}
+	// An installer that died long ago: its abandoned folder is cleaned up.
+	old := time.Now().Add(-2 * inProgressFresh)
+	if err := os.Chtimes(filepath.Join(dir, inProgressName), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := settleUpdate(installDir, home, g.ops()); got != noTrial || isRealDir(dir) {
+		t.Fatalf("outcome %v, backup kept %v", got, isRealDir(dir))
+	}
+}
+
+func TestARestoreCutOffHalfwayResumes(t *testing.T) {
+	installDir, home := t.TempDir(), t.TempDir()
+	upgrade(t, installDir, "1.0.0", "1.0.1")
+	m, err := readMarker(installDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The PC shut down after the app was put back but before the runtime was.
+	dir := rollbackDir(installDir)
+	failed := filepath.Join(installDir, ".failed-1")
+	for _, step := range [][2]string{
+		{filepath.Join(installDir, "app"), filepath.Join(failed, "app")},
+		{filepath.Join(dir, "app"), filepath.Join(installDir, "app")},
+		{filepath.Join(installDir, "runtime"), filepath.Join(failed, "runtime")},
+	} {
+		if err := os.MkdirAll(filepath.Dir(step[1]), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(step[0], step[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newFake(installDir, "1.0.0")
+	if got := settleUpdate(installDir, home, g.ops()); got != trialRolled {
+		t.Fatalf("outcome %v, logs %v", got, g.logs)
+	}
+	if readVersion(filepath.Join(installDir, "app")) != "1.0.0" || verifyNode(t, installDir, m) != nil || g.running != "1.0.0" {
+		t.Fatal("the restore should have finished")
+	}
+}
+
+func verifyNode(t *testing.T, installDir string, m updateMarker) error {
+	t.Helper()
+	return matches(installDir, "runtime", m)
+}
+
+func TestALaterVersionInstalledOverAKeptBackupIsTheOneOnTrial(t *testing.T) {
+	installDir, home := t.TempDir(), t.TempDir()
+	upgrade(t, installDir, "1.0.0", "1.0.1") // 1.0.1 never got its trial...
+	writeInstall(t, installDir, "1.0.2")     // ...and 1.0.2 went over it, keeping the marker as it was
+	g := newFake(installDir, "1.0.0", "1.0.2")
+	if got := settleUpdate(installDir, home, g.ops()); got != trialPassed || g.running != "1.0.2" {
+		t.Fatalf("outcome %v, running %q, logs %v", got, g.running, g.logs)
+	}
+	if r := readRecord(t, home); r.Kind != "updated" || r.To != "1.0.2" || r.From != "1.0.0" {
+		t.Fatalf("record %+v", r)
 	}
 }
 

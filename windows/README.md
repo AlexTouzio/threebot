@@ -24,7 +24,7 @@ version proves it starts:
    `rollback\pending`: the old and new versions and the SHA-256 of the backed-up `node.exe` and
    `Threebot.exe`. A newer portable bundle does the same before it replaces the installed copy.
 2. The next `Threebot.exe` start (the installer starts it with `--background`) puts the new version on
-   trial: its gateway has 90 seconds to answer `/api/health` as that version.
+   trial: its gateway has 2 minutes to answer `/api/health` as that version.
 3. If it does, the rollback copy is deleted. If it doesn't, `Threebot.exe` stops it, checks the backup
    against `rollback\pending`, moves it back, starts it and writes `%USERPROFILE%\.threebot\windows-update.json`,
    so the app shows that the update didn't start and was rolled back. An upgrade that fails part-way

@@ -9,11 +9,17 @@
 //	node_sha256=<SHA-256 of rollback\runtime\node.exe>
 //	launcher_sha256=<SHA-256 of rollback\Threebot.exe, when there is one>
 //
-// The next launch puts the new version on trial before anything else: its gateway must answer
-// /api/health as `to` within trialTimeout. Then the backup is deleted. If it doesn't, the launcher
-// stops it, checks the backup is the one the installer recorded (version and SHA-256), moves it back,
-// starts the old gateway and writes %THREEBOT_HOME%\windows-update.json, which the gateway turns into
-// the "didn't start, rolled back" notice. Nobody is left with an install that can't start.
+// While it builds the backup it keeps rollback\.in-progress, so a launch at that moment leaves the
+// half-made backup alone.
+//
+// The next launch from the install folder puts the installed version on trial before anything else:
+// its gateway must answer /api/health as that version within trialTimeout. Then the backup is
+// discarded. If it doesn't, the launcher stops it, checks the backup is the one recorded (version and
+// SHA-256), moves it back, starts it and writes %THREEBOT_HOME%\windows-update.json, which the gateway
+// turns into the "didn't start, rolled back" notice. Nobody is left with an install that can't start.
+//
+// The SHA-256s catch a backup that was damaged or only partly written; the marker lives in the same
+// per-user folder, so they are not a defence against a program already running as that user.
 package main
 
 import (
@@ -26,21 +32,27 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
 	rollbackDirName  = "rollback"
 	pendingFileName  = "pending"
+	inProgressName   = ".in-progress"
 	trialLockName    = ".update-trial.lock"
 	updateRecordName = "windows-update.json"
-	// The same budget `threebot update` gives a new version on macOS and Linux.
-	trialTimeout = 90 * time.Second
+	// A little more than the 90 seconds `threebot update` gives a new version on macOS and Linux: the
+	// first start after an install can be slow while antivirus scans the new files.
+	trialTimeout = 2 * time.Minute
 	// How long the version put back gets to answer before the launcher reports it isn't answering either.
 	restoredTimeout = 60 * time.Second
-	// A lock older than this belongs to a launcher that died mid-trial.
-	staleLockAfter = trialTimeout + restoredTimeout + time.Minute
+	// A lock older than this, or held by a process that is gone, belongs to a launcher that died.
+	staleLockAfter = 30 * time.Minute
+	// A backup marked in progress for longer than this was abandoned by an installer that died.
+	inProgressFresh = 30 * time.Minute
 )
 
 // safeVersion is the version format releases use; anything else in a marker is refused.
@@ -103,6 +115,17 @@ func readMarker(installDir string) (updateMarker, error) {
 	return parseMarker(data)
 }
 
+func hasMarker(installDir string) bool {
+	_, err := os.Lstat(filepath.Join(rollbackDir(installDir), pendingFileName))
+	return err == nil
+}
+
+// backupInProgress reports an installer (or bundle) still building the backup.
+func backupInProgress(installDir string, now time.Time) bool {
+	info, err := os.Stat(filepath.Join(rollbackDir(installDir), inProgressName))
+	return err == nil && now.Sub(info.ModTime()) < inProgressFresh
+}
+
 func fileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -122,32 +145,59 @@ func isRealDir(path string) bool {
 	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 }
 
-// verifyBackup checks the backup is complete and is the one recorded when it was taken.
+// completeCopy reports a folder holding a runnable install: app\VERSION, the gateway and Node.
+func completeCopy(dir string) bool {
+	return safeVersion.MatchString(readVersion(filepath.Join(dir, "app"))) &&
+		fileExists(filepath.Join(dir, "app", "server", "cli.mjs")) &&
+		fileExists(filepath.Join(dir, "runtime", "node.exe"))
+}
+
+// matches reports whether the copy of one part (app, runtime or Threebot.exe) under base is the one
+// the marker recorded.
+func matches(base, name string, m updateMarker) error {
+	switch name {
+	case "app":
+		if got := readVersion(filepath.Join(base, "app")); got != m.From {
+			return fmt.Errorf("the app holds version %q, not %s", got, m.From)
+		}
+		if !fileExists(filepath.Join(base, "app", "server", "cli.mjs")) {
+			return errors.New("the app is incomplete")
+		}
+		return nil
+	case "runtime":
+		return sumMatches(filepath.Join(base, "runtime", "node.exe"), m.NodeSHA256, "Node runtime")
+	default:
+		return sumMatches(filepath.Join(base, "Threebot.exe"), m.LauncherSHA256, "launcher")
+	}
+}
+
+func sumMatches(file, want, what string) error {
+	sum, err := fileSHA256(file)
+	if err != nil {
+		return fmt.Errorf("the %s can't be read: %w", what, err)
+	}
+	if !strings.EqualFold(sum, want) {
+		return fmt.Errorf("the %s changed (SHA-256 %s, expected %s)", what, sum, want)
+	}
+	return nil
+}
+
+func backupParts(m updateMarker) []string {
+	if m.LauncherSHA256 != "" {
+		return []string{"app", "runtime", "Threebot.exe"}
+	}
+	return []string{"app", "runtime"}
+}
+
+// verifyBackup checks the whole backup is in rollback\ and is the one recorded when it was taken.
 func verifyBackup(installDir string, m updateMarker) error {
 	dir := rollbackDir(installDir)
 	if !isRealDir(dir) {
 		return errors.New("the rollback folder is missing")
 	}
-	if got := readVersion(filepath.Join(dir, "app")); got != m.From {
-		return fmt.Errorf("the backup holds version %q, not %s", got, m.From)
-	}
-	if !fileExists(filepath.Join(dir, "app", "server", "cli.mjs")) {
-		return errors.New("the backed-up app is incomplete")
-	}
-	sum, err := fileSHA256(filepath.Join(dir, "runtime", "node.exe"))
-	if err != nil {
-		return fmt.Errorf("the backed-up Node runtime can't be read: %w", err)
-	}
-	if !strings.EqualFold(sum, m.NodeSHA256) {
-		return fmt.Errorf("the backed-up Node runtime changed (SHA-256 %s, expected %s)", sum, m.NodeSHA256)
-	}
-	if m.LauncherSHA256 != "" {
-		sum, err := fileSHA256(filepath.Join(dir, "Threebot.exe"))
-		if err != nil {
-			return fmt.Errorf("the backed-up launcher can't be read: %w", err)
-		}
-		if !strings.EqualFold(sum, m.LauncherSHA256) {
-			return fmt.Errorf("the backed-up launcher changed (SHA-256 %s, expected %s)", sum, m.LauncherSHA256)
+	for _, name := range backupParts(m) {
+		if err := matches(dir, name, m); err != nil {
+			return fmt.Errorf("backup: %w", err)
 		}
 	}
 	return nil
@@ -179,11 +229,10 @@ func backupForUpdate(installDir, to string) (undo func(), err error) {
 		m.To = to
 		return nil, writeFileAtomic(filepath.Join(dir, pendingFileName), m.encode())
 	}
-	app, runtimeDir := filepath.Join(installDir, "app"), filepath.Join(installDir, "runtime")
-	from := readVersion(app)
-	if !safeVersion.MatchString(from) || !fileExists(filepath.Join(app, "server", "cli.mjs")) || !fileExists(filepath.Join(runtimeDir, "node.exe")) {
+	if !completeCopy(installDir) {
 		return nil, nil // a fresh or incomplete install: nothing that worked to go back to
 	}
+	from := readVersion(filepath.Join(installDir, "app"))
 	if isRealDir(dir) {
 		if err := os.RemoveAll(dir); err != nil {
 			return nil, err
@@ -192,24 +241,34 @@ func backupForUpdate(installDir, to string) (undo func(), err error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
+	sentinel := filepath.Join(dir, inProgressName)
+	if err := os.WriteFile(sentinel, []byte("backing up\n"), 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, err
+	}
 	undo = func() {
+		ok := true
 		for _, name := range []string{"app", "runtime"} {
-			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
-				if isRealDir(filepath.Join(installDir, name)) {
-					_ = os.RemoveAll(filepath.Join(installDir, name)) // a partial replacement
-				}
-				_ = os.Rename(filepath.Join(dir, name), filepath.Join(installDir, name))
+			if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+				continue
+			}
+			if isRealDir(filepath.Join(installDir, name)) {
+				_ = os.RemoveAll(filepath.Join(installDir, name)) // a partial replacement
+			}
+			if err := os.Rename(filepath.Join(dir, name), filepath.Join(installDir, name)); err != nil {
+				ok = false
 			}
 		}
-		_ = os.RemoveAll(dir)
+		// Only drop rollback\ once everything is back: otherwise it holds the only working copy.
+		if ok {
+			_ = os.RemoveAll(dir)
+		}
 	}
-	if err := os.Rename(app, filepath.Join(dir, "app")); err != nil {
-		undo()
-		return nil, err
-	}
-	if err := os.Rename(runtimeDir, filepath.Join(dir, "runtime")); err != nil {
-		undo()
-		return nil, err
+	for _, name := range []string{"app", "runtime"} {
+		if err := os.Rename(filepath.Join(installDir, name), filepath.Join(dir, name)); err != nil {
+			undo()
+			return nil, err
+		}
 	}
 	m := updateMarker{From: from, To: to}
 	if m.NodeSHA256, err = fileSHA256(filepath.Join(dir, "runtime", "node.exe")); err != nil {
@@ -225,17 +284,25 @@ func backupForUpdate(installDir, to string) (undo func(), err error) {
 		undo()
 		return nil, err
 	}
+	_ = os.Remove(sentinel)
 	return undo, nil
 }
 
 // restoreBackup swaps rollback\{app,runtime,Threebot.exe} back in. The copy that failed moves into a
 // .failed-<n> folder first (Windows lets a running exe be renamed, not deleted), and every move is
-// undone if a later one fails, so a failed restore leaves the new version as it was.
+// undone if a later one fails, so a failed restore leaves the new version as it was. A restore that
+// was cut off (the PC shut down mid-way) resumes: a part already back in place, matching the marker,
+// is left there.
 func restoreBackup(installDir string, m updateMarker) error {
-	if err := verifyBackup(installDir, m); err != nil {
-		return err
-	}
 	dir := rollbackDir(installDir)
+	var todo []string
+	for _, name := range backupParts(m) {
+		if matches(dir, name, m) == nil {
+			todo = append(todo, name)
+		} else if err := matches(installDir, name, m); err != nil {
+			return fmt.Errorf("neither the backup nor the installed copy is the recorded %s: %w", name, err)
+		}
+	}
 	failed := filepath.Join(installDir, fmt.Sprintf(".failed-%d", time.Now().UnixNano()))
 	if err := os.MkdirAll(failed, 0o755); err != nil {
 		return err
@@ -254,11 +321,7 @@ func restoreBackup(installDir string, m updateMarker) error {
 		done = append(done, move{from, to})
 		return nil
 	}
-	names := []string{"app", "runtime"}
-	if m.LauncherSHA256 != "" {
-		names = append(names, "Threebot.exe")
-	}
-	for _, name := range names {
+	for _, name := range todo {
 		current, backup := filepath.Join(installDir, name), filepath.Join(dir, name)
 		if _, err := os.Lstat(current); err == nil {
 			if err := rename(current, filepath.Join(failed, name)); err != nil {
@@ -271,14 +334,36 @@ func restoreBackup(installDir string, m updateMarker) error {
 			return fmt.Errorf("couldn't put the previous %s back: %w", name, err)
 		}
 	}
-	_ = os.RemoveAll(dir)
+	if err := os.Remove(filepath.Join(dir, pendingFileName)); err == nil {
+		_ = os.RemoveAll(dir)
+	}
 	_ = os.RemoveAll(failed) // best effort: a running Threebot.exe stays until cleanupLeftovers
 	return nil
 }
 
-// cleanupLeftovers removes what earlier restores couldn't delete yet, and a rollback folder no
-// marker describes (an interrupted commit or backup), so old copies never pile up.
-func cleanupLeftovers(installDir string) {
+// discardBackup drops the rollback copy after a passed trial. Renaming it away first means a file
+// that can't be deleted yet (antivirus, the indexer) never leaves a marker that restarts the trial.
+func discardBackup(installDir string) error {
+	dir := rollbackDir(installDir)
+	trash := filepath.Join(installDir, fmt.Sprintf(".failed-%d", time.Now().UnixNano()))
+	if err := os.Rename(dir, trash); err == nil {
+		_ = os.RemoveAll(trash)
+		return nil
+	}
+	if err := os.Remove(filepath.Join(dir, pendingFileName)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	_ = os.RemoveAll(dir)
+	return nil
+}
+
+// cleanupLeftovers removes what earlier restores couldn't delete yet, and a rollback folder no marker
+// describes (an interrupted commit), so old copies never pile up. It only runs on an install folder
+// with a complete copy and no update pending, so it never deletes the last working copy.
+func cleanupLeftovers(installDir string, now time.Time) {
+	if hasMarker(installDir) || !completeCopy(installDir) {
+		return
+	}
 	entries, err := os.ReadDir(installDir)
 	if err != nil {
 		return
@@ -288,10 +373,26 @@ func cleanupLeftovers(installDir string) {
 			_ = os.RemoveAll(filepath.Join(installDir, entry.Name()))
 		}
 	}
-	dir := rollbackDir(installDir)
-	if _, err := os.Stat(filepath.Join(dir, pendingFileName)); os.IsNotExist(err) && isRealDir(dir) {
+	if dir := rollbackDir(installDir); isRealDir(dir) && !backupInProgress(installDir, now) {
 		_ = os.RemoveAll(dir)
 	}
+}
+
+// processAlive reports whether pid is a running process (a pid that can't be opened for another
+// reason, such as access, counts as running).
+func processAlive(pid int) bool {
+	const processQueryLimitedInformation = 0x1000
+	const stillActive = 259
+	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	if err != nil {
+		return errors.Is(err, syscall.ERROR_ACCESS_DENIED)
+	}
+	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return true
+	}
+	return code == stillActive
 }
 
 // acquireTrialLock keeps two launches (the installer's --background run and a click on the shortcut)
@@ -306,7 +407,13 @@ func acquireTrialLock(installDir string, now time.Time) (func(), bool) {
 			return func() { _ = os.Remove(lock) }, true
 		}
 		info, statErr := os.Stat(lock)
-		if statErr != nil || now.Sub(info.ModTime()) < staleLockAfter {
+		if statErr != nil {
+			return func() {}, false
+		}
+		data, _ := os.ReadFile(lock)
+		pid, pidErr := strconv.Atoi(strings.TrimSpace(string(data)))
+		holderGone := pidErr == nil && pid > 0 && pid != os.Getpid() && !processAlive(pid)
+		if !holderGone && now.Sub(info.ModTime()) < staleLockAfter {
 			return func() {}, false
 		}
 		_ = os.Remove(lock) // left by a launcher that died mid-trial
@@ -316,7 +423,7 @@ func acquireTrialLock(installDir string, now time.Time) (func(), bool) {
 
 // updateRecord is what the gateway reads from windows-update.json (see server/release.mts).
 type updateRecord struct {
-	Kind    string `json:"kind"` // "updated" or "rolledBack"
+	Kind    string `json:"kind"` // "updated", "rolledBack" or "failed"
 	From    string `json:"from"`
 	To      string `json:"to"`
 	At      string `json:"at"`
@@ -369,14 +476,17 @@ const (
 	trialPassed                     // the new version answered; its backup is gone
 	trialRolled                     // the new version didn't answer; the previous one is back
 	trialStuck                      // the new version didn't answer and the backup couldn't be restored
-	trialBusy                       // another launch is running the trial
+	trialBusy                       // another launch (or the installer) is busy with the update
 )
 
-// settleUpdate runs before the gateway is started normally. With outcome noTrial or trialBusy the
-// caller goes on as usual; with any other, the trial already started a gateway.
+// settleUpdate runs before the gateway is started normally, only for the install folder itself. With
+// outcome noTrial or trialBusy the caller goes on as usual; with any other, a gateway was started.
 func settleUpdate(installDir, home string, ops gatewayOps) trialOutcome {
-	if _, err := os.Stat(filepath.Join(rollbackDir(installDir), pendingFileName)); err != nil {
-		cleanupLeftovers(installDir)
+	if !hasMarker(installDir) {
+		if backupInProgress(installDir, ops.now()) {
+			return trialBusy // the installer is moving the working copy aside right now
+		}
+		cleanupLeftovers(installDir, ops.now())
 		return noTrial
 	}
 	release, ok := acquireTrialLock(installDir, ops.now())
@@ -384,48 +494,59 @@ func settleUpdate(installDir, home string, ops gatewayOps) trialOutcome {
 		return trialBusy
 	}
 	defer release()
-	defer cleanupLeftovers(installDir)
+	defer func() { cleanupLeftovers(installDir, ops.now()) }()
 
 	m, err := readMarker(installDir)
 	if err != nil {
-		ops.log("Windows update: ignoring an unreadable rollback marker: " + err.Error())
-		_ = os.RemoveAll(rollbackDir(installDir))
+		ops.log("Windows update: leaving an unreadable rollback marker alone: " + err.Error())
+		if completeCopy(installDir) {
+			_ = discardBackup(installDir)
+		}
 		return noTrial
 	}
 	appDir := filepath.Join(installDir, "app")
 	nodeExe := filepath.Join(installDir, "runtime", "node.exe")
+	complete := completeCopy(installDir)
 	installed := readVersion(appDir)
-	complete := installed != "" && fileExists(filepath.Join(appDir, "server", "cli.mjs")) && fileExists(nodeExe)
 
-	if complete && installed != m.To {
+	if complete && installed == m.From && m.From != m.To {
 		// The update never landed (the installer put the old copy back itself): nothing to try.
 		ops.log(fmt.Sprintf("Windows update: %s wasn't installed (found %s); discarding its rollback copy", m.To, installed))
-		_ = os.RemoveAll(rollbackDir(installDir))
+		_ = discardBackup(installDir)
 		return noTrial
 	}
 
+	// Whatever is installed now is on trial: usually `to`, or a later version installed over a
+	// backup that was kept because `to` never got its trial.
+	target := m.To
+	if complete {
+		target = installed
+	}
 	reason := ""
 	if complete {
-		ops.log(fmt.Sprintf("Windows update: trying %s (was %s); it has %s to answer", m.To, m.From, trialTimeout))
+		ops.log(fmt.Sprintf("Windows update: trying %s (was %s); it has %s to answer", target, m.From, trialTimeout))
 		ops.stop() // whatever answers on the port now is not the version on trial
 		if err := ops.start(appDir, nodeExe); err != nil {
 			reason = "it couldn't start: " + err.Error()
-		} else if ops.waitFor(m.To, trialTimeout) {
-			_ = os.RemoveAll(rollbackDir(installDir))
-			ops.log(fmt.Sprintf("Windows update: %s is running; removed the rollback copy of %s", m.To, m.From))
+		} else if ops.waitFor(target, trialTimeout) {
+			if err := discardBackup(installDir); err != nil {
+				ops.log("Windows update: couldn't remove the rollback copy yet: " + err.Error())
+			}
+			_ = writeUpdateRecord(home, updateRecord{Kind: "updated", From: m.From, To: target, At: ops.now().UTC().Format(time.RFC3339Nano), Healthy: true})
+			ops.log(fmt.Sprintf("Windows update: %s is running; removed the rollback copy of %s", target, m.From))
 			return trialPassed
 		} else {
-			reason = fmt.Sprintf("it stopped or didn't answer as %s within %s", m.To, trialTimeout)
+			reason = fmt.Sprintf("it stopped or didn't answer as %s within %s", target, trialTimeout)
 		}
 	} else {
 		reason = "the installed copy is incomplete"
 	}
 
-	ops.log(fmt.Sprintf("Windows update: %s failed (%s); rolling back to %s", m.To, reason, m.From))
+	ops.log(fmt.Sprintf("Windows update: %s failed (%s); rolling back to %s", target, reason, m.From))
 	ops.stop()
 	if err := restoreBackup(installDir, m); err != nil {
 		ops.log("Windows update: couldn't roll back: " + err.Error())
-		_ = writeUpdateRecord(home, updateRecord{Kind: "failed", From: m.From, To: m.To, At: ops.now().UTC().Format(time.RFC3339), Reason: reason + "; rollback failed: " + err.Error()})
+		_ = writeUpdateRecord(home, updateRecord{Kind: "failed", From: m.From, To: target, At: ops.now().UTC().Format(time.RFC3339Nano), Reason: reason + "; rollback failed: " + err.Error()})
 		if complete {
 			// Leave the new version running if it ever comes up; its backup stays for another try.
 			_ = ops.start(appDir, nodeExe)
@@ -433,7 +554,7 @@ func settleUpdate(installDir, home string, ops gatewayOps) trialOutcome {
 		return trialStuck
 	}
 	// Written before the old gateway starts, so its start-up reads it and shows the notice.
-	record := updateRecord{Kind: "rolledBack", From: m.From, To: m.To, At: ops.now().UTC().Format(time.RFC3339), Reason: reason}
+	record := updateRecord{Kind: "rolledBack", From: m.From, To: target, At: ops.now().UTC().Format(time.RFC3339Nano), Reason: reason}
 	_ = writeUpdateRecord(home, record)
 	record.Healthy = ops.start(appDir, nodeExe) == nil && ops.waitFor(m.From, restoredTimeout)
 	if record.Healthy {

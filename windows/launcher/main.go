@@ -82,9 +82,14 @@ func run(background bool) error {
 	installShortcuts(installDir, root)
 
 	// A version an update just installed has to answer before it is kept; otherwise the one before
-	// it is put back (rollback.go). The trial runs in the folder the app actually runs from.
+	// it is put back (rollback.go). Only ever in the install folder: a Threebot.exe copied somewhere
+	// else must not touch folders beside it.
+	outcome := noTrial
+	if sameDir(filepath.Dir(appDir), installDir) {
+		outcome = settleUpdate(installDir, home, liveGatewayOps(home))
+	}
 	var healthy bool
-	switch settleUpdate(filepath.Dir(appDir), home, liveGatewayOps(home)) {
+	switch outcome {
 	case trialPassed, trialRolled, trialStuck:
 		healthy = healthyFor(1500 * time.Millisecond)
 	case trialBusy:
@@ -201,6 +206,11 @@ func bundleUpgrades(root, installDir string) bool {
 	}
 	installed := readVersion(filepath.Join(installDir, "app"))
 	return installed == "" || installed != readVersion(payloadApp)
+}
+
+// sameDir compares two Windows paths, which are case-insensitive.
+func sameDir(a, b string) bool {
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
 func readVersion(appDir string) string {

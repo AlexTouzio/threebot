@@ -139,6 +139,21 @@ begin
   end;
 end;
 
+// A folder can stay locked for a moment after the gateway is stopped (antivirus, the indexer).
+function RenameWithRetry(OldName, NewName: String): Boolean;
+var
+  Attempt: Integer;
+begin
+  Result := RenameFile(OldName, NewName);
+  Attempt := 0;
+  while (not Result) and (Attempt < 10) do
+  begin
+    Sleep(300);
+    Result := RenameFile(OldName, NewName);
+    Attempt := Attempt + 1;
+  end;
+end;
+
 // Writes {app}\rollback\pending, through a temporary file so a reader never sees half of it.
 function WriteRollbackMarker(Backup: String): Boolean;
 var
@@ -165,14 +180,12 @@ var
 begin
   App := ExpandConstant('{app}');
   Backup := App + '\rollback';
-  // An update still on trial keeps the backup it was taken against: that version is the last one
-  // known to start, while the copy installed now never answered yet.
+  // An update still on trial keeps the backup (and the marker, hashes and all) it was taken against:
+  // that version is the last one known to start, while the copy installed now never answered yet.
+  // Threebot.exe tries whatever version is installed, so the marker needs no change.
   if FileExists(Backup + '\pending') and CompleteCopy(Backup) then
   begin
-    if WriteRollbackMarker(Backup) then
-      BackupAvailable := True
-    else
-      Log('Rollback: could not rewrite the marker of the kept backup');
+    BackupAvailable := True;
     Exit;
   end;
   DelTree(Backup, True, True, True);
@@ -180,17 +193,22 @@ begin
     Exit; // a first install: nothing that worked to go back to
   if not ForceDirectories(Backup) then
     Exit;
-  if not RenameFile(App + '\app', Backup + '\app') then
+  // While this exists a launch leaves the half-made backup alone (rollback.go backupInProgress).
+  SaveStringToFile(Backup + '\.in-progress', 'backing up', False);
+  if not RenameWithRetry(App + '\app', Backup + '\app') then
   begin
     Log('Rollback: could not move the installed app aside; upgrading without a rollback copy');
     DelTree(Backup, True, True, True);
     Exit;
   end;
-  if not RenameFile(App + '\runtime', Backup + '\runtime') then
+  if not RenameWithRetry(App + '\runtime', Backup + '\runtime') then
   begin
-    RenameFile(Backup + '\app', App + '\app');
     Log('Rollback: could not move the installed runtime aside; upgrading without a rollback copy');
-    DelTree(Backup, True, True, True);
+    // Only drop the backup once the app is back where it was: otherwise it is the only copy.
+    if RenameWithRetry(Backup + '\app', App + '\app') then
+      DelTree(Backup, True, True, True)
+    else
+      Log('Rollback: could not move the app back either; it stays in ' + Backup);
     Exit;
   end;
   if FileExists(App + '\Threebot.exe') then
@@ -198,6 +216,7 @@ begin
   BackupAvailable := True;
   if not WriteRollbackMarker(Backup) then
     Log('Rollback: could not write the marker; the launcher will not trust this backup');
+  DeleteFile(Backup + '\.in-progress');
 end;
 
 // The upgrade failed or was cancelled after PrepareRollback, leaving no complete copy in {app}: put
@@ -213,9 +232,10 @@ begin
     Exit;
   DelTree(App + '\app', True, True, True);
   DelTree(App + '\runtime', True, True, True);
-  if not RenameFile(Backup + '\app', App + '\app') then
+  // The backup is deleted only once both folders are back.
+  if not RenameWithRetry(Backup + '\app', App + '\app') then
     Exit;
-  if not RenameFile(Backup + '\runtime', App + '\runtime') then
+  if not RenameWithRetry(Backup + '\runtime', App + '\runtime') then
     Exit;
   if FileExists(Backup + '\Threebot.exe') then
     FileCopy(Backup + '\Threebot.exe', App + '\Threebot.exe', False);
