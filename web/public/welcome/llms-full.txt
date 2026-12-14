@@ -8,7 +8,7 @@
 - Docs: https://threebot.dev/docs/
 - Short summary: https://threebot.dev/llms.txt
 - Repository: https://github.com/swk-tools/threebot
-- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.55)
+- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.56)
 - License: MIT. Threebot is an independent project, not affiliated with or endorsed by T3 Tools Inc., xAI, OpenClaw, or Nous Research.
 
 ---

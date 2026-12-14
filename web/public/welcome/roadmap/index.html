@@ -49,7 +49,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.55",
+      "softwareVersion": "0.1.56",
       "codeRepository": "https://github.com/swk-tools/threebot",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -282,9 +282,9 @@ footer span { max-width: 620px; }
 
     <div class="rm-bar">
       <div class="rm-filters" role="group" aria-label="Filter roadmap items" data-rm-filters>
-        <button type="button" class="rm-filter" data-filter="all" aria-pressed="true">All<span class="rm-count" data-count-all>29</span></button>
+        <button type="button" class="rm-filter" data-filter="all" aria-pressed="true">All<span class="rm-count" data-count-all>30</span></button>
         <button type="button" class="rm-filter" data-filter="upcoming" aria-pressed="false"><span class="dot soon" aria-hidden="true"></span>Upcoming<span class="rm-count" data-count-upcoming>5</span></button>
-        <button type="button" class="rm-filter" data-filter="shipped" aria-pressed="false"><span class="dot done" aria-hidden="true"></span>Shipped<span class="rm-count" data-count-shipped>24</span></button>
+        <button type="button" class="rm-filter" data-filter="shipped" aria-pressed="false"><span class="dot done" aria-hidden="true"></span>Shipped<span class="rm-count" data-count-shipped>25</span></button>
       </div>
       <a class="rm-suggest" href="https://github.com/swk-tools/threebot/issues/new?template=proposal.yml" rel="noopener">Suggest a feature &#8599;</a>
       <span class="sr" aria-live="polite" data-filter-status></span>
@@ -374,6 +374,18 @@ footer span { max-width: 620px; }
 
     <!-- Shipped releases, newest first: generated from release-notes/v*.md by scripts/sync-docs.mts. Edit the notes, not these rows. -->
     <!-- sync:shipped-releases:start -->
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-14">Dec 14, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Redesigned model picker, backup failover &amp; VPS-ready self-hosting</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.56" rel="noopener">v0.1.56</a></div>
+        </div>
+        <p>Pick models and effort faster with automatic backup failover, retain external memory per Bot, choose imported skills and memory per Bot, and run smoother updates on Windows and Linux VPS hosts.</p>
+      </div>
+    </article>
+
     <article class="rm-row" data-status="shipped">
       <div class="rm-when"><time class="rm-date" datetime="2026-12-13">Dec 13, 2026</time></div>
       <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
