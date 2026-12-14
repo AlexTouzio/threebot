@@ -143,8 +143,8 @@ export function ComputerView({ bot, threadId, variant, actions }: { bot: Bot; th
     data-controlling={controlling || undefined}
     onFocusCapture={() => { focusInside.current = true; }}
     onBlurCapture={event => { if (event.relatedTarget instanceof Node && !root.current?.contains(event.relatedTarget)) focusInside.current = false; }}
-    className={clsx("computer-view flex flex-col bg-black text-white", full ? "fixed inset-0 z-50" : "min-h-0 flex-1")}
-    style={full ? { paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" } : undefined}>
+    className={clsx("computer-view flex flex-col bg-black text-white", full ? "computer-fullscreen fixed inset-0 z-50" : "min-h-0 flex-1")}
+    style={full ? { paddingTop: "env(safe-area-inset-top)", paddingRight: "env(safe-area-inset-right)", paddingBottom: "env(safe-area-inset-bottom)", paddingLeft: "env(safe-area-inset-left)" } : undefined}>
     <header className={clsx("flex shrink-0 items-center", full ? "min-h-20 gap-3 px-4 py-4" : "h-12 gap-2 pr-1.5 pl-3")}>
       {full && <button type="button" aria-label={t("computer.backToChat")} onClick={close} className="grid size-11 shrink-0 place-items-center rounded-full border border-white/15 bg-white/10"><ArrowLeft size={23} /></button>}
       {avatar}
@@ -196,7 +196,7 @@ function DesktopView({ bot, url }: { bot: Bot; url: string }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  return <div role="dialog" aria-modal="true" aria-label={t("computer.desktopLabel", { name: bot.name })} className="fixed inset-0 z-50 flex flex-col bg-black text-white" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+  return <div role="dialog" aria-modal="true" aria-label={t("computer.desktopLabel", { name: bot.name })} className="computer-fullscreen fixed inset-0 z-50 flex flex-col bg-black text-white" style={{ paddingTop: "env(safe-area-inset-top)", paddingRight: "env(safe-area-inset-right)", paddingBottom: "env(safe-area-inset-bottom)", paddingLeft: "env(safe-area-inset-left)" }}>
     <header className="flex min-h-16 shrink-0 items-center gap-3 px-4 py-3">
       <button type="button" aria-label={t("computer.backToChat")} onClick={close} className="grid size-11 shrink-0 place-items-center rounded-full border border-white/15 bg-white/10"><ArrowLeft size={23} /></button>
       <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} />
