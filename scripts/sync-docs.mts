@@ -8,7 +8,7 @@
 // - `roadmap/index.html`: the shipped-release rows between `<!-- sync:shipped-releases:start/end -->`
 //   (one per `release-notes/vX.Y.Z.md`, newest first) and the static filter pill counts;
 // - `index.html`: the three newest releases between `<!-- sync:recent-releases:start/end -->`;
-// - every page in VERSIONED_PAGES: the fallback version (`softwareVersion`, release badge, Windows
+// - every page in VERSIONED_PAGES and every `vs/<slug>/` page: the fallback version (`softwareVersion`, release badge, Windows
 //   `.exe` link and comparison column label) from `package.json`.
 // A release's row comes from its notes: the first highlight's label and first sentence, or the optional
 // `<!-- headline: … -->` and `<!-- summary: … -->` comments, dated by an optional `<!-- date: YYYY-MM-DD -->`.
@@ -366,10 +366,10 @@ Threebot does not sell AI subscriptions or host your data. Everything runs on yo
 - **Themes & customizability:** Open VSX theme browser, VS Code Theme JSON import, up to 100 KB sanitized custom CSS, typography/density, per-Bot accent tinting, and Match T3 Code theme.
 - **Settings → Apps, public catalog & Bot Templates:** One Settings → Apps screen (Connected and Browse) for hosted and MCP apps; Official Verified HTTP OAuth and reviewed Community stdio servers from \`swk-tools/threebot-catalog\`, browsable at ${SITE_ORIGIN}/catalog/ with 18 brand logos, shareable card links and community submissions; \`threebot-template-v2\` sharing (Share as Template → Submit to threebot.dev/catalog); and importers for MCP configs, sessions, OpenClaw, and Hermes Agent (\`~/.hermes\` plus every profile), bringing over only the Bots you pick with whole skill folders.
 - **Skills sync across harnesses:** Each Bot keeps skills in a canonical \`.bot/skills/\` folder projected into Claude, Codex, Antigravity, and Pi. Details → Skills shows where each skill comes from, with per-Bot switches for managed and inherited skills.
-- **Reviewed drafts, revert & the browser beside chat:** Choose **Send to…** (or let a Bot draft one) to edit a message and its recipient before a Bot hands it to another Bot, email or SMS; revert a conversation to just before any of your messages; and watch the Bot's browser in a resizable Computer panel beside chat, with a pinned tab.
+- **Reviewed drafts, revert & the browser beside chat:** Choose **Send to…** (or let a Bot draft one) to edit a message and its recipient before a Bot hands it to another Bot, email or SMS; revert a conversation to just before one of your messages where the provider supports rollback; and watch the Bot's browser in a resizable Computer panel beside chat, with a pinned tab.
 - **Mobile PWA (iOS & Android):** Installable Home Screen PWA / Chrome WebAPK with Web Push deep links, camera/photo/file attachments, PWA Share Target, and phone MCP OAuth PKCE flow.
-- **Remote access & security hardening:** One-click Tailscale (\`*.ts.net\`, \`TAILSCALE_SOCKET\`, \`svc:threebot\`), Cloudflare Tunnel, Cloudflare Access with Google sign-in, scoped revocable Bot MCP tokens, optional OS-user/Docker sandboxing, and verified one-click updates (SHA-256 checked, Windows \`.exe\` included) with automatic rollback.
-- **Release cadence:** At most one Stable release a day (urgent security fixes excepted) and opt-in Nightly builds every 4 hours from \`main\` when new commits land, published as GitHub Immutable Releases. Switch channels in **Settings → Updates**.
+- **Remote access & security hardening:** One-click Tailscale (\`*.ts.net\`, \`TAILSCALE_SOCKET\`, \`svc:threebot\`), Cloudflare Tunnel, Cloudflare Access with Google sign-in, scoped revocable Bot MCP tokens, optional OS-user/Docker sandboxing, and SHA-256-verified one-click updates (Windows \`.exe\` included), with automatic rollback for macOS and Linux installs.
+- **Release cadence:** Since Dec 14, 2026, at most one Stable release a day (urgent security fixes excepted) and opt-in Nightly builds every 4 hours from \`main\` when new commits land, published as GitHub Immutable Releases. Switch channels in **Settings → Updates**.
 - **On Nightly now, next in Stable:** Backup model failover for Bot turns and routine runs, opt-in external memory retain (HTTP webhook or MCP, off by default, previewed per Bot), and per-skill and per-memory picks in the Hermes and OpenClaw importers.
 - **Multi-machine, Rooms, Needs You & Vault:** Multi-Bot Rooms, unified Needs You attention inbox, \`Cmd+K\` command palette, AES-256-GCM encrypted Vault, and connected apps via [Executor](https://executor.sh).
 
@@ -492,13 +492,13 @@ Full page: ${SITE_ORIGIN}/vs/grok-bot/
 | Models | Anything T3 Code runs: Claude, Codex, Cursor, Grok Build, OpenCode, Gemini via Antigravity, Pi, Hermes and other ACP agents, Ollama | xAI's Grok models |
 | Memory | Plain Markdown files on your disk, searchable with \`memory_search\` | Kept in xAI's service |
 | Apps & skills | One Settings → Apps, a public catalog of 18 brand-logo connectors and Bot templates, skills in \`.bot/skills/\` synced to Claude, Codex, Antigravity and Pi with per-Bot switches | Integrations chosen by xAI |
-| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert a conversation; watch the Bot's browser beside chat | What xAI's app allows |
+| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert to before one of your messages where the provider supports it; watch the Bot's browser beside chat | What xAI's app allows |
 | Logins | Encrypted Vault on your machine; Bots fill logins without seeing the password | Connected through xAI's service |
 | Visuals & usage | Live interactive HTML and Mermaid visualizations, plus a Usage Dashboard | What xAI's app shows |
 | Look & language | T3-parity theme engine with Open VSX themes, 8 built-in languages | xAI's app design |
 | Phone | Installable PWA (iOS & Android) with push, Share Target, and approvals over Tailscale or Cloudflare; beta Android and iPhone companions | xAI's own app |
 | Multi-machine | Bots start T3 threads and subagents on any machine linked in T3 Code | Works from xAI's cloud |
-| Updates | Verified one-click updates with automatic rollback; Stable at most once a day, opt-in Nightly every 4 hours | Updated by xAI |
+| Updates | SHA-256-verified one-click updates (Windows \`.exe\` included), automatic rollback on macOS and Linux, opt-in Nightly every 4 hours | Updated by xAI |
 | License | MIT open source | Closed source |
 
 ### Threebot vs OpenClaw
@@ -517,11 +517,11 @@ Full page: ${SITE_ORIGIN}/vs/openclaw/
 | Work it can do | Starts T3 threads, worktrees and subagents, with T3's browser, MCP servers and skills | OpenClaw's own tools, skills and sessions |
 | Apps & catalog | One Settings → Apps, a public catalog of 18 brand-logo connectors and Bot templates, skills synced across harnesses | Its own skills and plugins |
 | Memory | Per-Bot \`MEMORY.md\` plus shared memory, searchable with \`memory_search\`; opt-in external memory retain on Nightly | Files in its own workspace |
-| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert a conversation | Depends on its runtime and each chat app |
+| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert to before one of your messages where the provider supports it | Depends on its runtime and each chat app |
 | Where you talk | Its own installable phone and desktop app with push, approvals and a Needs You inbox | Chat apps such as WhatsApp, Telegram, Slack and Discord, plus its control UI |
 | Moving over | Built-in OpenClaw and Hermes importers (\`SOUL.md\`, memory, whole skill folders) for the Bots you pick, previewed first | Your workspace stays plain files |
 | Multi-machine | Any machine linked in T3 Code | Devices paired to its gateway |
-| Updates | Verified one-click updates with automatic rollback; Stable at most once a day, opt-in Nightly every 4 hours | Its own update process |
+| Updates | SHA-256-verified one-click updates (Windows \`.exe\` included), automatic rollback on macOS and Linux, opt-in Nightly every 4 hours | Its own update process |
 | License | MIT | Open source (MIT) |
 
 ### Threebot for Hermes (standalone GUI & migration)
@@ -583,7 +583,7 @@ No. Bots run on the providers you already use with T3 Code, or on local models. 
 On your own machine or server under \`~/.threebot\`: Bot folders with Markdown memory, encrypted Vault entries, and the local SQLite database for Projects, Rooms, routine history and the audit log. Nothing is hosted by Threebot.
 
 **How often does Threebot ship?**
-Stable releases ship at most once a day (urgent security fixes excepted), and opt-in Nightly builds are published every 4 hours from \`main\` whenever new commits have landed. New releases are GitHub Immutable Releases, every update is checked against its SHA-256 sums and rolls back automatically if the new build fails to start, and you switch channels in **Settings → Updates**. See ${SITE_ORIGIN}/roadmap/ for what shipped and what's next.
+Since Dec 14, 2026, Stable releases ship at most once a day (urgent security fixes excepted), and opt-in Nightly builds are published every 4 hours from \`main\` whenever new commits have landed. New releases are GitHub Immutable Releases, every update is checked against its SHA-256 sums, macOS and Linux installs roll back automatically if the new build fails to start, and you switch channels in **Settings → Updates**. See ${SITE_ORIGIN}/roadmap/ for what shipped and what's next.
 
 **How do Bots access up-to-date Threebot documentation?**
 Every Threebot installation bundles its canonical \`docs/\` offline at \`GET /api/docs\` and exposes the read-only \`threebot_docs\` MCP tool on the \`bot\` server, so Bots can search and read the exact docs for the running version.
@@ -1190,14 +1190,12 @@ ${entries}
 const RELEASE_TAG_BASE = "https://github.com/swk-tools/threebot/releases/tag";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** Pages whose checked-in fallback release version follows `package.json` (the deploy rewrites them to the latest release). */
-export const VERSIONED_PAGES = [
-  "index.html",
-  "roadmap/index.html",
-  "catalog/index.html",
-  "vs/grok-bot/index.html",
-  "vs/openclaw/index.html",
-  "hermes/index.html",
-] as const;
+export const VERSIONED_PAGES = ["index.html", "roadmap/index.html", "catalog/index.html", "hermes/index.html"] as const;
+/** Every comparison page, `vs/<slug>/index.html`: the deploy rewrites all of them, so all of them are checked. */
+async function comparisonPages(welcomeDir: string): Promise<string[]> {
+  const entries = await readdir(path.join(welcomeDir, "vs"), { withFileTypes: true }).catch(() => []);
+  return entries.filter((entry) => entry.isDirectory()).map((entry) => `vs/${entry.name}/index.html`).sort();
+}
 export const ROADMAP_PAGE = "roadmap/index.html";
 export const LANDING_PAGE = "index.html";
 export const SHIPPED_RELEASES_BLOCK = "shipped-releases";
@@ -1225,9 +1223,12 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/** A `<!-- key: value -->` comment on its own line in the header, before the first highlight. */
 function readMetaComment(text: string, key: string): string | null {
-  const match = new RegExp(`<!--\\s*${key}:\\s*([\\s\\S]*?)\\s*-->`, "i").exec(text);
-  const value = match?.[1].replace(/\s+/g, " ").trim();
+  const firstBullet = text.search(/^\s*[-*]\s+/m);
+  const header = firstBullet < 0 ? text : text.slice(0, firstBullet);
+  const match = new RegExp(`^\\s*<!--[ \\t]*${key}:[ \\t]*(.*?)[ \\t]*-->[ \\t]*$`, "im").exec(header);
+  const value = match?.[1].trim();
   return value ? value : null;
 }
 
@@ -1244,11 +1245,21 @@ export function formatReleaseDate(iso: string): string {
   return `${MONTHS[m - 1]} ${d}, ${y}`;
 }
 
-function firstSentence(text: string): string {
+/**
+ * The first sentence: up to the first ., ! or ? followed by whitespace and a capital letter, never inside
+ * a `code span` or a [link](…), and not after an abbreviation such as "e.g." or "vs.".
+ */
+export function firstSentence(text: string): string {
   const trimmed = text.trim();
-  // End at the first ., ! or ? that is followed by a new sentence (whitespace and a capital letter).
-  const match = /^(.+?[.!?])(?=\s+[A-Z])/su.exec(trimmed);
-  return (match ? match[1] : trimmed).trim();
+  const protectedSpans = /`[^`]*`|\[[^\]]*\]\([^)]*\)/g;
+  const masked = trimmed.replace(protectedSpans, (span) => "x".repeat(span.length));
+  const end = /[.!?](?=\s+[A-Z])/g;
+  for (let match = end.exec(masked); match; match = end.exec(masked)) {
+    const before = masked.slice(0, match.index + 1);
+    if (/(?:^|[\s(])(?:e\.g|i\.e|etc|vs|approx|incl)\.$/i.test(before)) continue;
+    return trimmed.slice(0, match.index + 1);
+  }
+  return trimmed;
 }
 
 /** Read one release's roadmap entry from its notes. Never throws: malformed notes still get a row. */
@@ -1283,14 +1294,20 @@ export async function readReleaseEntries(releaseNotesDir: string): Promise<Relea
 }
 
 /**
- * Inline Markdown from release notes as site HTML: escaped text, `code`, bold and links. Guide links
- * (`docs/<slug>.md`) become absolute threebot.dev URLs so they also work where the gateway serves the
- * landing page at /welcome/; links that resolve nowhere keep only their text.
+ * Inline Markdown from release notes as site HTML: escaped text, `code`, bold and links. Only https://
+ * and http:// links are kept, plus links to a known guide (`docs/<slug>.md` or `<slug>.md`), which become
+ * absolute threebot.dev URLs so they also work where the gateway serves the landing page at /welcome/.
+ * Any other link (relative files, protocol-relative, javascript:) keeps only its text.
  */
 function renderReleaseInline(markdown: string, knownSlugs: ReadonlySet<string>): string {
-  return renderInlineMarkdown(markdown, knownSlugs)
-    .replace(/<a href="#">([\s\S]*?)<\/a>/g, "$1")
-    .replace(/<a href="\/(?!\/)/g, `<a href="${SITE_ORIGIN}/`);
+  const safe = markdown.replace(/\[([^\]]+)\]\(([^)]*)\)/g, (_m, label: string, rawHref: string) => {
+    const href = rawHref.trim();
+    if (/^https?:\/\//i.test(href)) return `[${label}](${href})`;
+    const guide = /^(?:\.\/)?(?:docs\/)?([a-z0-9-]+)\.md(#[A-Za-z0-9._-]+)?$/i.exec(href);
+    if (guide && knownSlugs.has(guide[1].toLowerCase())) return `[${label}](${SITE_ORIGIN}/docs/${guide[1].toLowerCase()}/${guide[2] ?? ""})`;
+    return label;
+  });
+  return renderInlineMarkdown(safe, knownSlugs);
 }
 
 function releaseWhen(entry: ReleaseEntry): string {
@@ -1343,7 +1360,7 @@ export function replaceMarkedBlock(html: string, name: string, body: string, whe
   const start = `<!-- sync:${name}:start -->`;
   const end = `<!-- sync:${name}:end -->`;
   const match = new RegExp(`^([ \\t]*)${escapeRegExp(start)}[\\s\\S]*?${escapeRegExp(end)}`, "m").exec(html);
-  if (!match) throw new Error(`${where} is missing its ${start} … ${end} markers.`);
+  if (!match) throw new Error(`${where} is missing its ${start} … ${end} markers (each must start its own line, start before end).`);
   const indent = match[1];
   const inner = body
     .split("\n")
@@ -1415,7 +1432,7 @@ export async function buildSyncedDocs(options: SyncPaths = {}): Promise<{ docs: 
   ];
 
   const context = { version, releases: await readReleaseEntries(releaseNotesDir), knownSlugs: new Set(docs.map((doc) => doc.slug)) };
-  for (const relPath of VERSIONED_PAGES) {
+  for (const relPath of [...VERSIONED_PAGES, ...(await comparisonPages(welcomeDir))]) {
     const page = await buildSitePage(welcomeDir, relPath, context);
     if (page) files.push(page);
   }

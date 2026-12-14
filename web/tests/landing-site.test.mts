@@ -129,7 +129,7 @@ test('the comparison tables describe the current release and stay honest', () =>
     // The column names the release it describes; the deploy keeps that label on the latest release.
     has(table, /<th scope="col" class="us">[\s\S]*?Threebot <small class="ver">v\d+\.\d+\.\d+<\/small>/, `${page} labels the Threebot column with a version`);
     assert.ok(table.includes(`Threebot <small class="ver">v${version}</small>`), `${page} labels the column with package.json's ${version} (node scripts/sync-docs.mts)`);
-    has(table, /Stable at most once a day, opt-in Nightly every 4 hours/, `${page} release cadence`);
+    has(table, /Opt-in Nightly every 4 hours/, `${page} release cadence`);
     has(table, /Windows <code>\.exe<\/code>[\s\S]*?1&ndash;3 step first run/, `${page} install & first run`);
     has(table, /Settings &rarr; Apps/, `${page} unified Settings → Apps`);
     has(table, /18 brand-logo connectors/, `${page} brand-logo catalog`);

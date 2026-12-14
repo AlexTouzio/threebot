@@ -36,7 +36,7 @@ The [roadmap page](https://threebot.dev/roadmap/) lists every release, generated
 
 ## How changes ship
 
-- **Stable** releases bundle tested changes and credit contributors. We cut at most one Stable release a day; urgent security fixes ship right away.
+- **Stable** releases bundle tested changes and credit contributors. Since Dec 14, 2026 we cut at most one Stable release a day; urgent security fixes ship right away.
 - **Nightly** prereleases are published automatically every 4 hours from `main` whenever new commits have landed, and are pruned after 14 days. Opt in from **Settings → Updates**.
-- New releases are published as GitHub Immutable Releases. Every update is checked against its SHA-256 sums and rolls back automatically if the new build fails to start.
+- New releases are published as GitHub Immutable Releases. Every update is checked against its SHA-256 sums; on macOS and Linux, an update that fails to start rolls back automatically.
 - Each Stable release adds `release-notes/vX.Y.Z.md`; `node scripts/sync-docs.mts` then updates [threebot.dev/roadmap](https://threebot.dev/roadmap/), the home page's recent releases and the site's version, and CI fails if they drift.

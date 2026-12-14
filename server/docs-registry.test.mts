@@ -18,6 +18,7 @@ import { createDocsRoutes } from "./routes/docs.mts";
 import { createBotTools } from "./vault-mcp.mts";
 import {
   checkDocsSync,
+  firstSentence,
   formatReleaseDate,
   parseReleaseNotes,
   readReleaseEntries,
@@ -420,6 +421,14 @@ test("release notes become roadmap rows: headline and summary from the first hig
   assert.equal(parseReleaseNotes("0.3.3", "<!-- date: 2026-02-30 -->\n- **Ok.** Fine.").date, null);
   assert.deepEqual(parseReleaseNotes("0.3.4", "# Threebot v0.3.4\n\n- not a highlight\n"), { version: "0.3.4", date: null, headline: "Threebot 0.3.4", summary: "" });
   assert.equal(formatReleaseDate("2026-01-05"), "Jan 5, 2026");
+  // The first sentence never ends inside code, a link or an abbreviation.
+  assert.equal(firstSentence("Use `a. B` here. Then more."), "Use `a. B` here.");
+  assert.equal(firstSentence("Open [Settings. Apps](https://x.example/) now. Next."), "Open [Settings. Apps](https://x.example/) now.");
+  assert.equal(firstSentence("Works with e.g. Foo and vs. Bar today. Next."), "Works with e.g. Foo and vs. Bar today.");
+  assert.equal(firstSentence("No end here"), "No end here");
+  // Comments count only on their own line in the header; an unclosed one swallows nothing.
+  assert.equal(parseReleaseNotes("0.3.6", "# T\n<!-- date: 2026-12-01\n- **Label.** Detail. -->\n").date, null);
+  assert.equal(parseReleaseNotes("0.3.6", "# T\n- **Label.** Detail.\n<!-- headline: Too late -->\n").headline, "Label");
 
   // Rendering escapes HTML, formats inline Markdown, makes guide links absolute and drops links that go nowhere.
   const rows = renderShippedReleaseRows([curated, plain], new Set(["routines"]));
@@ -427,11 +436,17 @@ test("release notes become roadmap rows: headline and summary from the first hig
   assert.match(rows, /<time class="rm-date" datetime="2026-12-13">Dec 13, 2026<\/time>/u);
   assert.match(rows, /<span class="rm-date">Released<\/span>/u, "an undated release still renders");
   assert.match(rows, /<h3>Drafts &amp; &lt;panels&gt;<\/h3>/u);
-  assert.match(rows, /Review <strong>drafts<\/strong>, see <a href="https:\/\/threebot\.dev\/docs\/routines\/">the guide<\/a> and &lt;script&gt;\./u);
+  assert.match(rows, /Review <strong>drafts<\/strong>, see <a href="https:\/\/threebot\.dev\/docs\/routines\/" rel="noopener">the guide<\/a> and &lt;script&gt;\./u);
   assert.match(rows, /<h3>Pick <code>models<\/code> faster<\/h3>/u);
   assert.match(rows, /href="https:\/\/github\.com\/swk-tools\/threebot\/releases\/tag\/v0\.3\.1" rel="noopener">v0\.3\.1</u);
   assert.doesNotMatch(rows, /\*\*|`|<script>/u, "no raw Markdown or unescaped HTML");
-  assert.equal(renderShippedReleaseRows([parseReleaseNotes("0.3.5", "- **Gone.** [nowhere](missing.md).")]).includes('href="#"'), false);
+  // Only http(s) links and known guides become links; anything else keeps its text.
+  const links = renderShippedReleaseRows(
+    [parseReleaseNotes("0.3.5", "<!-- summary: [a](missing.md) [b](../SECURITY.md) [c](//evil.example/x) [d](javascript:alert(1)) [e](https://x.example/) [f](routines.md#gates). -->\n- **L.** D.")],
+    new Set(["routines"]),
+  );
+  assert.match(links, /<p>a b c d\) <a href="https:\/\/x\.example\/" rel="noopener">e<\/a> <a href="https:\/\/threebot\.dev\/docs\/routines\/#gates" rel="noopener">f<\/a>\.<\/p>/u);
+  assert.doesNotMatch(links.match(/<p>[\s\S]*?<\/p>/u)?.[0] ?? "", /href="(?!https:\/\/)/u, "summary links are absolute https");
 
   const recent = renderRecentReleaseItems([curated, plain, plain, plain]);
   assert.equal(recent.match(/<li class="rm-mini">/gu)?.length, 3, "the landing page shows the three newest");
@@ -511,11 +526,13 @@ test("anti-drift: the roadmap, landing page and site versions follow release-not
   await writeFile(path.join(welcomeDir, "roadmap", "index.html"), roadmapPage);
   await writeFile(path.join(welcomeDir, "index.html"), '<b data-release-name>Threebot 0.1.0</b>\n<ul>\n  <!-- sync:recent-releases:start -->\n  <!-- sync:recent-releases:end -->\n</ul>\n');
   await writeFile(path.join(welcomeDir, "vs", "grok-bot", "index.html"), '<small class="ver">v0.1.0</small>\n');
+  await mkdir(path.join(welcomeDir, "vs", "new-rival"), { recursive: true });
+  await writeFile(path.join(welcomeDir, "vs", "new-rival", "index.html"), '"softwareVersion": "0.1.0"\n');
   const options = { docsDir, welcomeDir, releaseNotesDir, version: "0.2.10" };
 
   const before = await checkDocsSync(options);
   assert.equal(before.ok, false);
-  for (const page of ["roadmap/index.html", "index.html", "vs/grok-bot/index.html"]) assert.ok(before.drifted.includes(page), `${page} drifted`);
+  for (const page of ["roadmap/index.html", "index.html", "vs/grok-bot/index.html", "vs/new-rival/index.html"]) assert.ok(before.drifted.includes(page), `${page} drifted`);
 
   const { written } = await syncDocs(options);
   assert.ok(written.includes("roadmap/index.html") && written.includes("index.html") && written.includes("vs/grok-bot/index.html"));

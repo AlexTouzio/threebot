@@ -57,13 +57,13 @@ Full page: https://threebot.dev/vs/grok-bot/
 | Models | Anything T3 Code runs: Claude, Codex, Cursor, Grok Build, OpenCode, Gemini via Antigravity, Pi, Hermes and other ACP agents, Ollama | xAI's Grok models |
 | Memory | Plain Markdown files on your disk, searchable with `memory_search` | Kept in xAI's service |
 | Apps & skills | One Settings → Apps, a public catalog of 18 brand-logo connectors and Bot templates, skills in `.bot/skills/` synced to Claude, Codex, Antigravity and Pi with per-Bot switches | Integrations chosen by xAI |
-| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert a conversation; watch the Bot's browser beside chat | What xAI's app allows |
+| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert to before one of your messages where the provider supports it; watch the Bot's browser beside chat | What xAI's app allows |
 | Logins | Encrypted Vault on your machine; Bots fill logins without seeing the password | Connected through xAI's service |
 | Visuals & usage | Live interactive HTML and Mermaid visualizations, plus a Usage Dashboard | What xAI's app shows |
 | Look & language | T3-parity theme engine with Open VSX themes, 8 built-in languages | xAI's app design |
 | Phone | Installable PWA (iOS & Android) with push, Share Target, and approvals over Tailscale or Cloudflare; beta Android and iPhone companions | xAI's own app |
 | Multi-machine | Bots start T3 threads and subagents on any machine linked in T3 Code | Works from xAI's cloud |
-| Updates | Verified one-click updates with automatic rollback; Stable at most once a day, opt-in Nightly every 4 hours | Updated by xAI |
+| Updates | SHA-256-verified one-click updates (Windows `.exe` included), automatic rollback on macOS and Linux, opt-in Nightly every 4 hours | Updated by xAI |
 | License | MIT open source | Closed source |
 
 ### Threebot vs OpenClaw
@@ -82,11 +82,11 @@ Full page: https://threebot.dev/vs/openclaw/
 | Work it can do | Starts T3 threads, worktrees and subagents, with T3's browser, MCP servers and skills | OpenClaw's own tools, skills and sessions |
 | Apps & catalog | One Settings → Apps, a public catalog of 18 brand-logo connectors and Bot templates, skills synced across harnesses | Its own skills and plugins |
 | Memory | Per-Bot `MEMORY.md` plus shared memory, searchable with `memory_search`; opt-in external memory retain on Nightly | Files in its own workspace |
-| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert a conversation | Depends on its runtime and each chat app |
+| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert to before one of your messages where the provider supports it | Depends on its runtime and each chat app |
 | Where you talk | Its own installable phone and desktop app with push, approvals and a Needs You inbox | Chat apps such as WhatsApp, Telegram, Slack and Discord, plus its control UI |
 | Moving over | Built-in OpenClaw and Hermes importers (`SOUL.md`, memory, whole skill folders) for the Bots you pick, previewed first | Your workspace stays plain files |
 | Multi-machine | Any machine linked in T3 Code | Devices paired to its gateway |
-| Updates | Verified one-click updates with automatic rollback; Stable at most once a day, opt-in Nightly every 4 hours | Its own update process |
+| Updates | SHA-256-verified one-click updates (Windows `.exe` included), automatic rollback on macOS and Linux, opt-in Nightly every 4 hours | Its own update process |
 | License | MIT | Open source (MIT) |
 
 ### Threebot for Hermes (standalone GUI & migration)
@@ -148,7 +148,7 @@ No. Bots run on the providers you already use with T3 Code, or on local models. 
 On your own machine or server under `~/.threebot`: Bot folders with Markdown memory, encrypted Vault entries, and the local SQLite database for Projects, Rooms, routine history and the audit log. Nothing is hosted by Threebot.
 
 **How often does Threebot ship?**
-Stable releases ship at most once a day (urgent security fixes excepted), and opt-in Nightly builds are published every 4 hours from `main` whenever new commits have landed. New releases are GitHub Immutable Releases, every update is checked against its SHA-256 sums and rolls back automatically if the new build fails to start, and you switch channels in **Settings → Updates**. See https://threebot.dev/roadmap/ for what shipped and what's next.
+Since Dec 14, 2026, Stable releases ship at most once a day (urgent security fixes excepted), and opt-in Nightly builds are published every 4 hours from `main` whenever new commits have landed. New releases are GitHub Immutable Releases, every update is checked against its SHA-256 sums, macOS and Linux installs roll back automatically if the new build fails to start, and you switch channels in **Settings → Updates**. See https://threebot.dev/roadmap/ for what shipped and what's next.
 
 **How do Bots access up-to-date Threebot documentation?**
 Every Threebot installation bundles its canonical `docs/` offline at `GET /api/docs` and exposes the read-only `threebot_docs` MCP tool on the `bot` server, so Bots can search and read the exact docs for the running version.
@@ -1444,7 +1444,7 @@ threebot rollback      # the version before the last update
 - **Releases & dual-channel updates (Stable & Nightly):** Releases are GitHub release assets: `threebot-<version>.tar.gz` and `SHA256SUMS`. Pushing a `v<version>` tag that matches `package.json` builds and publishes them (`.github/workflows/release.yml`). Tags with a `-` are **Nightly / preview** builds. Switch between **Stable** and **Nightly** anytime in **Settings → Updates** or via `threebot update --preview` (and back to Stable with `threebot update`). Every update checks `SHA256SUMS`, keeps the prior version under `runtime/previous`, and rolls back automatically if `/api/health` fails to come up.
 - **Release notes** follow T3 Code's format, and the app shows them in Settings → Updates, in the update button's popover, and in the in-app **What's new** dialog: a header (`**v0.1.7** · 23 changes from 4 contributors`, bots not counted), 1–7 curated highlights, `### Plus N more changes.`, and GitHub's "What's Changed" list under a "Full changelog" fold.
   - **Required per stable release:** Before tagging a stable release `v<version>`, check in `release-notes/v<version>.md` in the release prep PR with 1–7 bullets in `- **Label.** One sentence.` format (append `(#12, #14)` to map a bullet to the PRs it covers so they are excluded from `Plus N more`; add `(beta)` where it applies). On stable `vX.Y.Z` tags, `.github/workflows/release.yml` validates `release-notes/$GITHUB_REF_NAME.md` immediately and compiles the full GitHub Release body via `scripts/release-notes.mts` (prerelease/nightly tags with `-` keep `--generate-notes`).
-  - **The website follows the notes:** in the same PR, run `node scripts/sync-docs.mts`. It adds the release to [threebot.dev/roadmap](https://threebot.dev/roadmap/) and the home page's recently shipped list, and sets the site's fallback version from `package.json`; CI (`server/docs-registry.test.mts`) fails until it has run. The row uses the first highlight's label and first sentence. Optional HTML comments under the title date the row and replace that text, and never appear in the release body: `<!-- date: YYYY-MM-DD -->`, `<!-- headline: Short title -->`, `<!-- summary: One sentence. -->`.
+  - **The website follows the notes:** in the same PR, run `node scripts/sync-docs.mts`. It adds the release to [threebot.dev/roadmap](https://threebot.dev/roadmap/) and the home page's recently shipped list, and sets the site's fallback version from `package.json`; CI (`server/docs-registry.test.mts`) fails until it has run. The row uses the first highlight's label and first sentence. Optional HTML comments under the title date the row and replace that text, and never appear in the release body: `<!-- date: YYYY-MM-DD -->`, `<!-- headline: Short title -->`, `<!-- summary: One sentence. -->`. Merging the release prep PR publishes threebot.dev right away, so the new row links to a release page that appears only once the tag's release workflow publishes it (usually a few minutes later); tag right after merging. If two PRs that each ran the sync merge back to back, run it again on `main`.
   - To validate a highlights file locally or rebuild/edit release notes manually:
 
   ```sh
@@ -2175,7 +2175,7 @@ Threebot bundles its canonical Markdown documentation (`docs/`) locally so both 
   - `GET /api/docs` (optional `?q=` search query) returns `{ docs: [{ slug, title, summary, category, headings, score? }] }`.
   - `GET /api/docs/:slug` returns raw Markdown (`text/markdown; charset=utf-8`), or JSON `{ slug, title, summary, category, headings, content }` when `Accept: application/json` or `?format=json` is requested.
 - **Agent MCP tool** (`server/docs-mcp.mts`): Exposes read-only `threebot_docs` (`{ action: "list" | "search" | "read", query?: string, slug?: string }`) on the `bot` MCP server with bounded response sizes so any Bot can answer setup, mobile PWA, remote access, MCP, routine, theme, or troubleshooting questions accurately right in chat.
-- **Single-source public sync** (`scripts/sync-docs.mts`): Generates `web/public/welcome/llms.txt`, `web/public/welcome/llms-full.txt`, and `web/public/welcome/docs/` index and per-guide HTML pages from canonical `docs/`, guarded by anti-drift checks in `server/docs-registry.test.mts`.
+- **Single-source public sync** (`scripts/sync-docs.mts`): Generates `web/public/welcome/llms.txt`, `web/public/welcome/llms-full.txt`, `sitemap.xml`, and `web/public/welcome/docs/` index and per-guide HTML pages from canonical `docs/`. It also writes the `/roadmap/` shipped-release rows and filter counts and the home page's recent releases from `release-notes/vX.Y.Z.md` (between `<!-- sync:…:start/end -->` markers), and the site's fallback version from `package.json`. Anti-drift checks in `server/docs-registry.test.mts` fail CI until it has run.
 
 #### Reviewed drafts & optional gateway delivery
 
