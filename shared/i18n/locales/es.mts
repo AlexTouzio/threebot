@@ -2095,6 +2095,8 @@ export const catalog: MessageCatalog = {
   "projects.reconnectingShort": "Reconectando",
   "projects.areasAria": "Áreas",
   "projects.noSearchMatches": "Nada en el tablero coincide con «{query}».",
+  "projects.allOwners": "Todos los responsables",
+  "projects.unassigned": "Sin asignar",
   "projects.panel.todo": "Por hacer",
   "projects.panel.notesAndLinks": "Notas y enlaces",
   "projects.panel.runningNow": "En ejecución",

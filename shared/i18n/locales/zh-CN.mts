@@ -2095,6 +2095,8 @@ export const catalog: MessageCatalog = {
   "projects.reconnectingShort": "重连中",
   "projects.areasAria": "分类区域",
   "projects.noSearchMatches": "看板上没有与「{query}」匹配的内容。",
+  "projects.allOwners": "全部负责人",
+  "projects.unassigned": "未分配",
   "projects.panel.todo": "待办",
   "projects.panel.notesAndLinks": "笔记与链接",
   "projects.panel.runningNow": "正在运行",
