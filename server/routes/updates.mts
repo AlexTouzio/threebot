@@ -17,10 +17,12 @@ import {
   detectInstallKind,
   downloadAndLaunchWindowsInstaller,
   findRelease,
+  pruneWindowsInstallerDownloads,
   runtimePaths,
   startUpdateChecks,
   startUpdater,
   updateLogger,
+  windowsRolledBack,
   type FetchBytes,
   type FetchJson,
   type InstallKind,
@@ -46,6 +48,7 @@ export function createUpdateRoutes({
   fetchReleases,
   fetchBytes,
   spawnInstaller,
+  tmpRoot,
 }: {
   appDir: string;
   dataRoot: string;
@@ -62,6 +65,8 @@ export function createUpdateRoutes({
   fetchReleases?: FetchJson;
   fetchBytes?: FetchBytes;
   spawnInstaller?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+  /** Where Windows installer downloads go (the system temp folder by default). */
+  tmpRoot?: string;
 }) {
   const resolvedInstallKind = installKind ?? detectInstallKind();
   const isRuntimeInstalled = resolvedInstallKind === "runtime";
@@ -85,6 +90,7 @@ export function createUpdateRoutes({
     message?: string;
   }> | null = null;
   const updateLog = updateLogger(dataRoot, { print: null });
+  const autoUpdateStore = createAutoUpdateStore(path.join(appDir, "auto-update.json"));
   const logUpdate = (line: string) => {
     console.log(line);
     updateLog(line);
@@ -137,15 +143,21 @@ export function createUpdateRoutes({
         }
 
         logUpdate(`Windows installer update: ${version} → ${release.version}`);
+        // Remembered across the restart: the next gateway's settle() reports "Updated to", or, when the
+        // launcher's trial put this version back (windows-update.json), "didn't start, rolled back".
+        await autoUpdateStore.update(() => ({ pending: { from: version, to: release.version, url: latest.url, at: new Date().toISOString() } }));
         try {
           await downloadAndLaunchWindowsInstaller(release, {
             log: logUpdate,
             ...(fetchBytes ? { fetchImpl: fetchBytes } : {}),
             ...(spawnInstaller ? { spawnImpl: spawnInstaller } : {}),
+            ...(tmpRoot ? { tmpRoot } : {}),
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           logUpdate(`Windows installer update failed: ${message}`);
+          // Nothing was launched, so nothing restarts: this answer is the whole report.
+          await autoUpdateStore.update((cur) => (cur.pending?.to === release.version ? { pending: null } : {})).catch(() => {});
           throw Object.assign(new Error(message), { status: 502 });
         }
         updating = { version: release.version, startedAt: Date.now() };
@@ -181,11 +193,13 @@ export function createUpdateRoutes({
   }
 
   const autoUpdate = createAutoUpdater({
-    store: createAutoUpdateStore(path.join(appDir, "auto-update.json")),
+    store: autoUpdateStore,
     // Its lines go to gateway.log and, with the updater's own, to logs/update.log.
     version,
     isBusy: busyThreads,
-    installed: versionInstalled(runtimePaths(dataRoot).versions),
+    // A version that was installed and didn't start: kept in runtime/versions by `threebot update`, or
+    // recorded by Threebot.exe when its trial rolled the desktop install back.
+    installed: isWindowsInstaller ? windowsRolledBack(dataRoot) : versionInstalled(runtimePaths(dataRoot).versions),
     log: logUpdate,
     install: async (target) => {
       await startSelfUpdate({
@@ -263,6 +277,12 @@ export function createUpdateRoutes({
     if (secondaryProfile) return;
     // An update this gateway's predecessor started either worked or rolled back; record which for the app.
     await autoUpdate.settle().catch((error) => console.error("auto-update: couldn't read its state", error));
+    // Launched installers keep their download folder; clear out the ones from earlier updates.
+    if (isWindowsInstaller) {
+      void pruneWindowsInstallerDownloads(tmpRoot ? { tmpRoot } : {})
+        .then((removed) => { if (removed.length) logUpdate(`Removed ${removed.length} old Windows installer download${removed.length === 1 ? "" : "s"}`); })
+        .catch(() => {});
+    }
     // Copies that can update themselves check on their own, so the sidebar's update button shows without
     // anyone opening Settings, and an automatic update can start. The checker answers from its stored
     // result until a check is due; the automatic update acts once per new answer.

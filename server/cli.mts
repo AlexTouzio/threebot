@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { activate, channelFor, compareVersions, currentVersion, findRelease, homeDir, installRelease, installedRuntime, parseReleaseChannel, prune, rollback, runtimePaths, updateLogger, type ReleaseChannel } from "./release.mts";
+import { activate, channelFor, compareVersions, currentVersion, findRelease, homeDir, installRelease, installedRuntime, parseReleaseChannel, rollback, runtimePaths, switchVersion, updateLogger, type ReleaseChannel } from "./release.mts";
 import { installService, restartService, serviceInstalled, serviceSpec, serviceSupported, uninstallService } from "./service.mts";
 import { randomBytes } from "node:crypto";
 import { addLocalProfile, addProfile, defaultT3SecretsDir, editProfile, profileConnections, profileDirectory, readProfiles, removeProfile, renewProfileToken } from "./profiles.mts";
@@ -430,25 +430,25 @@ async function update(flags: Flags, rest: string[]) {
     if (managed && !(await confirm(`Restart Threebot to switch from ${from} to ${release.version}? Running Bot turns keep going in T3 Code.`, flags.yes))) {
       stop("Not restarted. Run `threebot update --yes` to switch.");
     }
-    await activate(dir, home);
-    log(`Switched to ${release.version}`);
     if (!managed) {
+      await activate(dir, home);
+      log(`Switched to ${release.version}`);
       log(`Installed ${release.version}. Restart Threebot (\`threebot serve\`) to use it.`);
       return;
     }
-    await restartService(spec());
-    log(`Restarted on ${release.version}; waiting for it to answer`);
-    if (await waitForHealth({ version: release.version, timeoutMs: 90000 })) {
-      const removed = await prune(home);
-      log(`Threebot ${release.version} is running.${removed.length ? ` Removed ${removed.join(", ")}.` : ""}`);
+    // Swap `current` (a junction on Windows), restart, and put the old version back if the new one never answers.
+    const result = await switchVersion(dir, {
+      home,
+      version: release.version,
+      log,
+      restart: () => restartService(spec()),
+      healthy: async (version) => Boolean(await waitForHealth(version ? { version, timeoutMs: 90000 } : { timeoutMs: 60000 })),
+    });
+    if (result.ok) {
+      log(`Threebot ${release.version} is running.${result.removed.length ? ` Removed ${result.removed.join(", ")}.` : ""}`);
       return;
     }
-    // The new version never answered: put the old one back.
-    log(`${release.version} didn't answer; rolling back`);
-    const back = await rollback(home);
-    await restartService(spec());
-    const ok = await waitForHealth({ timeoutMs: 60000 });
-    stop(`${release.version} didn't start, so Threebot went back to ${path.basename(back)}${ok ? "" : ", which isn't answering either"}. Logs: ${path.join(home, "logs", "gateway.log")}`);
+    stop(`${release.version} didn't start, so Threebot went back to ${path.basename(result.back)}${result.backHealthy ? "" : ", which isn't answering either"}. Logs: ${path.join(home, "logs", "gateway.log")}`);
   } catch (error) {
     if (error instanceof CliError) throw error;
     stop(error instanceof Error ? error.message : String(error));

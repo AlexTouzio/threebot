@@ -52,3 +52,36 @@ jobs:
           npm run build --prefix web
       - name: Build the Windows bundle and installer
         run: powershell -ExecutionPolicy Bypass -File windows/build-installer.ps1
+      # Rollback for desktop updates (windows/launcher/rollback.go and installer.iss), end to end: a
+      # first install, an upgrade over it that Threebot.exe's trial must keep, then an update whose
+      # gateway can't start, which Threebot.exe must roll back. The space in THREEBOT_HOME is on purpose.
+      - name: Upgrade over an install, then roll back an update that can't start
+        env:
+          THREEBOT_HOME: ${{ runner.temp }}\threebot home
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setup = (Resolve-Path "dist\windows\Threebot-Setup-$version.exe").Path
+          $install = Join-Path $env:LOCALAPPDATA "Programs\Threebot"
+          function Install-Threebot {
+            $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru
+            if (-not $p.WaitForExit(600000)) { throw "Setup didn't finish" }
+            if ($p.ExitCode -ne 0) { throw "Setup failed ($($p.ExitCode))" }
+          }
+          function Wait-Healthy {
+            for ($i = 0; $i -lt 240; $i++) {
+              try { if ((Invoke-RestMethod http://127.0.0.1:3780/api/health -TimeoutSec 2).version -eq $version) { return } } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            Get-Content (Join-Path $env:THREEBOT_HOME "logs\gateway.log") -Tail 40 -ErrorAction SilentlyContinue
+            throw "The gateway never answered as $version"
+          }
+          Install-Threebot
+          if (Test-Path (Join-Path $install "rollback")) { throw "A first install has nothing to roll back to" }
+          Wait-Healthy
+          Install-Threebot
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\test-rollback.ps1 -InstallDir $install -Mode trial
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\test-rollback.ps1 -InstallDir $install -Mode rollback
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content (Join-Path $env:THREEBOT_HOME "logs\update.log")

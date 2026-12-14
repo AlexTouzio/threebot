@@ -42,7 +42,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [InstallDelete]
 ; Replace the app and Node instead of overlaying them: a file the new version dropped (a stale
-; package left in server\node_modules) must not linger and shadow its replacement.
+; package left in server\node_modules) must not linger and shadow its replacement. On an upgrade
+; PrepareRollback has already moved the working copy into {app}\rollback, so these only remove
+; what a kept backup (an update still on trial) leaves behind.
 Type: filesandordirs; Name: "{app}\app"
 Type: filesandordirs; Name: "{app}\runtime"
 
@@ -63,6 +65,10 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--background"; Flags: nowait; Ch
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\app"
 Type: filesandordirs; Name: "{app}\runtime"
+; The rollback copy of the previous version and what a rollback left behind (windows\launcher\rollback.go).
+Type: filesandordirs; Name: "{app}\rollback"
+Type: filesandordirs; Name: "{app}\.failed-*"
+Type: files; Name: "{app}\.update-trial.lock"
 Type: files; Name: "{app}\Threebot.exe"
 Type: files; Name: "{app}\threebot.ico"
 ; Threebot.exe writes these itself too, so the uninstaller may not have a record of them.
@@ -95,10 +101,148 @@ begin
   Sleep(700);
 end;
 
+// ---------- rollback (the launcher side is windows\launcher\rollback.go) ----------
+//
+// Before an upgrade replaces {app}\app and {app}\runtime, the copy that works moves into
+// {app}\rollback with a marker naming its version and the SHA-256 of its node.exe and Threebot.exe.
+// The next launch keeps the new version only once its gateway answers; otherwise it checks the
+// backup against the marker and puts it back. If this setup itself fails, DeinitializeSetup puts
+// the backup back at once.
+
+var
+  BackupAvailable: Boolean;
+  InstallSucceeded: Boolean;
+
+function ReadAppVersion(Dir: String): String;
+var
+  S: AnsiString;
+begin
+  Result := '';
+  if LoadStringFromFile(Dir + '\VERSION', S) then
+    Result := Trim(String(S));
+end;
+
+function CompleteCopy(Dir: String): Boolean;
+begin
+  Result := (ReadAppVersion(Dir + '\app') <> '') and FileExists(Dir + '\app\server\cli.mjs') and FileExists(Dir + '\runtime\node.exe');
+end;
+
+function SafeSHA256(FileName: String): String;
+begin
+  Result := '';
+  if not FileExists(FileName) then
+    Exit;
+  try
+    Result := Lowercase(GetSHA256OfFile(FileName));
+  except
+    Result := '';
+  end;
+end;
+
+// Writes {app}\rollback\pending, through a temporary file so a reader never sees half of it.
+function WriteRollbackMarker(Backup: String): Boolean;
+var
+  Text, NodeSum, LauncherSum: String;
+begin
+  Result := False;
+  NodeSum := SafeSHA256(Backup + '\runtime\node.exe');
+  if NodeSum = '' then
+    Exit;
+  LauncherSum := SafeSHA256(Backup + '\Threebot.exe');
+  Text := 'from=' + ReadAppVersion(Backup + '\app') + #13#10 + 'to={#MyAppVersion}' + #13#10 + 'node_sha256=' + NodeSum + #13#10;
+  if LauncherSum <> '' then
+    Text := Text + 'launcher_sha256=' + LauncherSum + #13#10;
+  DeleteFile(Backup + '\pending.tmp');
+  if not SaveStringToFile(Backup + '\pending.tmp', Text, False) then
+    Exit;
+  DeleteFile(Backup + '\pending');
+  Result := RenameFile(Backup + '\pending.tmp', Backup + '\pending');
+end;
+
+procedure PrepareRollback();
+var
+  App, Backup: String;
+begin
+  App := ExpandConstant('{app}');
+  Backup := App + '\rollback';
+  // An update still on trial keeps the backup it was taken against: that version is the last one
+  // known to start, while the copy installed now never answered yet.
+  if FileExists(Backup + '\pending') and CompleteCopy(Backup) then
+  begin
+    if WriteRollbackMarker(Backup) then
+      BackupAvailable := True
+    else
+      Log('Rollback: could not rewrite the marker of the kept backup');
+    Exit;
+  end;
+  DelTree(Backup, True, True, True);
+  if not CompleteCopy(App) then
+    Exit; // a first install: nothing that worked to go back to
+  if not ForceDirectories(Backup) then
+    Exit;
+  if not RenameFile(App + '\app', Backup + '\app') then
+  begin
+    Log('Rollback: could not move the installed app aside; upgrading without a rollback copy');
+    DelTree(Backup, True, True, True);
+    Exit;
+  end;
+  if not RenameFile(App + '\runtime', Backup + '\runtime') then
+  begin
+    RenameFile(Backup + '\app', App + '\app');
+    Log('Rollback: could not move the installed runtime aside; upgrading without a rollback copy');
+    DelTree(Backup, True, True, True);
+    Exit;
+  end;
+  if FileExists(App + '\Threebot.exe') then
+    FileCopy(App + '\Threebot.exe', Backup + '\Threebot.exe', False);
+  BackupAvailable := True;
+  if not WriteRollbackMarker(Backup) then
+    Log('Rollback: could not write the marker; the launcher will not trust this backup');
+end;
+
+// The upgrade failed or was cancelled after PrepareRollback, leaving no complete copy in {app}: put
+// the backup back now and start it, instead of waiting for a launch that has nothing to run.
+procedure RestoreRollback();
+var
+  App, Backup: String;
+  ResultCode: Integer;
+begin
+  App := ExpandConstant('{app}');
+  Backup := App + '\rollback';
+  if not CompleteCopy(Backup) then
+    Exit;
+  DelTree(App + '\app', True, True, True);
+  DelTree(App + '\runtime', True, True, True);
+  if not RenameFile(Backup + '\app', App + '\app') then
+    Exit;
+  if not RenameFile(Backup + '\runtime', App + '\runtime') then
+    Exit;
+  if FileExists(Backup + '\Threebot.exe') then
+    FileCopy(Backup + '\Threebot.exe', App + '\Threebot.exe', False);
+  DelTree(Backup, True, True, True);
+  Log('Rollback: the upgrade did not finish; restored the previous version');
+  if FileExists(App + '\Threebot.exe') then
+    Exec(App + '\Threebot.exe', '--background', App, SW_HIDE, ewNoWait, ResultCode);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopGateway();
+  PrepareRollback();
   Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    InstallSucceeded := True;
+end;
+
+procedure DeinitializeSetup();
+begin
+  // Inno Setup has already undone its own file copies; a complete copy left in place is never replaced.
+  if BackupAvailable and not InstallSucceeded and not CompleteCopy(ExpandConstant('{app}')) then
+    RestoreRollback();
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

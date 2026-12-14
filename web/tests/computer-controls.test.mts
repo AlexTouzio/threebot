@@ -187,11 +187,17 @@ test('multi-click sequence resets on time, movement, button, drag, cancellation,
   await clickAt(140, 145, 3200, { button: 2, buttons: 2 }); assert.deepEqual(clickCounts(), [1, 1]);
 });
 
+// The counter follows the OS locale (es-ES writes 10.001, en-US 10,001, fr-FR 10 001): never assume the
+// machine is en-US. Accept this process's own formatting, or the digits with any grouping separator.
+const GROUP = "[.,\\u00a0\\u202f\\u2019' ]?";
+const overLimitCount = (text: string) =>
+  text.includes(`${(10_001).toLocaleString()} / ${(10_000).toLocaleString()}`) || new RegExp(`10${GROUP}001 / 10${GROUP}000`).test(text);
+
 test('over-limit text stays complete until edited within the server limit, including emoji boundaries', async () => {
   await render(); await control(); const oversized = `${'a'.repeat(9999)}👋`;
   await editText(oversized); await submitText();
   assert.equal(inputs().length, 0); assert.equal(editor().value, oversized);
-  assert.equal(editor().getAttribute('aria-invalid'), 'true'); assert.ok(host.textContent.includes(`${(10_001).toLocaleString()} / ${(10_000).toLocaleString()}`));
+  assert.equal(editor().getAttribute('aria-invalid'), 'true'); assert.ok(overLimitCount(host.textContent), host.textContent);
   const send = [...host.querySelectorAll('button')].find(button => button.textContent === 'Send'); assert.equal(send.disabled, true);
   const valid = `${'a'.repeat(9998)}👋`; await editText(valid); await submitText();
   assert.deepEqual(inputs(), [{ type: 'text', text: valid }]); assert.equal(editor().value, '');
