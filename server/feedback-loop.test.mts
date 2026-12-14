@@ -172,8 +172,11 @@ test("'Still seeing it' is asked again only for a new fix commit, not the same f
   assert.equal(await second.reconcileShipped(), 1);
   const again = (await second.listForThread("thread-1")).shipped;
   assert.equal(again[0]?.shippedInVersion, "0.1.58");
-  await second.ackShipped("still-1", "dismissed");
-  assert.equal(await second.reconcileShipped(), 0);
+  await second.ackShipped("still-1", "still_broken");
+  // Downgrading to a build whose manifest has only the older fix doesn't ask about that one again.
+  const downgraded = service(db, { version: "0.1.57", shippedIssues: async () => manifest({ "359": { version: "0.1.56", sha: "aaaaaaaaaaaa" } }) });
+  assert.equal(await downgraded.reconcileShipped(), 0);
+  assert.equal(db.getFeedbackProposal("still-1")?.shippedAck, "still_broken");
   db.close();
 });
 
@@ -185,9 +188,31 @@ test("a shipped card is hidden again when the running build no longer has the fi
   const stable = service(db, { version: "0.1.56", shippedIssues: async () => manifest({ "359": { version: "0.1.57-nightly.20261220.2" } }) });
   assert.deepEqual((await stable.listForThread("thread-1")).shipped, []);
   assert.deepEqual((await stable.shippedSummary()).shipped, []);
+  // A pending stable update that mentions it still says "Includes your report #359".
+  const pending = service(db, {
+    version: "0.1.56",
+    shippedIssues: async () => manifest({ "359": { version: "0.1.57-nightly.20261220.2" } }),
+    getUpdateStatus: async () => ({ updateAvailable: true, latest: { version: "0.1.57", notes: "- Fixes #359" } }),
+  });
+  assert.equal((await pending.shippedSummary()).pendingUpdate?.matchingIssues[0]?.issueNumber, 359);
   // Back on a build with the fix, the unanswered card returns.
   const later = service(db, { version: "0.1.57", shippedIssues: async () => manifest({ "359": { version: "0.1.57-nightly.20261220.2" } }) });
   assert.equal((await later.shippedSummary()).shipped.length, 1);
+  db.close();
+});
+
+test("hidden shipped reports don't use up the chat's card limit", async () => {
+  const db = freshDb();
+  const at = "2026-12-14T00:00:00.000Z";
+  for (let i = 0; i < 25; i += 1) {
+    db.saveFeedbackProposal(filedRow({ id: `hidden-${i}`, issueNumber: 500 + i, issueUrl: `https://github.com/swk-tools/threebot/issues/${500 + i}` }));
+    db.markFeedbackShipped(`hidden-${i}`, "0.1.60", null, `2026-12-14T01:00:${String(i).padStart(2, "0")}.000Z`);
+  }
+  db.saveFeedbackProposal(filedRow({ id: "visible" }));
+  db.markFeedbackShipped("visible", "0.1.50", null, at);
+  const svc = service(db, { version: "0.1.56" });
+  assert.deepEqual((await svc.listForThread("thread-1")).shipped.map((item) => item.id), ["visible"]);
+  assert.deepEqual((await svc.shippedSummary()).shipped.map((item) => item.id), ["visible"]);
   db.close();
 });
 

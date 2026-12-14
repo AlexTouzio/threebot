@@ -14,7 +14,7 @@ import {
 } from "../shared/feedback-context.mts";
 import type { FeedbackDuplicate, FeedbackProposalRow, FeedbackShippedAck, ThreebotDb } from "./db.mts";
 import { channelFor, run } from "./release.mts";
-import { SHIPPED_ISSUES_REPO, shippedVersionFor, type ShippedManifest } from "./shipped-issues.mts";
+import { SHIPPED_ISSUES_REPO, safeCompareVersions, shippedVersionFor, type ShippedManifest } from "./shipped-issues.mts";
 import type { BotRef, ExtraTools, McpAuth, ToolResult } from "./vault-mcp.mts";
 
 export type GithubFeedbackMode = "ask" | "background" | "off";
@@ -357,10 +357,12 @@ export function createFeedbackService({
     prefilledUrl: prefilledIssueUrl({ repo: row.repo, kind: row.kind, title: row.title, body: row.body, version, context: environment() }),
   });
 
+  /** After a downgrade, a channel switch or a rolled-back update this build may not have the recorded fix. */
+  const fixIsRunning = (row: FeedbackProposalRow) =>
+    Boolean(row.shippedInVersion) && (!version || shippedVersionFor({ version: row.shippedInVersion as string }, version) !== null);
+
   const toShipped = (row: FeedbackProposalRow): ShippedReport | null => {
-    if (!row.issueNumber || !row.shippedInVersion) return null;
-    // After a downgrade, a channel switch or a rolled-back update this build may not have the fix.
-    if (version && !shippedVersionFor({ version: row.shippedInVersion }, version)) return null;
+    if (!row.issueNumber || !row.shippedInVersion || !fixIsRunning(row)) return null;
     return {
       id: row.id,
       threadId: row.threadId,
@@ -614,7 +616,8 @@ export function createFeedbackService({
           const shipped = shippedVersionFor(entry, version);
           if (!shipped) continue;
           // "Still seeing it" is asked again only for a new fix commit, not the same fix under a new version.
-          if (row.shippedInVersion && (!entry?.sha || entry.sha === row.shippedSha)) continue;
+          // An older fix (seen after a downgrade) isn't news either.
+          if (row.shippedInVersion && (!entry?.sha || entry.sha === row.shippedSha || (safeCompareVersions(shipped, row.shippedInVersion) ?? 0) <= 0)) continue;
           if (db.markFeedbackShipped(row.id, shipped, entry?.sha ?? null, stamp)) {
             changed += 1;
             threads.add(row.threadId);
@@ -645,6 +648,13 @@ export function createFeedbackService({
     return { id, shippedAck: ack };
   }
 
+  /** Unanswered shipped reports this build has; hidden ones (after a downgrade) don't use up the limit. */
+  const visibleShipped = (threadId: string | null | undefined, limit: number): ShippedReport[] =>
+    db.listShippedFeedback({ threadId: threadId || undefined, limit: 200 })
+      .map(toShipped)
+      .filter((item): item is ShippedReport => item !== null)
+      .slice(0, limit);
+
   /** The user's open reports that a pending update's release notes mention. */
   async function pendingUpdateMatches(): Promise<PendingUpdateMatch | null> {
     // A due update check may go to GitHub; the hint isn't worth holding What's New or Settings for.
@@ -658,7 +668,8 @@ export function createFeedbackService({
     const matchingIssues: PendingUpdateMatch["matchingIssues"] = [];
     const seen = new Set<number>();
     for (const row of db.listFiledFeedback()) {
-      if (!row.issueNumber || seen.has(row.issueNumber) || row.shippedInVersion) continue;
+      // A report shipped in a build this one doesn't have (channel switch) can still be "included" next.
+      if (!row.issueNumber || seen.has(row.issueNumber) || fixIsRunning(row)) continue;
       if (!notesMentionIssue(latest.notes, row.issueNumber, row.repo)) continue;
       seen.add(row.issueNumber);
       matchingIssues.push({ id: row.id, issueNumber: row.issueNumber, title: row.title, issueUrl: `https://github.com/${row.repo}/issues/${row.issueNumber}` });
@@ -677,7 +688,7 @@ export function createFeedbackService({
     const mode = await getMode();
     if (mode === "off") return { version: version ?? null, environment: environment(), shipped: [], pendingUpdate: null };
     await reconcileShipped();
-    const shipped = db.listShippedFeedback({ threadId: threadId || undefined }).map(toShipped).filter((item): item is ShippedReport => item !== null);
+    const shipped = visibleShipped(threadId, 50);
     return { version: version ?? null, environment: environment(), shipped, pendingUpdate: await pendingUpdateMatches() };
   }
 
@@ -693,7 +704,7 @@ export function createFeedbackService({
     if (mode === "off") return { mode, repo, gh, environment: environment(), proposals: [], shipped: [] };
     await reconcileShipped();
     const proposals = db.listFeedbackProposals({ threadId: threadId || undefined, includeDismissed: false, limit: 30 }).map(enrich);
-    const shipped = db.listShippedFeedback({ threadId: threadId || undefined, limit: 20 }).map(toShipped).filter((item): item is ShippedReport => item !== null);
+    const shipped = visibleShipped(threadId, 20);
     return { mode, repo, gh, environment: environment(), proposals, shipped };
   }
 

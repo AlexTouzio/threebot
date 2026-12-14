@@ -30,7 +30,7 @@ export function useSignOut() {
 /** Search keywords per Settings pane so users can jump straight to any control by topic. */
 export const PANE_KEYWORDS: Record<string, string> = {
   account: "profile name sign out logout user",
-  general: "language locale timezone clock keyboard shortcuts telemetry usage stats privacy bug report theme accent updates version",
+  general: "language locale timezone clock keyboard shortcuts telemetry usage stats privacy bug report github issue feedback theme accent updates version",
   usage: "tokens limits quota billing cost weekly chart providers",
   vault: "passwords logins secrets credentials autofill contacts csv",
   permissions: "approvals auto-review full access run everything rules always ask never ask exceptions chat permissions",
@@ -44,5 +44,5 @@ export const PANE_KEYWORDS: Record<string, string> = {
   notifications: "push alerts browser device bell test",
   access: "remote tailscale cloudflare tunnel qr mobile phone url",
   updates: "version release notes channel nightly stable check update",
-  beta: "labs experimental projects board settle threads profiles github feedback",
+  beta: "labs experimental projects board settle threads profiles",
 };
