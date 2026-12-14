@@ -204,12 +204,12 @@ function Overview({ items, itemsById, area, query, narrow }: { items: BoardItem[
   const owners = new Set(items.filter((item) => !item.archived && (isOpenTask(item) || recent(item))).map((item) => taskOwner(item, bots)));
   if (owner) owners.add(owner);
   owners.delete("");
-  const nothing = searching && owner === null && !tasks.length && !projects.length && !machines.length && !loose.length && !notes.length;
+  const nothing = searching && owner === null && !tasks.length && !doneRecently.length && !projects.length && !machines.length && !loose.length && !notes.length;
   return (
     <div className={clsx("projects-overview mx-auto w-full max-w-[1180px] px-4 pt-2 pb-16 sm:px-6", !narrow && "projects-grid")}>
       {nothing && <p role="status" className="projects-span py-10 text-center text-[13.5px] text-muted">{t("projects.noSearchMatches", { query: query.trim() })}</p>}
       {pinned.length > 0 && <div className="projects-span flex flex-wrap gap-2">{pinned.map((item) => <PinnedCard key={item.id} item={item} itemsById={itemsById} />)}</div>}
-      {(!searching || tasks.length > 0 || owner !== null) && <Panel title={t("projects.panel.todo")} count={tasks.length} className="projects-tasks" action={
+      {(!searching || tasks.length > 0 || doneRecently.length > 0 || owner !== null) && <Panel title={t("projects.panel.todo")} count={tasks.length} className="projects-tasks" action={
         <label className="relative flex items-center">
           <select aria-label={t("projects.field.owner")} value={owner === null ? "" : `owner:${owner}`}
             onChange={(event) => setOwner(event.target.value ? event.target.value.slice("owner:".length) : null)}

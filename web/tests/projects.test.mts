@@ -199,6 +199,16 @@ test('the owner filter follows reassignment and unassignment without duplicating
   assert.deepEqual(rows(), ['Ship the page']);
   await choose('All owners');
   assert.deepEqual(rows(), ['Ship the page']);
+  // Searching for a recently completed task keeps the To-do panel visible under All owners.
+  const search = document.querySelector<HTMLInputElement>('input[type="search"]');
+  assert.ok(search);
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(search), 'value')!.set!;
+    setter.call(search, 'Check layout');
+    search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  assert.ok(document.querySelector('.projects-tasks [aria-expanded]'));
+  assert.ok(!document.body.textContent.includes('Nothing on the board matches'));
   assert.ok(calls.every((call) => call.method === 'GET'));
 });
 
