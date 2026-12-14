@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { rotateLogIfNeeded, rotateLogs, startLogRotation } from "./log-rotate.mts";
+import { rotatableLogs, rotateLogIfNeeded, rotateLogs, startLogRotation } from "./log-rotate.mts";
 
 const posix = process.platform !== "win32";
 
@@ -94,17 +94,22 @@ test("rotateLogs handles every growing log in the folder and reports failures wi
   await writeFile(path.join(root, "gateway.log"), "g".repeat(300));
   await writeFile(path.join(root, "update.log"), "u");
   const warnings: string[] = [];
-  const rotated = await rotateLogs(root, { maxBytes: 100, warn: (message) => warnings.push(message) });
+  const rotated = await rotateLogs(root, { maxBytes: 100, files: ["gateway.log", "update.log"], warn: (message) => warnings.push(message) });
   assert.deepEqual(rotated, [path.join(root, "gateway.log")]);
   assert.deepEqual(warnings, []);
   await assert.rejects(() => rotateLogIfNeeded(path.join(root, "gateway.log"), { maxBytes: 0 }), /maxBytes/);
+});
+
+test("Windows leaves gateway.log alone: cmd's >> writer has no O_APPEND", () => {
+  assert.deepEqual(rotatableLogs("win32"), ["update.log", "t3-serve.log"]);
+  assert.deepEqual(rotatableLogs("linux"), ["gateway.log", "update.log", "t3-serve.log"]);
 });
 
 test("startLogRotation rotates right away and stops cleanly", async (t) => {
   const root = await dir(t);
   await writeFile(path.join(root, "gateway.log"), "z".repeat(300));
   const logged: string[] = [];
-  const stop = startLogRotation(root, { maxBytes: 100, intervalMs: 60_000, log: (message) => logged.push(message) });
+  const stop = startLogRotation(root, { maxBytes: 100, intervalMs: 60_000, files: ["gateway.log"], log: (message) => logged.push(message) });
   t.after(stop);
   const deadline = Date.now() + 5000;
   while (!logged.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));

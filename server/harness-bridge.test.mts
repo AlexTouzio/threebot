@@ -159,6 +159,21 @@ test("a profile linked to ~/.gemini is written through the link, and an empty on
   await rm(root, { recursive: true, force: true });
 });
 
+test("a global ~/.gemini entry that still runs the TypeScript bridge moves to the .mjs; any other is left alone", async () => {
+  const { root, userHome, options, bridge, read } = await t3Fixture();
+  const userConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+  await mkdir(path.dirname(userConfig), { recursive: true });
+  await writeFile(userConfig, JSON.stringify({ mcpServers: { threebot: { command: "node", args: ["/old/server/threebot-mcp-bridge.mts"] }, other: { command: "x" } } }));
+  const result = await syncT3AntigravityBridge(options);
+  assert.equal(result.changed.length, 1);
+  assert.deepEqual((await read(userConfig)).mcpServers, { threebot: bridge, other: { command: "x" } });
+  // Already migrated, or pointing somewhere of the user's own: untouched.
+  assert.deepEqual(await syncT3AntigravityBridge(options), { changed: [], failed: [] });
+  await writeFile(userConfig, JSON.stringify({ mcpServers: { threebot: { command: "node", args: ["/custom/bridge.js"] } } }));
+  assert.deepEqual(await syncT3AntigravityBridge(options), { changed: [], failed: [] });
+  await rm(root, { recursive: true, force: true });
+});
+
 test("no T3 Antigravity profile means nothing is written, and a broken file is left alone", async () => {
   const { root, profile, options } = await t3Fixture();
   assert.deepEqual(await syncT3AntigravityBridge(options), { changed: [], failed: [] });

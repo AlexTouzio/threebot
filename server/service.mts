@@ -18,26 +18,33 @@ export const SYSTEM_UNIT_DIR = "/etc/systemd/system";
  */
 export type ServiceScope = "user" | "system";
 
-/** The heap cap a low-memory Linux host gets unless THREEBOT_MAX_OLD_SPACE_MB or NODE_OPTIONS says otherwise. */
+/** The heap caps low-memory Linux hosts get unless THREEBOT_MAX_OLD_SPACE_MB or NODE_OPTIONS says otherwise. */
 export const LOW_MEMORY_HEAP_MB = 384;
-const LOW_MEMORY_HOST_BYTES = 4 * 1024 ** 3;
+export const SMALL_HOST_HEAP_MB = 512;
+const LOW_MEMORY_HOST_BYTES = 2 * 1024 ** 3;
+const SMALL_HOST_BYTES = 4 * 1024 ** 3;
 
 /**
  * Node flags for the gateway itself. On a Linux host with 4 GiB of RAM or less, V8 gets a modest old-space
- * cap so it collects garbage before it grows into memory the Bots' own tools need. It is a flag on the
- * service's command line, not NODE_OPTIONS, so the Node children the gateway starts (a `t3 serve`
- * fallback, managed T3 servers) keep their own defaults. THREEBOT_MAX_OLD_SPACE_MB sets the cap on any
- * host (0 turns it off); a NODE_OPTIONS that already sets --max-old-space-size wins over both.
+ * cap (384 MiB at 2 GiB or less, 512 MiB up to 4 GiB) so it collects garbage before it grows into memory
+ * the Bots' own tools need. It is a flag on the service's command line, not NODE_OPTIONS, so the Node
+ * children the gateway starts (a `t3 serve` fallback, managed T3 servers) keep their own defaults.
+ * THREEBOT_MAX_OLD_SPACE_MB sets the cap on any host (0 turns it off). The service never sees the
+ * installing shell's NODE_OPTIONS, so a --max-old-space-size there is carried onto the command line.
  */
 export function gatewayNodeArgs({ platform = process.platform, totalMem = totalmem(), env = process.env }: { platform?: NodeJS.Platform; totalMem?: number; env?: NodeJS.ProcessEnv } = {}): string[] {
-  if ((env.NODE_OPTIONS ?? "").includes("--max-old-space-size")) return [];
+  const flag = (mb: number) => [`--max-old-space-size=${mb}`];
+  const fromNodeOptions = (env.NODE_OPTIONS ?? "").match(/(?:^|\s)--max-old-space-size=(\d{2,6})(?:\s|$)/);
+  if (fromNodeOptions) return flag(Number(fromNodeOptions[1]));
   const raw = (env.THREEBOT_MAX_OLD_SPACE_MB ?? "").trim();
   if (raw) {
     if (!/^\d{1,6}$/.test(raw)) return [];
     const mb = Number(raw);
-    return mb >= 64 ? [`--max-old-space-size=${mb}`] : [];
+    return mb >= 64 ? flag(mb) : [];
   }
-  return platform === "linux" && totalMem > 0 && totalMem <= LOW_MEMORY_HOST_BYTES ? [`--max-old-space-size=${LOW_MEMORY_HEAP_MB}`] : [];
+  if (platform !== "linux" || totalMem <= 0) return [];
+  if (totalMem <= LOW_MEMORY_HOST_BYTES) return flag(LOW_MEMORY_HEAP_MB);
+  return totalMem <= SMALL_HOST_BYTES ? flag(SMALL_HOST_HEAP_MB) : [];
 }
 
 const xml = (value: string) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -140,11 +147,15 @@ export function quoteUnit(value: string): string {
 /** ExecStart also expands $VARIABLES, so a literal `$` is written `$$` there. */
 const quoteExec = (value: string) => quoteUnit(value).replace(/\$/g, "$$$$");
 
-/** `append:` takes a bare path to the end of the line: no quoting, so refuse what would break it. */
-function unitLogPath(file: string): string {
-  if (/[\r\n\0]/.test(file) || /^\s|\s$/.test(file)) throw new Error(`The log path can't be used in a systemd unit: ${JSON.stringify(file)}`);
+/**
+ * WorkingDirectory= and `append:` take a bare path: systemd expands specifiers there but never strips
+ * quotes, so the path is written as it is, `%` escaped, and refused when it would break the line.
+ */
+function unitPath(file: string, what = "path"): string {
+  if (/[\r\n\0]/.test(file) || /^\s|\s$/.test(file)) throw new Error(`The ${what} can't be used in a systemd unit: ${JSON.stringify(file)}`);
   return file.replace(/%/g, "%%");
 }
+const unitLogPath = (file: string) => unitPath(file, "log path");
 
 export function systemdUnit(spec: ServiceSpec): string {
   const system = spec.scope === "system";
@@ -158,13 +169,15 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-${system && spec.account ? `User=${quoteUnit(spec.account.user)}\n` : ""}ExecStart=${[spec.node, ...spec.nodeArgs, spec.cli, "serve"].map(quoteExec).join(" ")}
-WorkingDirectory=${quoteUnit(spec.home)}
+${system && spec.account ? `User=${unitUser(spec.account.user)}\n` : ""}ExecStart=${[spec.node, ...spec.nodeArgs, spec.cli, "serve"].map(quoteExec).join(" ")}
+WorkingDirectory=${unitPath(spec.home, "working directory")}
 ${Object.entries(spec.env).map(([k, v]) => `Environment=${quoteUnit(`${k}=${v}`)}`).join("\n")}
 Restart=always
 RestartSec=5
-# SIGTERM the gateway first so it closes cleanly, then clean up whatever it left behind.
-KillMode=mixed
+# SIGTERM the gateway and everything it started (profile gateways, managed T3 servers, cloudflared)
+# together, so each closes cleanly; SIGKILL whatever is still running 20 s later. (KillMode=mixed would
+# SIGKILL those children the moment the gateway exits, mid-turn.)
+KillMode=control-group
 TimeoutStopSec=20
 StandardOutput=append:${unitLogPath(spec.log)}
 StandardError=append:${unitLogPath(spec.log)}
@@ -208,6 +221,10 @@ export function resolveServiceScope({ platform = process.platform, uid = process
 
 /** Login names loginctl and User= accept; anything else is never passed on. */
 const SAFE_USER = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}\$?$/;
+function unitUser(user: string): string {
+  if (!SAFE_USER.test(user)) throw new Error(`Can't run a system service as ${JSON.stringify(user)}.`);
+  return user;
+}
 export const lingerCommand = (user: string) => `sudo loginctl enable-linger ${SAFE_USER.test(user) ? user : "$USER"}`;
 
 /** systemd's Linger for a user: "yes", "no", or "unknown" when there is no loginctl (containers, WSL). */
@@ -357,6 +374,13 @@ export async function installService(spec: ServiceSpec, { platform = process.pla
       }
       await fs.writeFile(file, unit, { mode: 0o644 });
     } else {
+      // Root moving back to a user unit: retire the system one so the two never fight over the port.
+      const systemFile = path.join(SYSTEM_UNIT_DIR, spec.unit);
+      if ((process.getuid?.() ?? -1) === 0 && existsSync(systemFile)) {
+        await exec("systemctl", ["disable", "--now", spec.unit]).catch(() => {});
+        await fs.rm(systemFile, { force: true });
+        await exec("systemctl", ["daemon-reload"]).catch(() => {});
+      }
       await fs.writeFile(file, unit);
     }
     await exec("systemctl", systemctl(spec, "daemon-reload"));

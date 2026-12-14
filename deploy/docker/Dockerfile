@@ -44,6 +44,16 @@ COPY --chmod=0755 <<'SH' /usr/local/bin/threebot-entrypoint
 #!/bin/sh
 set -eu
 mkdir -p "$THREEBOT_HOME/logs"
+# Listening beyond loopback with no password would hand anyone who reaches the port your agents.
+case "$HOST" in
+  127.0.0.1|localhost|::1) ;;
+  *)
+    if [ -z "${BOT_PASSWORD:-}" ] && ! grep -qs '"password"' "$THREEBOT_HOME/bots/.botapp/access.json"; then
+      echo "threebot-entrypoint: HOST=$HOST needs a password. Set BOT_PASSWORD (docker-compose.yml reads THREEBOT_PASSWORD)." >&2
+      exit 1
+    fi
+    ;;
+esac
 # Idempotent: writes ~/.threebot/.env and the T3 token the first time (installing T3 Code into the
 # volume), and on every start makes sure T3 Code is running (a detached `t3 serve`, since a
 # container has no service manager). If that fails (say, a slow download), the gateway still starts:
@@ -58,8 +68,10 @@ USER threebot
 WORKDIR /home/threebot
 # HOST=0.0.0.0: listen on the container's interface; docker-compose.yml publishes it on the host's
 # loopback only, and requires a password.
+# NPM_CONFIG_PREFIX: `npm install -g` (the AI tools' CLIs) goes into the volume, as this user, and survives rebuilds.
 ENV HOME=/home/threebot \
     THREEBOT_HOME=/home/threebot/.threebot \
+    NPM_CONFIG_PREFIX=/home/threebot/.local \
     PATH=/home/threebot/.local/bin:/home/threebot/.t3/bin:$PATH \
     HOST=0.0.0.0 \
     PORT=3780

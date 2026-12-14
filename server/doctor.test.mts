@@ -78,6 +78,12 @@ test("a failed unit fails with how to read its logs, and a root system unit says
   assert.ok(system.fix?.includes("journalctl -u threebot.service -n 50 --no-pager"));
 });
 
+test("a non-root check on a box with root's system unit says so instead of 'not installed'", () => {
+  const elsewhere = check(facts({ service: { ...facts().service, installed: false, active: null, systemUnitElsewhere: true }, linger: null }), "service");
+  assert.equal(elsewhere.status, "info");
+  assert.match(elsewhere.summary, /root's system unit/);
+});
+
 test("no service installed warns; no systemd (a container) points at --no-service", () => {
   assert.deepEqual(check(facts({ service: { ...facts().service, installed: false, active: null } }), "service").fix, ["threebot up"]);
   const container = check(facts({ service: { ...facts().service, installed: false, active: null, systemd: false }, linger: null }), "service");
@@ -121,6 +127,11 @@ test("parsers read /proc/meminfo, /etc/os-release and SSH_CONNECTION", () => {
   assert.equal(sshTargetFrom({ SSH_CONNECTION: "198.51.100.2 51234 203.0.113.7 22" }, "root"), "root@203.0.113.7");
   assert.equal(sshTargetFrom({ SSH_CONNECTION: "2001:db8::2 51234 2001:db8::1 22" }, "me"), "me@[2001:db8::1]");
   assert.equal(sshTargetFrom({ SSH_CONNECTION: "x y $(evil) 22" }, "me"), null);
+  // A NAT'd cloud VM sees its private address: the laptop needs the public one.
+  assert.equal(sshTargetFrom({ SSH_CONNECTION: "198.51.100.2 51234 10.0.1.5 22" }, "ubuntu"), "ubuntu@<your-server>");
+  assert.equal(sshTargetFrom({ SSH_CONNECTION: "198.51.100.2 51234 172.31.4.9 22" }, "ubuntu"), "ubuntu@<your-server>");
+  assert.equal(sshTargetFrom({ SSH_CONNECTION: "198.51.100.2 51234 100.72.1.1 22" }, "ubuntu"), "ubuntu@<your-server>");
+  assert.equal(sshTargetFrom({ SSH_CONNECTION: "198.51.100.2 51234 172.32.0.1 22" }, "ubuntu"), "ubuntu@172.32.0.1");
   assert.equal(sshTargetFrom({}, "me"), null);
 });
 

@@ -4,7 +4,9 @@
 #   docker compose -f deploy/docker/docker-compose.yml up -d --build
 #   docker compose -f deploy/docker/docker-compose.yml logs -f
 #
-# Then sign in to an AI provider inside the container (sign-in links open on any device):
+# Then install an AI tool inside the container (it lands in the volume) and sign in; sign-in links
+# open on any device:
+#   docker compose -f deploy/docker/docker-compose.yml exec threebot npm install -g @anthropic-ai/claude-code
 #   docker compose -f deploy/docker/docker-compose.yml exec threebot claude auth login
 #
 # The app is published on the host's loopback only (127.0.0.1:3780). Reach it with

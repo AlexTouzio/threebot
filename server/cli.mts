@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { userInfo } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { activate, channelFor, compareVersions, currentVersion, findRelease, homeDir, installRelease, installedRuntime, parseReleaseChannel, prune, rollback, runtimePaths, updateLogFile, updateLogger, type ReleaseChannel } from "./release.mts";
@@ -134,6 +134,12 @@ function serviceCli() {
 const requestedScope = (): ServiceScope | null => (flags.system === true ? "system" : flags.user === true ? "user" : null);
 /** The service to install (`up`, `service install`) or to manage (everything else). */
 const spec = (purpose: "install" | "manage" = "manage") => serviceSpec({ cli: serviceCli(), home, scope: resolveServiceScope({ requested: requestedScope(), purpose }) });
+/**
+ * BOT_PASSWORD as the gateway sees it: from ~/.threebot/.env, or, where no background service is
+ * installed (Docker, `threebot serve` under a supervisor), from this environment, which the gateway
+ * then shares. A systemd or launchd service never sees the shell that runs this command.
+ */
+const envPassword = () => readEnvFile().BOT_PASSWORD || (serviceSupported() && serviceInstalled(spec()) ? "" : process.env.BOT_PASSWORD ?? "");
 const currentUser = () => { try { return userInfo().username; } catch { return process.env.USER || process.env.LOGNAME || ""; } };
 
 /** The fields of the gateway's /api/health answer this file reads. */
@@ -289,8 +295,14 @@ async function installBackgroundService(): Promise<string> {
       fail("systemd isn't running on this machine (a container or WSL?). Run `threebot up --no-service`, then keep `threebot serve` running under tmux, supervisord, s6 or your container's start command.");
     }
     const sudoUser = process.env.SUDO_USER;
-    if (process.getuid?.() === 0 && !requestedScope() && sudoUser && sudoUser !== "root") {
-      fail(`You ran this with sudo. Run it as ${sudoUser} without sudo for a user service, or pass --system to run Threebot as root.`);
+    if (process.getuid?.() === 0 && sudoUser && sudoUser !== "root") {
+      if (!requestedScope()) fail(`You ran this with sudo. Run it as ${sudoUser} without sudo for a user service, or pass --system to run Threebot as root.`);
+      // `sudo -E` (or a sudoers that keeps HOME) would make a root service own another account's files.
+      let rootHome = "";
+      try { rootHome = userInfo().homedir; } catch { /* no passwd entry */ }
+      if (rootHome && path.resolve(homedir()) !== path.resolve(rootHome)) {
+        fail(`HOME is ${homedir()}, not root's ${rootHome}: a root service would take over another account's files. Use \`sudo -i\` (or log in as root) and run it again.`);
+      }
     }
   }
   const s = spec("install");
@@ -445,7 +457,7 @@ async function status(flags: Flags) {
     service: { supported: serviceSupported(), installed: serviceSupported() && serviceInstalled(spec()) },
     gateway: h ? { running: true, version: h.version, url: `http://127.0.0.1:${portOf()}` } : { running: false },
     t3: { url: settings().T3_URL || "http://127.0.0.1:3773" },
-    access: { password: Boolean(saved.password) || Boolean(process.env.BOT_PASSWORD), tailscale: Boolean(saved.tailscale?.enabled), tunnel: Boolean(saved.tunnel?.enabled) },
+    access: { password: Boolean(saved.password) || Boolean(envPassword()), tailscale: Boolean(saved.tailscale?.enabled), tunnel: Boolean(saved.tunnel?.enabled) },
   };
   if (flags.json) return say(JSON.stringify(out, null, 2));
   say(`Threebot ${out.version}${out.installed ? "" : " (source checkout)"}`);
@@ -588,7 +600,7 @@ const accessOnDisk = async () =>
 /** A password (a quick tunnel is public), cloudflared, and the tunnel switched on for the next gateway start. */
 async function prepareTunnel() {
   const saved = await accessStore().read();
-  if (!saved.password && !process.env.BOT_PASSWORD) {
+  if (!saved.password && !envPassword()) {
     if (!process.stdin.isTTY) fail("A Cloudflare link is public, so it needs a password first. Set one with `threebot password` (it reads from stdin too), then run this again.");
     say("A Cloudflare link is public: set the password the app will ask for.");
     await setPassword();
@@ -644,7 +656,7 @@ async function tunnelCommand([action = "status"]: string[]) {
     return void (await restartIfManaged());
   }
   if (action !== "on") fail(`Unknown tunnel action: ${action}`);
-  if (!saved.password && !process.env.BOT_PASSWORD) fail("A Cloudflare link is public. Set a password first with `threebot password`.");
+  if (!saved.password && !envPassword()) fail("A Cloudflare link is public. Set a password first with `threebot password`.");
   await prepareTunnel();
   if (!(await restartIfManaged())) return;
   const url = await waitForTunnelUrl();
@@ -677,7 +689,7 @@ async function doctorCommand() {
     spec: spec(),
     appDir: appDirOf(),
     bridgePath: path.join(here, BRIDGE_FILE),
-    botPasswordSet: Boolean(process.env.BOT_PASSWORD),
+    botPasswordSet: Boolean(envPassword()),
     cfAccess: Boolean(process.env.CF_ACCESS_TEAM_DOMAIN && process.env.CF_ACCESS_AUD),
     user: currentUser(),
   });

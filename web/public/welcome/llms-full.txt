@@ -1485,7 +1485,7 @@ threebot doctor          # checks the server and prints a fix for anything wrong
 
 - **Keep it running after you log out.** Without linger, systemd stops your user services, Threebot's and T3 Code's, the moment your last SSH session closes. `threebot up` and `threebot service install` turn it on for you; when polkit refuses, they print `sudo loginctl enable-linger <user>` in a warning. `threebot doctor` shows `Linger: yes/no`.
 - **Logged in as root?** A fresh VPS often only has root, and root's `systemctl --user` usually has no session bus. As root, `threebot up` installs a system unit, `/etc/systemd/system/threebot.service` (`WantedBy=multi-user.target`), and `threebot service status|restart|uninstall` manage it. Pass `--system` or `--user` to choose explicitly. Under `sudo` from another account it stops and asks you to choose, so a user install never turns into a root one by accident. A dedicated non-root user (`adduser threebot`) is still the safer choice.
-- **Unattended restarts.** The unit sets `StartLimitIntervalSec=0`, so a boot-time race or a port clash never leaves the service permanently stopped, and `KillMode=mixed` with `TimeoutStopSec=20` for a clean stop.
+- **Unattended restarts.** The unit sets `StartLimitIntervalSec=0`, so a boot-time race or a port clash never leaves the service permanently stopped, and `TimeoutStopSec=20`: on stop, the gateway and everything it started get SIGTERM together and 20 seconds to close.
 - **2–4 GiB of RAM.** Add swap: it's the difference between a slow build and an OOM kill. `threebot doctor` warns at 2 GiB or less with no swap and prints these commands:
 
   ```sh
@@ -1494,17 +1494,18 @@ threebot doctor          # checks the server and prints a fix for anything wrong
   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
   ```
 
-  On a host with 4 GiB or less, the service runs the gateway with `--max-old-space-size=384`, so V8 collects garbage before it grows into memory the Bots' tools need. Set `THREEBOT_MAX_OLD_SPACE_MB` (`0` turns it off) before `threebot up` to choose another cap, or set `--max-old-space-size` in `NODE_OPTIONS` yourself. Each active Bot on Antigravity or Pi also runs a small stdio MCP bridge; it is plain JavaScript on `node:http`, about 55–60 MB of RSS each on Linux.
+  On a host with 4 GiB or less, the service runs the gateway with a heap cap (`--max-old-space-size=384` at 2 GiB or less, `512` up to 4 GiB), so V8 collects garbage before it grows into memory the Bots' tools need. Set `THREEBOT_MAX_OLD_SPACE_MB` (`0` turns it off), or `--max-old-space-size` in `NODE_OPTIONS`, before `threebot up` to choose another cap. Each active Bot on Antigravity or Pi also runs a small stdio MCP bridge; it is plain JavaScript on `node:http`, about 55–60 MB of RSS each on Linux.
 - **Docker.** [`deploy/docker/`](https://github.com/swk-tools/threebot/tree/main/deploy/docker) runs Threebot and T3 Code in one container as an unprivileged user, with all state in one named volume, a healthcheck on `/api/health`, and the port published on the host's loopback only. It requires a password:
 
   ```sh
   git clone https://github.com/swk-tools/threebot && cd threebot
   export THREEBOT_PASSWORD='a long passphrase'
   docker compose -f deploy/docker/docker-compose.yml up -d --build
+  docker compose -f deploy/docker/docker-compose.yml exec threebot npm install -g @anthropic-ai/claude-code
   docker compose -f deploy/docker/docker-compose.yml exec threebot claude auth login
   ```
 
-  Update by pulling and rebuilding (`git pull` and the same `up -d --build`); `threebot update` doesn't apply inside the image.
+  AI tools installed with `npm install -g` land in the volume, so they survive rebuilds. Update Threebot by pulling and rebuilding (`git pull` and the same `up -d --build`); `threebot update` doesn't apply inside the image. Behind a reverse proxy on the host, every request reaches the container from Docker's bridge address, so the sign-in lockout counts all clients as one; use a long password.
 - **Your own domain (Caddy or nginx).** Keep `HOST=127.0.0.1`, set a password with `threebot password`, and put a reverse proxy on the same server in front of `127.0.0.1:3780`. [`deploy/reverse-proxy/Caddyfile`](https://github.com/swk-tools/threebot/blob/main/deploy/reverse-proxy/Caddyfile) gets a certificate automatically; [`nginx.conf`](https://github.com/swk-tools/threebot/blob/main/deploy/reverse-proxy/nginx.conf) works with certbot. Both pass WebSocket upgrades, keep the original `Host` and set `X-Forwarded-For` and `X-Forwarded-Proto`. Threebot only trusts `X-Forwarded-For` from a proxy on the same machine. Set `APP_URL=https://your-domain` in `~/.threebot/.env` so the links Bots share are absolute.
 
 #### Keep a Bot running from a checkout

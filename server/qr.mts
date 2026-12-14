@@ -289,9 +289,9 @@ export function encodeQr(text: string, { ecc = "L", mask }: { ecc?: QrEcc; mask?
 
 /**
  * Two module rows per text line with half blocks, dark on an explicit white background so it scans
- * on light and dark terminal themes alike, with a two-module quiet zone.
+ * on light and dark terminal themes alike, with the standard four-module quiet zone.
  */
-export function renderQrHalfBlocks(modules: boolean[][], { quiet = 2, color = true }: { quiet?: number; color?: boolean } = {}): string {
+export function renderQrHalfBlocks(modules: boolean[][], { quiet = 4, color = true }: { quiet?: number; color?: boolean } = {}): string {
   const size = modules.length + quiet * 2;
   const dark = (x: number, y: number) => {
     const mx = x - quiet, my = y - quiet;

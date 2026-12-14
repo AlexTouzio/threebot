@@ -6,7 +6,7 @@ import { arch, release, totalmem } from "node:os";
 import path from "node:path";
 import { antigravityBridgeStatus } from "./harness-bridge.mts";
 import { run } from "./release.mts";
-import { lingerCommand, lingerState, serviceActiveState, serviceFile, serviceInstalled, serviceSupported, systemdRunning, type ServiceSpec } from "./service.mts";
+import { lingerCommand, lingerState, serviceActiveState, serviceFile, serviceInstalled, serviceSupported, SYSTEM_UNIT_DIR, systemdRunning, type ServiceSpec } from "./service.mts";
 import { findT3, isHeadless, isLoopbackT3Url, probeT3 } from "./t3-setup.mts";
 
 export type DoctorStatus = "ok" | "warn" | "fail" | "info";
@@ -39,6 +39,8 @@ export type DoctorFacts = {
     active: string | null;
     /** Whether systemd runs this machine (Linux only; null elsewhere). */
     systemd: boolean | null;
+    /** A user-scope check that found root's system unit in /etc/systemd/system instead. */
+    systemUnitElsewhere?: boolean;
   };
   linger: { user: string; state: "yes" | "no" | "unknown" } | null;
   gateway: { running: boolean; version: string | null; url: string };
@@ -82,9 +84,22 @@ export function sshTargetFrom(env: NodeJS.ProcessEnv, user: string): string | nu
   if (parts.length < 4) return null;
   const server = parts[2];
   if (!/^[0-9A-Fa-f.:]+$/.test(server)) return null;
-  const host = server.includes(":") ? `[${server}]` : server;
   const safeUser = /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(user) ? user : "you";
+  // Behind NAT (AWS, GCP, most clouds) the server sees its private address, which a laptop can't reach.
+  if (isPrivateAddress(server)) return `${safeUser}@<your-server>`;
+  const host = server.includes(":") ? `[${server}]` : server;
   return `${safeUser}@${host}`;
+}
+
+/** RFC 1918, CGNAT (100.64/10), loopback, link-local and IPv6 ULA / link-local addresses. */
+export function isPrivateAddress(address: string): boolean {
+  const v4 = address.replace(/^::ffff:/i, "").match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254);
+  }
+  const lower = address.toLowerCase();
+  return lower === "::1" || /^f[cd]/.test(lower) || /^fe[89ab]/.test(lower);
 }
 
 export const formatBytes = (bytes: number) =>
@@ -160,6 +175,9 @@ export function evaluateDoctor(f: DoctorFacts): DoctorCheck[] {
       status = s.installed ? "warn" : "info";
       summary = "systemd isn't running here (container or WSL)";
       fix.push("threebot up --no-service   # then run `threebot serve` under tmux, supervisord, s6 or Docker");
+    } else if (!s.installed && s.systemUnitElsewhere) {
+      status = "info"; summary = "Installed as root's system unit (/etc/systemd/system/threebot.service)";
+      details.push("Manage it as root: sudo threebot service status");
     } else if (!s.installed) {
       status = "warn"; summary = `Not installed (${kind})`;
       fix.push("threebot up");
@@ -176,7 +194,7 @@ export function evaluateDoctor(f: DoctorFacts): DoctorCheck[] {
       if (f.linger.state === "no" && (s.installed || s.scope === "user")) {
         if (status === "ok" || status === "info") status = "warn";
         details.push(s.scope === "system"
-          ? "Threebot itself is a system service, but T3 Code's t3.service is a user service and stops when you log out."
+          ? "Threebot itself is a system service, but T3 Code's t3.service and in-app updates (systemd-run --user) need this account's user manager, which stops when you log out."
           : "systemd stops threebot.service and T3 Code's t3.service when your last SSH session closes.");
         fix.push(lingerCommand(f.linger.user));
       }
@@ -330,7 +348,10 @@ export async function collectDoctorFacts(input: DoctorInput): Promise<DoctorFact
     nodeVersion: process.version,
     home: input.home, diskFree, diskTotal,
     gatewayLog: { file: logFile, bytes: logBytes },
-    service: { supported, installed, scope: input.spec.scope, file: supported ? serviceFile(input.spec, platform) : null, active, systemd },
+    service: {
+      supported, installed, scope: input.spec.scope, file: supported ? serviceFile(input.spec, platform) : null, active, systemd,
+      systemUnitElsewhere: linux && !installed && input.spec.scope === "user" && existsSync(path.join(SYSTEM_UNIT_DIR, input.spec.unit)),
+    },
     linger,
     gateway: { running: Boolean(health?.ok), version: health?.version ?? null, url: `http://127.0.0.1:${input.port}` },
     t3: { url: input.t3Url, binary: findT3({ platform, env }), loopback: isLoopbackT3Url(input.t3Url), reachable: probed.reachable, version: probed.version },

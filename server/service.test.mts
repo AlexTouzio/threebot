@@ -67,7 +67,7 @@ const recorder = (answers: Record<string, string | Error> = {}) => {
 test("the systemd unit survives an unattended server: no start limit, a clean stop, every directive valid in --user", () => {
   const unit = systemdUnit(spec);
   assert.match(unit, /^\[Unit\][\s\S]*^StartLimitIntervalSec=0$[\s\S]*^\[Service\]/m);
-  assert.match(unit, /^KillMode=mixed$/m);
+  assert.match(unit, /^KillMode=control-group$/m);
   assert.match(unit, /^TimeoutStopSec=20$/m);
   assert.match(unit, /^Restart=always$/m);
   assert.match(unit, /^WantedBy=default\.target$/m);
@@ -94,15 +94,20 @@ test("unit values can't inject directives, and specifiers and $ are escaped", ()
   assert.equal(quoteUnit("/home/100%/x"), "/home/100%%/x");
   const unit = systemdUnit(serviceSpec({ node: "/usr/bin/node", cli: "/opt/$HOME/cli.mjs", home: "/h", nodeArgs: [] }));
   assert.match(unit, /^ExecStart=\/usr\/bin\/node \/opt\/\$\$HOME\/cli\.mjs serve$/m);
-  assert.throws(() => systemdUnit(serviceSpec({ node: "/usr/bin/node", cli: "/c.mjs", home: "/h\n[Service]", nodeArgs: [] })), /line break|log path/);
+  assert.throws(() => systemdUnit(serviceSpec({ node: "/usr/bin/node", cli: "/c.mjs", home: "/h\n[Service]", nodeArgs: [] })), /line break|working directory|log path/);
+  // WorkingDirectory= is never quoted: systemd wouldn't unquote it.
+  assert.match(systemdUnit(serviceSpec({ node: "/usr/bin/node", cli: "/c.mjs", home: "/srv/o'neil 1/.threebot", nodeArgs: [] })), /^WorkingDirectory=\/srv\/o'neil 1\/\.threebot$/m);
+  assert.throws(() => systemdUnit(serviceSpec({ node: "/usr/bin/node", cli: "/c.mjs", home: "/h", scope: "system", user: "root\nExecStartPre=/x", uid: 0, nodeArgs: [] })), /system service/);
 });
 
 test("low-memory Linux hosts cap the gateway's heap on its command line, not in NODE_OPTIONS", () => {
   assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 2 * 1024 ** 3, env: {} }), ["--max-old-space-size=384"]);
-  assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 4 * 1024 ** 3, env: {} }), ["--max-old-space-size=384"]);
+  assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 4 * 1024 ** 3, env: {} }), ["--max-old-space-size=512"]);
   assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 8 * 1024 ** 3, env: {} }), []);
   assert.deepEqual(gatewayNodeArgs({ platform: "darwin", totalMem: 2 * 1024 ** 3, env: {} }), []);
-  assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 2 * 1024 ** 3, env: { NODE_OPTIONS: "--max-old-space-size=900" } }), []);
+  // The service never sees the installing shell's NODE_OPTIONS, so its cap is carried onto the command line.
+  assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 2 * 1024 ** 3, env: { NODE_OPTIONS: "--max-old-space-size=900" } }), ["--max-old-space-size=900"]);
+  assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 16 * 1024 ** 3, env: { NODE_OPTIONS: "--enable-source-maps" } }), []);
   assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 16 * 1024 ** 3, env: { THREEBOT_MAX_OLD_SPACE_MB: "1024" } }), ["--max-old-space-size=1024"]);
   assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 2 * 1024 ** 3, env: { THREEBOT_MAX_OLD_SPACE_MB: "0" } }), []);
   assert.deepEqual(gatewayNodeArgs({ platform: "linux", totalMem: 2 * 1024 ** 3, env: { THREEBOT_MAX_OLD_SPACE_MB: "1; rm -rf /" } }), []);

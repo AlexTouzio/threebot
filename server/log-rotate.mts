@@ -19,6 +19,14 @@ export const LOG_ROTATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** The logs under THREEBOT_HOME/logs that only ever grow. */
 export const ROTATED_LOGS = ["gateway.log", "update.log", "t3-serve.log"];
 
+/**
+ * The logs that are safe to copy-truncate here. On Windows the runner writes gateway.log through cmd's
+ * `>>`, which seeks to the end once and keeps its own offset (no O_APPEND): after a truncate its next
+ * write lands at the old offset, so the file would never shrink. It is left alone there.
+ */
+export const rotatableLogs = (platform: NodeJS.Platform = process.platform) =>
+  platform === "win32" ? ROTATED_LOGS.filter((name) => name !== "gateway.log") : [...ROTATED_LOGS];
+
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const CHUNK = 64 * 1024;
 
@@ -78,7 +86,7 @@ export async function rotateLogIfNeeded(file: string, { maxBytes = LOG_MAX_BYTES
 
 /** Rotate every log in `dir` that only grows. Failures are reported per file and never thrown. */
 export async function rotateLogs(dir: string, options: RotateOptions & { files?: string[]; warn?: (message: string) => void } = {}): Promise<string[]> {
-  const { files = ROTATED_LOGS, warn = (message: string) => console.warn(message), ...rotate } = options;
+  const { files = rotatableLogs(), warn = (message: string) => console.warn(message), ...rotate } = options;
   const rotated: string[] = [];
   for (const name of files) {
     const file = path.join(dir, name);
