@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { ArrowRightLeft, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
-import { QuickModelPicker } from "../QuickModelPicker";
+import { ModelPicker } from "../ModelPicker";
 import { CodingWorkRows } from "../MachinesPane";
 import { BotExportDialog } from "../BotArchive";
 import { BotMcpSection } from "../McpServers";
@@ -112,7 +112,7 @@ function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | null }) 
   const change = (selection: ModelSelection) => (key && key !== main
     ? threadClient(key).dispatch({ type: "thread.model-selection.set", threadId: threadTarget(key).threadId, modelSelection: selection })
     : setBotModel(bot.slug, selection)).catch((error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
-  return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}><div className="flex min-h-11 items-center rounded-2xl bg-card px-2.5 py-1.5"><QuickModelPicker threadId={key} environmentId={bot.activeEnvironmentId ?? bot.environmentId} value={model} onModel={change} /></div></DetailsSection></div>;
+  return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}><ModelPicker threadId={key} environmentId={bot.activeEnvironmentId ?? bot.environmentId} value={model} onChange={change} title={t("modelPicker.modelAndEffortAria")} triggerClassName="min-h-11 rounded-2xl bg-card px-3 py-1.5 hover:bg-[var(--bg-hover)]" /></DetailsSection></div>;
 }
 
 /** Which machine hosts this Bot right now, plus native T3 ThreadHandoff ("Move to machine…"). */
