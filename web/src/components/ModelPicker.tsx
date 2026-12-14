@@ -318,9 +318,9 @@ function placement(anchor: Element | null): CSSProperties | undefined {
   const width = Math.min(440, window.innerWidth - margin * 2);
   const below = window.innerHeight - rect.bottom - gap - margin;
   const above = rect.top - gap - margin;
-  const down = below >= 420 || below >= above;
+  const down = below >= 360 || below >= above;
   const room = down ? below : above;
-  if (room < 420) return undefined;
+  if (room < 360) return undefined;
   return {
     "--mp-left": `${Math.round(Math.min(Math.max(margin, rect.left), window.innerWidth - width - margin))}px`,
     "--mp-width": `${Math.round(width)}px`,
