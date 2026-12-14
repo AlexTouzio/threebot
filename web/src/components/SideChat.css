@@ -20,8 +20,9 @@
 
 @keyframes side-chat-in { from { opacity: 0; transform: translateX(16px); } }
 
-@media (max-width: 768px) {
-  .side-chat-sheet { inset: max(44px, env(safe-area-inset-top)) 0 0 0; width: 100%; border-top: 1px solid var(--border); border-left: 0; border-radius: 18px 18px 0 0; animation-name: side-chat-up; }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  /* Anchored inside #root, which already reserves env(safe-area-inset-top). */
+  .side-chat-sheet { inset: 44px 0 0 0; width: 100%; border-top: 1px solid var(--border); border-left: 0; border-radius: 18px 18px 0 0; animation-name: side-chat-up; }
   .side-chat-bar { border-radius: 18px 18px 0 0; }
   @keyframes side-chat-up { from { opacity: 0; transform: translateY(24px); } }
 }

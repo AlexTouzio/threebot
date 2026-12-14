@@ -104,7 +104,7 @@ export function Modal({ onClose, onBack, children, className, title, label = "Di
   }, []);
   return createPortal(
     <div style={backdropStyle} className={clsx("bot-modal-backdrop fixed inset-0 z-50 grid place-items-center bg-[var(--overlay)] p-4", backdropClassName)} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={panel} data-bot-modal role="dialog" aria-modal="true" aria-labelledby={title !== undefined ? titleId : undefined} aria-label={title === undefined ? label : undefined} tabIndex={-1} className={clsx("pop-in flex max-h-[90vh] min-w-0 flex-col overflow-y-auto rounded-2xl border border-line bg-elevated shadow-[var(--shadow-pop)]", className)}>
+      <div ref={panel} data-bot-modal role="dialog" aria-modal="true" aria-labelledby={title !== undefined ? titleId : undefined} aria-label={title === undefined ? label : undefined} tabIndex={-1} className={clsx("pop-in flex max-h-[90dvh] min-w-0 flex-col overflow-y-auto rounded-2xl border border-line bg-elevated shadow-[var(--shadow-pop)]", className)}>
         {title !== undefined && (
           <div className="bot-modal-header flex min-h-12 shrink-0 items-center gap-2 border-b border-line pr-2 pl-4">
             {onBack && <IconButton onClick={onBack} aria-label="Back">{backIcon ?? <ChevronLeft size={20} />}</IconButton>}
