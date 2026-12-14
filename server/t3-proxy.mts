@@ -7,6 +7,10 @@ import { environmentPath, type EnvironmentTarget } from "./environment-routes.mt
 import { encodeBody, isCompressible, pickEncoding } from "./static-compression.mts";
 import { createPendingQueue, MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BYTES, MAX_WS_PAYLOAD, messageBytes, sendWithin } from "./ws-limits.mts";
 import type { HttpError } from "./routes/router.mts";
+import { createThrottledLog } from "./t3-transient.mts";
+
+// Every open chat tab reconnects while T3 restarts: one line per 30 s, not one per tab per retry.
+const upstreamErrors = createThrottledLog((line) => console.error(line), { windowMs: 30_000 });
 
 // ---------- T3 HTTP proxy ----------
 export async function proxyT3(req: IncomingMessage, res: ServerResponse, t3Path: string, target: EnvironmentTarget) {
@@ -128,7 +132,10 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     target.searchParams.set("clientAppVersion", "bot-0.1.0");
     const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
     const queue = createPendingQueue<RawData | string>(MAX_UPSTREAM_BUFFERED_BYTES);
-    upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES); });
+    upstream.on("open", () => {
+      upstreamErrors.recover(`chat:${environment.baseUrl}`, "upstream ws: T3 answers again");
+      for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES);
+    });
     client.on("message", (data, isBinary) => {
       const msg = isBinary ? data : data.toString();
       if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, msg, MAX_UPSTREAM_BUFFERED_BYTES);
@@ -137,7 +144,7 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     upstream.on("message", (data, isBinary) => sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES));
     const closeBoth = () => { try { client.close(); } catch {} try { upstream.close(); } catch {} };
     upstream.on("close", closeBoth);
-    upstream.on("error", (e) => { console.error("upstream ws error", e.message); closeBoth(); });
+    upstream.on("error", (e) => { upstreamErrors.warn(`chat:${environment.baseUrl}`, `upstream ws error ${e.message}`); closeBoth(); });
     client.on("close", closeBoth);
     client.on("error", closeBoth);
   });

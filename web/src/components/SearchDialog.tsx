@@ -341,7 +341,7 @@ export function SearchDialog() {
   const optionId = (index: number) => `${listId}-${index}`;
   let index = 0;
   return (
-    <Modal onClose={() => openDialog(null)} className="search-dialog mt-[-20vh] w-[560px]">
+    <Modal onClose={() => openDialog(null)} className="search-dialog mt-[-20dvh] w-[560px]">
       <div className="search-field flex items-center gap-2.5 border-b border-line px-4">
         <span className="search-input flex min-w-0 flex-1 items-center gap-2.5">
           <Search size={16} className="shrink-0 text-muted" />

@@ -181,11 +181,15 @@ export function createUpdateRoutes({
   }
 
   const autoUpdate = createAutoUpdater({
-    store: createAutoUpdateStore(path.join(appDir, "auto-update.json")),
+    store: createAutoUpdateStore(path.join(appDir, "auto-update.json"), { log: logUpdate }),
     // Its lines go to gateway.log and, with the updater's own, to logs/update.log.
     version,
     isBusy: busyThreads,
     installed: versionInstalled(runtimePaths(dataRoot).versions),
+    canAutoUpdate,
+    // Default ON only for the primary profile running a Stable build on the Stable channel so
+    // switching a Nightly build back to Stable never silently downgrades it without user action.
+    defaultAuto: () => canAutoUpdate && !secondaryProfile && getUpdateChannel() === "stable" && channelFor(version) === "stable",
     log: logUpdate,
     install: async (target) => {
       await startSelfUpdate({
@@ -211,7 +215,6 @@ export function createUpdateRoutes({
       ...updates,
       channel: updateChannel,
       ...autoState,
-      ...(canAutoUpdate ? {} : { auto: false }),
     };
   }
 

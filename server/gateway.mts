@@ -727,7 +727,12 @@ const botSkillsRoutes = createBotSkillsRoutes({
 });
 const botRoutes = createBotRoutes({
   appDir, listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, saveBot: botWorkspace.saveBot,
-  createBot: botWorkspace.createBot, selectMainBot: botWorkspace.selectMainBot, removeBot: botWorkspace.removeBot,
+  createBot: botWorkspace.createBot, selectMainBot: botWorkspace.selectMainBot, removeBot: async (slug: string) => {
+    const bots = await botWorkspace.removeBot(slug);
+    // Its Vault token files go with it, not an hour later.
+    await botTools.dropBotTokens(slug).catch(() => {});
+    return bots;
+  },
   archivedBotIdentities, adoptableProjects: botWorkspace.adoptableProjects,
   remoteAdoptableProjects: async () => {
     const [{ machines: list }, bots, localId] = await Promise.all([cluster.machines.list({ maxAge: 5_000 }), botWorkspace.listBots(), localEnvironmentId().catch(() => null)]);
@@ -803,6 +808,7 @@ function activateLocalT3(nextToken: string) {
   localIdentity = null;
   t3Ext.cache.clear();
   usageDashboardRoutes.clearCache();
+  settingsRoutes.clearUsageAccounts();
   secretMasker.addSecret(trimmed);
   if (!remoteOnly) { provisioner?.stop(); provisioner = createLocalProvisioner(); }
   if (!remoteOnly && !pushNotifierStarted) { pushNotifierStarted = true; pushNotifier.start(); modelFailover.start(); }

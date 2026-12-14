@@ -4,6 +4,7 @@ import { Chat } from "./components/Chat";
 import { ComputerDock } from "./components/ComputerDock";
 import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { Sidebar } from "./components/Sidebar";
+import { StaleUpdateBanner } from "./components/StaleUpdateBanner";
 import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
@@ -295,7 +296,9 @@ function Shell() {
     }
   }, [settings, showSetup, bot, page, noBots, waitingForProviders, wizardDismissed]);
   const content = (
-    <div ref={shell} className="app-shell flex h-full bg-app">
+    <div className="flex h-full flex-col bg-app">
+      <StaleUpdateBanner suppressed={wizardOpen} />
+      <div ref={shell} className="app-shell flex min-h-0 flex-1 bg-app">
       {/* On a phone the list stays mounted under an open screen, for the back swipe to reveal. */}
       <div className={narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>
       {!narrow && !sidebarCompact && <ColumnDivider column="sidebar" />}
@@ -363,6 +366,7 @@ function Shell() {
           />
         </Suspense>
       )}
+      </div>
     </div>
   );
   return <WorkScope open={page === "work"}>{content}</WorkScope>;
@@ -477,7 +481,7 @@ function Dialogs() {
       </Suspense>
       <WhatsNewHost />
       <ValueSignalsRecorder />
-      {toastMsg && <div className="pop-in fixed bottom-6 left-1/2 z-[70] w-max max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-2xl bg-pill px-4 py-2 text-[13px] text-pill-fg shadow-[var(--shadow-pop)]" role="status">{toastMsg}{toastLink && <> <a href={toastLink.href} target="_blank" rel="noopener noreferrer" onClick={toastLink.open && ((e) => { e.preventDefault(); toastLink.open!(); useApp.setState({ toast: null, toastLink: null }); })} className="font-medium underline underline-offset-2">{toastLink.label}</a></>}</div>}
+      {toastMsg && <div className="pop-in fixed bottom-[calc(1.5rem+env(safe-area-inset-bottom,0px))] left-1/2 z-[70] w-max max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-2xl bg-pill px-4 py-2 text-[13px] text-pill-fg shadow-[var(--shadow-pop)]" role="status">{toastMsg}{toastLink && <> <a href={toastLink.href} target="_blank" rel="noopener noreferrer" onClick={toastLink.open && ((e) => { e.preventDefault(); toastLink.open!(); useApp.setState({ toast: null, toastLink: null }); })} className="font-medium underline underline-offset-2">{toastLink.label}</a></>}</div>}
     </>
   );
 }
