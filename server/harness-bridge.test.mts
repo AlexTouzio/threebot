@@ -126,7 +126,7 @@ test("the gateway replaces a versioned Node command with the stable PATH entry",
   const botDir = path.join(botsRoot, "example");
   await mkdir(botDir, { recursive: true });
   const expected = {
-    command: path.join(bin, node), args: [path.join(root, "threebot-mcp-bridge.mts")],
+    command: path.join(bin, node), args: [path.join(root, "threebot-mcp-bridge.mjs")],
   };
   await workspace.writeMcpConfig(botDir, "example");
   assert.deepEqual((await read(configPath)).mcpServers.threebot, expected);
@@ -156,6 +156,21 @@ test("a profile linked to ~/.gemini is written through the link, and an empty on
   assert.equal((await lstat(profile("linked"))).isSymbolicLink(), true);
   assert.equal(await readlink(profile("empty")), userConfig);
   assert.deepEqual(await read(userConfig), { mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" }, threebot: bridge } });
+  await rm(root, { recursive: true, force: true });
+});
+
+test("a global ~/.gemini entry that still runs the TypeScript bridge moves to the .mjs; any other is left alone", async () => {
+  const { root, userHome, options, bridge, read } = await t3Fixture();
+  const userConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+  await mkdir(path.dirname(userConfig), { recursive: true });
+  await writeFile(userConfig, JSON.stringify({ mcpServers: { threebot: { command: "node", args: ["/old/server/threebot-mcp-bridge.mts"] }, other: { command: "x" } } }));
+  const result = await syncT3AntigravityBridge(options);
+  assert.equal(result.changed.length, 1);
+  assert.deepEqual((await read(userConfig)).mcpServers, { threebot: bridge, other: { command: "x" } });
+  // Already migrated, or pointing somewhere of the user's own: untouched.
+  assert.deepEqual(await syncT3AntigravityBridge(options), { changed: [], failed: [] });
+  await writeFile(userConfig, JSON.stringify({ mcpServers: { threebot: { command: "node", args: ["/custom/bridge.js"] } } }));
+  assert.deepEqual(await syncT3AntigravityBridge(options), { changed: [], failed: [] });
   await rm(root, { recursive: true, force: true });
 });
 

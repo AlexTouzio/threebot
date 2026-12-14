@@ -51,7 +51,7 @@ import { withFileLock } from "./file-lock.mts";
 import type { FileSnapshots } from "./file-snapshots.mts";
 import { isPathInside, writeInside } from "./fs-safe.mts";
 import { readJson, SLUG_RE, slugify } from "./gateway-http.mts";
-import { syncT3AntigravityBridge } from "./harness-bridge.mts";
+import { BRIDGE_FILE, syncT3AntigravityBridge } from "./harness-bridge.mts";
 import {
   ADOPTED_INSTRUCTIONS,
   instructionTextError,
@@ -331,7 +331,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     antigravityBridge = antigravityBridge.then(async () => {
       const { changed, failed } = await syncT3AntigravityBridge({
         t3StateDir: process.env.T3_STATE_DIR ?? path.join(homedir(), ".t3", "userdata"),
-        bridgePath: path.join(here, "threebot-mcp-bridge.mts"),
+        bridgePath: path.join(here, BRIDGE_FILE),
         command: antigravityNode,
       });
       for (const file of changed) console.log(`[antigravity] Bot tools bridge set in ${file}`);

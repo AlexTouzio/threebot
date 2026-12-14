@@ -25,6 +25,12 @@ export type HarnessBridgeStatus = {
   otherServers: string[];
 };
 
+/**
+ * The bridge file every harness config points at: plain JavaScript, so each per-Bot process skips
+ * Node's TypeScript stripper (threebot-mcp-bridge.mts only re-exports it for older configs).
+ */
+export const BRIDGE_FILE = "threebot-mcp-bridge.mjs";
+
 type McpConfig = { mcpServers?: Record<string, unknown>; [key: string]: unknown };
 
 function geminiHome(home: string | undefined, env: NodeJS.ProcessEnv): string {
@@ -149,11 +155,26 @@ export async function t3AntigravityConfigPaths(t3StateDir: string, userHome = ho
   return [...paths].sort();
 }
 
-/** Puts the bridge in every T3 Antigravity profile. Idempotent; a file it can't parse is left alone. */
+/**
+ * Puts the bridge in every T3 Antigravity profile. Idempotent; a file it can't parse is left alone.
+ * ~/.gemini's own config is only touched when `threebot bridge install` put an entry there that still
+ * runs the old TypeScript bridge, so that one moves to the lighter .mjs too.
+ */
 export async function syncT3AntigravityBridge(options: { t3StateDir: string; bridgePath: string; command: string; userHome?: string; now?: Date }): Promise<{ changed: string[]; failed: string[] }> {
   const changed: string[] = [];
   const failed: string[] = [];
-  for (const configPath of await t3AntigravityConfigPaths(options.t3StateDir, options.userHome, failed)) {
+  const paths = await t3AntigravityConfigPaths(options.t3StateDir, options.userHome, failed);
+  const userConfig = path.join(options.userHome ?? homedir(), ".gemini", "config", "mcp_config.json");
+  const legacy = await readConfig(userConfig).then((config) => {
+    const entry = config.mcpServers?.threebot as { args?: unknown } | undefined;
+    const first = Array.isArray(entry?.args) ? entry.args[0] : null;
+    return typeof first === "string" && first.endsWith("threebot-mcp-bridge.mts");
+  }, () => false);
+  if (legacy) {
+    const real = await fs.realpath(userConfig).catch(() => userConfig);
+    if (!paths.includes(real)) paths.push(real);
+  }
+  for (const configPath of paths) {
     try {
       const result = await installAntigravityBridge({ configPath, bridgePath: options.bridgePath, command: options.command, now: options.now });
       if (result.changed) changed.push(configPath);
