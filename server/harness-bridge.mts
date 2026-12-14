@@ -23,6 +23,10 @@ export type HarnessBridgeStatus = {
   bridgeExists: boolean;
   installed: boolean;
   otherServers: string[];
+  /** The `command` the installed entry runs the bridge with; null until the bridge is installed. */
+  command: string | null;
+  /** Whether that command still resolves, the way the OS would look it up. */
+  commandResolves: boolean;
 };
 
 /**
@@ -81,10 +85,43 @@ async function writeConfig(file: string, config: McpConfig, now: Date): Promise<
   return backup;
 }
 
+/** On Windows a bare name is found through PATHEXT, so `node` matches `node.exe`. */
+function candidateNames(command: string, env: NodeJS.ProcessEnv): string[] {
+  if (process.platform !== "win32" || path.extname(command)) return [command];
+  const extensions = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  return [command, ...extensions.flatMap((extension) => [command + extension.toLowerCase(), command + extension.toUpperCase()])];
+}
+
+const looksLikePath = (command: string): boolean => command.includes("/") || command.includes("\\");
+
+/**
+ * Whether Antigravity would still find the command: an absolute path is checked directly, a bare
+ * name on PATH, and a relative path either as given or against the config's own directory.
+ */
+export function bridgeCommandResolves(command: string, { env = process.env, configPath }: { env?: NodeJS.ProcessEnv; configPath?: string } = {}): boolean {
+  if (looksLikePath(command)) {
+    if (existsSync(command)) return true;
+    return !path.isAbsolute(command) && configPath !== undefined && existsSync(path.resolve(path.dirname(configPath), command));
+  }
+  const pathEnv = env.PATH ?? env.Path ?? "";
+  for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
+    if (candidateNames(command, env).some((name) => existsSync(path.join(dir, name)))) return true;
+  }
+  return false;
+}
+
+function configuredCommand(config: McpConfig): string | null {
+  const entry = config.mcpServers?.threebot;
+  if (!entry || typeof entry !== "object") return null;
+  const command = (entry as { command?: unknown }).command;
+  return typeof command === "string" && command.trim() ? command : null;
+}
+
 export async function antigravityBridgeStatus(options: HarnessBridgeOptions): Promise<HarnessBridgeStatus> {
   const configPath = options.configPath ?? antigravityConfigPath({ home: options.home, env: options.env });
   const config = await readConfig(configPath);
   const servers = Object.keys(config.mcpServers ?? {});
+  const command = configuredCommand(config);
   return {
     configPath,
     bridgePath: options.bridgePath,
@@ -92,7 +129,20 @@ export async function antigravityBridgeStatus(options: HarnessBridgeOptions): Pr
     bridgeExists: existsSync(options.bridgePath),
     installed: servers.includes("threebot"),
     otherServers: servers.filter((name) => name !== "threebot"),
+    command,
+    commandResolves: command !== null && bridgeCommandResolves(command, { env: options.env, configPath }),
   };
+}
+
+export const BRIDGE_COMMAND_MISSING = 'Status: installed, but the command no longer exists — run "threebot bridge install" to point it at this node.';
+
+/** The lines `threebot bridge status` prints below the paths; a stale command replaces the plain status line. */
+export function antigravityBridgeStatusLines(status: HarnessBridgeStatus): string[] {
+  const lines: string[] = [];
+  if (status.command !== null) lines.push(`Command: ${status.command}`);
+  if (status.command !== null && !status.commandResolves) lines.push(BRIDGE_COMMAND_MISSING);
+  else lines.push(`Status: ${status.installed ? "installed" : "not installed"}${status.bridgeExists ? "" : " (bridge file missing)"}`);
+  return lines;
 }
 
 export async function installAntigravityBridge(options: HarnessBridgeOptions): Promise<{ changed: boolean; status: HarnessBridgeStatus; backup: string | null }> {
