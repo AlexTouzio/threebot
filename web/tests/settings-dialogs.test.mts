@@ -1660,3 +1660,38 @@ test("New Bot saves chosen and new sections, and the sidebar menu toggles Bot Cr
   assert.equal(host.querySelectorAll(".pinned-bot").length, 2);
   assert.deepEqual(requests.filter(({ url }) => url === "/api/bots/beta").map(({ body }) => JSON.parse(body)), [{ creator: true }, { creator: false }]);
 });
+
+test("GitHub issue feedback lives in General, not Labs, and Updates names the user's report a pending release fixes", async (t) => {
+  Object.defineProperty(globalThis, "location", { configurable: true, value: window.location });
+  t.after(() => { delete (globalThis as { location?: unknown }).location; });
+  window.happyDOM.setWindowSize({ width: 1200, height: 900 });
+  settings = { ...settings, githubFeedback: "ask" };
+  useApp.setState({ settings });
+  const base = handleRequest;
+  handleRequest = async (url, init) => {
+    if (url.startsWith("/api/feedback?") || url === "/api/feedback") return Response.json({ mode: settings.githubFeedback, repo: "swk-tools/threebot", gh: { installed: false, authenticated: false, login: null }, proposals: [] });
+    if (url === "/api/feedback/shipped") return Response.json({ version: "0.1.55", environment: {}, shipped: [], pendingUpdate: { version: "0.1.56", matchingIssues: [{ id: "p1", issueNumber: 359, title: "Quick Tunnel link goes stale", issueUrl: "https://github.com/swk-tools/threebot/issues/359" }] } });
+    if (url.startsWith("/api/system")) return Response.json({ version: "0.1.55", platform: "linux", installed: true, service: true, installKind: "runtime", canUpdate: true, canAutoUpdate: true, updateAvailable: true, latest: { version: "0.1.56", url: "https://github.com/swk-tools/threebot/releases/tag/v0.1.56", notes: "Fixes #359", publishedAt: null }, current: null, error: null, checkedAt: null, auto: false, channel: "stable" });
+    if (url === "/api/updates/channel") return Response.json({ channel: "stable" });
+    return base(url, init);
+  };
+  useApp.setState({ settingsPane: "general" }); await render();
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const control = labeled<HTMLSelectElement>("Flag Threebot issues to GitHub");
+  assert.ok(control, "the GitHub feedback control is in General");
+  assert.equal(control.value, "ask");
+  assert.match(document.body.textContent, /GitHub issue feedback/);
+  assert.doesNotMatch(document.body.textContent, /Labs/, "no Labs badge on a default-on setting");
+  await select("Flag Threebot issues to GitHub", "background");
+  assert.equal(settings.githubFeedback, "background");
+
+  useApp.setState({ settingsPane: "beta" }); await render();
+  assert.equal(labeled("Flag Threebot issues to GitHub"), null, "Labs no longer carries it");
+
+  useApp.setState({ settingsPane: "updates" }); await render();
+  await act(async () => { for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const note = document.querySelector("[data-update-includes-report]");
+  assert.ok(note, "Includes your report note");
+  assert.match(note.textContent, /Includes your report #359/);
+  assert.equal(note.querySelector("a")?.getAttribute("href"), "https://github.com/swk-tools/threebot/issues/359");
+});

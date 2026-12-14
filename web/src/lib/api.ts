@@ -1,5 +1,6 @@
 import type { CloudTranscription, CloudTranscriptionPatch } from "./cloudSpeech";
 import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, Settings, ThreadMeta, ThreadPreview } from "./types";
+import type { FeedbackClientContext, FeedbackRuntimeContext } from "../../../shared/feedback-context.mts";
 
 type Session = { authenticated: boolean; passwordRequired: boolean; accessLogin: boolean };
 
@@ -94,12 +95,42 @@ export type FeedbackProposal = {
   createdAt: string;
   updatedAt: string;
   prefilledUrl: string;
+  shippedInVersion?: string | null;
+  shippedAck?: FeedbackShippedAck | null;
+  /** Open issues that looked like the same report when it was proposed. */
+  duplicates?: FeedbackDuplicate[] | null;
+};
+export type FeedbackShippedAck = "fixed" | "still_broken" | "dismissed";
+export type FeedbackDuplicate = { number: number; title: string; url: string };
+/** Safe runtime context for the issue footer (version, channel, OS); see shared/feedback-context.mts. */
+export type FeedbackEnvironment = FeedbackRuntimeContext;
+/** A filed report whose fix is in the version this copy runs. */
+export type ShippedReport = {
+  id: string;
+  threadId: string;
+  botSlug: string | null;
+  botName: string | null;
+  kind: FeedbackKind;
+  title: string;
+  repo: string;
+  issueNumber: number;
+  issueUrl: string;
+  shippedInVersion: string;
+  shippedNotifiedAt: string | null;
+};
+export type ShippedSummary = {
+  version: string | null;
+  environment: FeedbackEnvironment;
+  shipped: ShippedReport[];
+  pendingUpdate: { version: string; matchingIssues: Array<{ id: string; issueNumber: number; title: string; issueUrl: string }> } | null;
 };
 export type FeedbackResponse = {
   mode: GithubFeedbackMode;
   repo: string;
   gh: GhAuthStatus;
+  environment?: FeedbackEnvironment;
   proposals: FeedbackProposal[];
+  shipped?: ShippedReport[];
 };
 
 export type ProfileColor = "slate" | "blue" | "green" | "purple" | "rose" | "amber";
@@ -212,7 +243,13 @@ export const api = {
     const qs = params.toString();
     return req<FeedbackResponse>(`/api/feedback${qs ? `?${qs}` : ""}`, { signal, cache: "no-store" });
   },
-  sendFeedback: (id: string, input: { title?: string; body?: string; enableBackground?: boolean } = {}) =>
+  feedbackShipped: (threadId?: string, signal?: AbortSignal) =>
+    req<ShippedSummary>(`/api/feedback/shipped${threadId ? `?thread=${encodeURIComponent(threadId)}` : ""}`, { signal, cache: "no-store" }),
+  linkFeedback: (id: string, issue: string) =>
+    req<{ proposal: FeedbackProposal; mode: GithubFeedbackMode }>(`/api/feedback/${encodeURIComponent(id)}/link`, { method: "POST", body: JSON.stringify({ issue }) }),
+  ackFeedback: (id: string, ack: FeedbackShippedAck) =>
+    req<{ id: string; shippedAck: FeedbackShippedAck }>(`/api/feedback/${encodeURIComponent(id)}/ack`, { method: "POST", body: JSON.stringify({ ack }) }),
+  sendFeedback: (id: string, input: { title?: string; body?: string; enableBackground?: boolean; client?: FeedbackClientContext } = {}) =>
     req<{ proposal: FeedbackProposal; mode: GithubFeedbackMode; gh: GhAuthStatus }>(`/api/feedback/${encodeURIComponent(id)}/send`, { method: "POST", body: JSON.stringify(input) }),
   dismissFeedback: (id: string, input: { disableForever?: boolean } = {}) =>
     req<{ proposal: FeedbackProposal; mode: GithubFeedbackMode }>(`/api/feedback/${encodeURIComponent(id)}/dismiss`, { method: "POST", body: JSON.stringify(input) }),
