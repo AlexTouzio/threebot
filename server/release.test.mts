@@ -1120,7 +1120,7 @@ test("a Windows installer update remembers itself, so the next start reports upd
 
     // Threebot.exe saw the new version fail and couldn't put the old one back: a start of the old
     // version still says the update failed; a late start of the new one keeps "Updated to".
-    await stuck.autoUpdate.dismiss();
+    writeFileSync(path.join(appDir, "auto-update.json"), JSON.stringify({ ...state(), notice: null, skip: [] }));
     record("failed");
     const failedRecord = routes(from);
     await failedRecord.boot();

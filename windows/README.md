@@ -30,6 +30,10 @@ version proves it starts:
    so the app shows that the update didn't start and was rolled back. An upgrade that fails part-way
    is rolled back by the installer itself.
 
+While the installer runs, and while a launch tries an update or puts the old version back, it holds
+`.update-trial.lock` in the install folder. Any other launch waits for it instead of touching
+half-copied folders. A lock whose holder has exited is taken over at once.
+
 Each step goes to `%USERPROFILE%\.threebot\logs\update.log`. Only one rollback copy is kept, and
 installer downloads older than an hour are removed from the temp folder. After a rollback, Apps & Features
 may still list the newer version until the next update. Check the rollback on an installed copy with

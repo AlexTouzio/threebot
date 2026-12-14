@@ -53,7 +53,7 @@ const (
 	// How long a launch waits for the installer or another launch to let go of the trial lock: a
 	// whole trial and rollback, and some time for the installer to finish copying files.
 	busyWait = trialTimeout + restoredTimeout + 2*time.Minute
-	// A lock older than this, or held by a process that is gone, belongs to a launcher that died.
+	// A lock that names no pid and is older than this was left by a launcher that died.
 	staleLockAfter = 30 * time.Minute
 	// A backup marked in progress for longer than this was abandoned by an installer that died.
 	inProgressFresh = 30 * time.Minute
@@ -382,11 +382,14 @@ func cleanupLeftovers(installDir string, now time.Time) {
 	}
 }
 
+const (
+	processQueryLimitedInformation = 0x1000
+	stillActive                    = 259
+)
+
 // processAlive reports whether pid is a running process (a pid that can't be opened for another
 // reason, such as access, counts as running).
 func processAlive(pid int) bool {
-	const processQueryLimitedInformation = 0x1000
-	const stillActive = 259
 	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
 	if err != nil {
 		return errors.Is(err, syscall.ERROR_ACCESS_DENIED)
@@ -399,38 +402,76 @@ func processAlive(pid int) bool {
 	return code == stillActive
 }
 
-// acquireTrialLock keeps two launches (the installer's --background run and a click on the shortcut)
-// from trying or restoring at the same time. The returned func releases it.
-func acquireTrialLock(installDir string, now time.Time) (func(), bool) {
+// lockHolderAlive reports whether pid is still the process that wrote a lock at lockTime: running,
+// and started before then. Windows reuses pids, so a process that started later is someone else.
+func lockHolderAlive(pid int, lockTime time.Time) bool {
+	if !processAlive(pid) {
+		return false
+	}
+	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	if err != nil {
+		return true // alive but not ours to inspect: assume it holds the lock
+	}
+	defer syscall.CloseHandle(h)
+	var created, exited, kernel, user syscall.Filetime
+	if err := syscall.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
+		return true
+	}
+	return !time.Unix(0, created.Nanoseconds()).After(lockTime.Add(2 * time.Second))
+}
+
+// errLockHeld means another launch, or the installer, holds the trial lock.
+var errLockHeld = errors.New("another launch or the installer is busy with the update")
+
+// acquireTrialLock keeps two launches (the installer's --background run and a click on the shortcut),
+// and a launch and the installer, from trying, restoring or copying at the same time. The returned
+// func releases it. A holder that is alive keeps it however long it takes (an installer waiting on a
+// dialog); one that is gone loses it at once. Only a lock naming no pid falls back to its age.
+func acquireTrialLock(installDir string, now time.Time) (func(), error) {
 	lock := filepath.Join(installDir, trialLockName)
+	mine := strconv.Itoa(os.Getpid())
 	for attempt := 0; attempt < 2; attempt++ {
 		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
-			fmt.Fprintf(f, "%d\n", os.Getpid())
+			fmt.Fprintf(f, "%s\n", mine)
 			f.Close()
-			return func() { _ = os.Remove(lock) }, true
+			return func() {
+				// Only our own: never a lock someone else took over after us.
+				if data, err := os.ReadFile(lock); err == nil && strings.TrimSpace(string(data)) == mine {
+					_ = os.Remove(lock)
+				}
+			}, nil
 		}
 		info, statErr := os.Stat(lock)
 		if statErr != nil {
-			return func() {}, false
+			return func() {}, fmt.Errorf("couldn't create the update lock: %w", err)
 		}
 		data, _ := os.ReadFile(lock)
-		pid, pidErr := strconv.Atoi(strings.TrimSpace(string(data)))
-		holderGone := pidErr == nil && pid > 0 && pid != os.Getpid() && !processAlive(pid)
-		if !holderGone && now.Sub(info.ModTime()) < staleLockAfter {
-			return func() {}, false
+		var stale bool
+		if pid, pidErr := strconv.Atoi(strings.TrimSpace(string(data))); pidErr == nil && pid > 0 {
+			stale = !lockHolderAlive(pid, info.ModTime())
+		} else {
+			stale = now.Sub(info.ModTime()) >= staleLockAfter
 		}
-		_ = os.Remove(lock) // left by a launcher that died mid-trial
+		if !stale {
+			return func() {}, errLockHeld
+		}
+		_ = os.Remove(lock) // left by a launcher or installer that died
 	}
-	return func() {}, false
+	return func() {}, errLockHeld
 }
 
-// waitForTrialLock takes the trial lock, waiting up to timeout for whoever holds it.
+// waitForTrialLock takes the trial lock, waiting up to timeout for whoever holds it. A folder the
+// lock can't be created in at all isn't waited on: the copy that follows reports why.
 func waitForTrialLock(installDir string, timeout time.Duration) (func(), bool) {
 	deadline := time.Now().Add(timeout)
 	for {
-		if release, ok := acquireTrialLock(installDir, time.Now()); ok {
+		release, err := acquireTrialLock(installDir, time.Now())
+		if err == nil {
 			return release, true
+		}
+		if !errors.Is(err, errLockHeld) {
+			return func() {}, true
 		}
 		if !time.Now().Before(deadline) {
 			return func() {}, false
@@ -506,9 +547,15 @@ func settleUpdate(installDir, home string, ops gatewayOps) trialOutcome {
 	// Taken before anything is looked at: the installer holds it (with its own pid) from before it
 	// moves the working copy aside until every file is in place, and another launch holds it while it
 	// tries an update or puts the old version back.
-	release, ok := acquireTrialLock(installDir, ops.now())
-	if !ok {
+	release, err := acquireTrialLock(installDir, ops.now())
+	if errors.Is(err, errLockHeld) {
 		return trialBusy
+	} else if err != nil {
+		// Nothing can be moved in a folder this launch can't write to: start as usual.
+		if hasMarker(installDir) {
+			ops.log("Windows update: " + err.Error() + "; leaving the update for a later launch")
+		}
+		return noTrial
 	}
 	defer release()
 	defer func() { cleanupLeftovers(installDir, ops.now()) }()

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -288,7 +289,13 @@ func TestSettleUpdateWaitsForAnotherLaunchHoldingTheLock(t *testing.T) {
 	if got := settleUpdate(installDir, home, g.ops()); got != trialBusy || len(g.starts) != 0 {
 		t.Fatalf("outcome %v, starts %v", got, g.starts)
 	}
-	// Even a live pid stops counting after staleLockAfter (Windows reuses pids).
+	// A live holder keeps it however long it takes (an installer waiting on a dialog)...
+	g.now = time.Now().Add(2 * staleLockAfter)
+	if got := settleUpdate(installDir, home, g.ops()); got != trialBusy {
+		t.Fatalf("outcome %v: a live holder lost the lock to its age", got)
+	}
+	g.now = time.Now()
+	// ...but a process that started after the lock was written isn't its holder (Windows reuses pids).
 	old := time.Now().Add(-2 * staleLockAfter)
 	if err := os.Chtimes(lock, old, old); err != nil {
 		t.Fatal(err)
@@ -338,6 +345,37 @@ func TestALaunchWhileTheInstallerRunsTouchesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(lock); !os.IsNotExist(err) {
 		t.Fatal("the lock is released when nothing was pending")
+	}
+}
+
+func TestTheTrialLockIsReleasedOnlyByItsHolder(t *testing.T) {
+	installDir := t.TempDir()
+	release, err := acquireTrialLock(installDir, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(installDir, trialLockName)
+	if readFile(t, lock) != fmt.Sprintf("%d\n", os.Getpid()) {
+		t.Fatalf("lock holds %q", readFile(t, lock))
+	}
+	if _, err := acquireTrialLock(installDir, time.Now()); !errors.Is(err, errLockHeld) {
+		t.Fatalf("a second taker got %v", err)
+	}
+	// Taken over meanwhile (by the installer, say): releasing ours leaves theirs alone.
+	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d\r\n", os.Getppid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatal("released someone else's lock")
+	}
+}
+
+func TestALaunchThatCannotCreateTheLockStartsAsUsual(t *testing.T) {
+	installDir, home := filepath.Join(t.TempDir(), "not there"), t.TempDir()
+	g := newFake(installDir)
+	if got := settleUpdate(installDir, home, g.ops()); got != noTrial {
+		t.Fatalf("outcome %v: an unwritable folder must not make every launch wait", got)
 	}
 }
 

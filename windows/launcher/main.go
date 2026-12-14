@@ -100,6 +100,13 @@ func run(background bool) error {
 	switch outcome {
 	case trialPassed, trialRolled, trialStuck:
 		healthy = healthyFor(1500 * time.Millisecond)
+	case trialBusy:
+		// Still busy after busyWait (an installer waiting on the user): never start a gateway from
+		// folders it may still be filling.
+		healthy = healthyFor(1500 * time.Millisecond)
+		if !healthy && !background {
+			return errors.New("Threebot is still being updated; open it again once the installer has finished")
+		}
 	default:
 		healthy = healthyFor(1500 * time.Millisecond)
 		if !healthy {
@@ -177,25 +184,9 @@ func prepare(root, installDir, home string) (appDir, nodeExe string, err error) 
 			return "", "", errors.New("another Threebot update is still finishing; try again in a few minutes")
 		}
 		defer release()
-		stopGateway(home) // the running gateway holds the files we are about to replace
-		// Keep the copy that works until the new one has answered once (rollback.go).
-		var undo func()
-		if safeVersion.MatchString(payloadVersion) {
-			if undo, err = backupForUpdate(installDir, payloadVersion); err != nil {
-				return "", "", fmt.Errorf("couldn't keep a rollback copy of the installed Threebot: %w", err)
-			}
-		}
-		if err := replaceTree(payloadApp, installedApp); err != nil {
-			if undo != nil {
-				undo()
-			}
-			return "", "", err
-		}
-		if _, statErr := os.Stat(payloadNode); statErr == nil {
-			if err := replaceTree(payloadNode, filepath.Dir(installedNode)); err != nil {
-				if undo != nil {
-					undo()
-				}
+		// What the wait let finish may have installed this very version already.
+		if readVersion(installedApp) != payloadVersion {
+			if err := installPayload(payloadApp, payloadNode, installDir, home, payloadVersion); err != nil {
 				return "", "", err
 			}
 		}
@@ -207,6 +198,35 @@ func prepare(root, installDir, home string) (appDir, nodeExe string, err error) 
 		_ = copyFile(self, packed)
 	}
 	return installedApp, installedNode, nil
+}
+
+// installPayload replaces the installed app and Node with the ones this exe carries, keeping the copy
+// that works until the new one has answered once (rollback.go).
+func installPayload(payloadApp, payloadNode, installDir, home, payloadVersion string) error {
+	installedApp := filepath.Join(installDir, "app")
+	installedRuntime := filepath.Join(installDir, "runtime")
+	stopGateway(home) // the running gateway holds the files we are about to replace
+	undo := func() {}
+	if safeVersion.MatchString(payloadVersion) {
+		restore, err := backupForUpdate(installDir, payloadVersion)
+		if err != nil {
+			return fmt.Errorf("couldn't keep a rollback copy of the installed Threebot: %w", err)
+		}
+		if restore != nil {
+			undo = restore
+		}
+	}
+	if err := replaceTree(payloadApp, installedApp); err != nil {
+		undo()
+		return err
+	}
+	if _, statErr := os.Stat(payloadNode); statErr == nil {
+		if err := replaceTree(payloadNode, installedRuntime); err != nil {
+			undo()
+			return err
+		}
+	}
+	return nil
 }
 
 // bundleUpgrades reports whether this exe carries an app that differs from the installed one.

@@ -33,6 +33,8 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
+; One Setup at a time: each holds the update lock (see TakeTrialLock) for the whole install.
+SetupMutex=ThreebotSetup-AC75C8E7
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -121,29 +123,60 @@ begin
   Result := ExpandConstant('{app}\.update-trial.lock');
 end;
 
-// Threebot.exe holds {app}\.update-trial.lock while it tries an update or puts the old version back
-// (rollback.go acquireTrialLock). Wait for that to finish, then hold the lock with this Setup's pid
-// until every file is in place: a launch in between (a click on the shortcut while the progress bar
-// is up) waits instead of trying, restoring or cleaning up half-copied folders.
-procedure TakeTrialLock();
+// Whether a running Threebot.exe holds {app}\.update-trial.lock (rollback.go writes its pid there).
+// A lock whose writer is gone, or was a Setup that died, doesn't count.
+function TrialLockHeld(): Boolean;
+var
+  Pid: AnsiString;
+  N, ResultCode: Integer;
+begin
+  Result := False;
+  if not FileExists(TrialLockFile()) then
+    Exit;
+  Result := True;
+  if not LoadStringFromFile(TrialLockFile(), Pid) then
+    Exit;
+  N := StrToIntDef(Trim(String(Pid)), 0);
+  if N <= 0 then
+    Exit;
+  // find exits with 0 only when tasklist lists a Threebot.exe with that pid (Windows' own find, not Git's).
+  if Exec(ExpandConstant('{cmd}'), '/C ' + ExpandConstant('{sys}') + '\tasklist.exe /NH /FI "PID eq ' + IntToStr(N) + '" /FI "IMAGENAME eq Threebot.exe" | ' + ExpandConstant('{sys}') + '\find.exe /I "Threebot.exe" >nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := ResultCode = 0;
+end;
+
+// Threebot.exe holds the lock while it tries an update or puts the old version back (rollback.go
+// acquireTrialLock). Wait for that to finish, then hold the lock with this Setup's pid until every
+// file is in place: a launch in between (a click on the shortcut while the progress bar is up) waits
+// instead of trying, restoring or cleaning up half-copied folders. False if it is still held.
+function TakeTrialLock(): Boolean;
 var
   Waited: Integer;
 begin
+  Result := True;
+  if HoldsTrialLock then
+    Exit; // PrepareToInstall again, after Back
   Waited := 0;
-  while FileExists(TrialLockFile()) and (Waited < 300) do
+  while TrialLockHeld() and (Waited < 300) do
   begin
     Sleep(1000);
     Waited := Waited + 1;
   end;
-  if Waited >= 300 then
-    Log('Rollback: Threebot.exe still holds the update lock after 5 minutes; going ahead');
+  if TrialLockHeld() then
+  begin
+    Log('Rollback: Threebot.exe still holds the update lock after 5 minutes');
+    Result := False;
+    Exit;
+  end;
   ForceDirectories(ExpandConstant('{app}'));
   HoldsTrialLock := SaveStringToFile(TrialLockFile(), IntToStr(GetCurrentProcessId()) + #13#10, False);
 end;
 
 procedure ReleaseTrialLock();
+var
+  S: AnsiString;
 begin
-  if HoldsTrialLock then
+  // Only our own lock: never one a launch took after a takeover.
+  if HoldsTrialLock and LoadStringFromFile(TrialLockFile(), S) and (Trim(String(S)) = IntToStr(GetCurrentProcessId())) then
     DeleteFile(TrialLockFile());
   HoldsTrialLock := False;
 end;
@@ -209,20 +242,32 @@ begin
   Result := RenameFile(Backup + '\pending.tmp', Backup + '\pending');
 end;
 
-// A restore Threebot.exe was cut off in (rollback.go restoreBackup) leaves the marker and part of the
-// backup: finish it, so the version known to start is whole again before it is backed up. True once
-// nothing of it is left in the backup.
-function FinishRestore(App, Backup: String): Boolean;
+// Puts back the parts of {app}\rollback that {app} is missing: a restore Threebot.exe was cut off in
+// (rollback.go restoreBackup), or a backup an earlier Setup couldn't finish. Whatever sits in their
+// place is moved aside to .failed-<pid> (Threebot.exe clears those), never deleted. True once the
+// backup holds neither part.
+function PutBackupBack(App, Backup: String): Boolean;
+var
+  Part, Aside: String;
+  I: Integer;
 begin
-  if DirExists(Backup + '\app') then
+  Aside := App + '\.failed-' + IntToStr(GetCurrentProcessId());
+  for I := 0 to 1 do
   begin
-    DelTree(App + '\app', True, True, True);
-    RenameWithRetry(Backup + '\app', App + '\app');
-  end;
-  if DirExists(Backup + '\runtime') then
-  begin
-    DelTree(App + '\runtime', True, True, True);
-    RenameWithRetry(Backup + '\runtime', App + '\runtime');
+    if I = 0 then
+      Part := 'app'
+    else
+      Part := 'runtime';
+    if DirExists(Backup + '\' + Part) then
+    begin
+      if DirExists(App + '\' + Part) then
+      begin
+        ForceDirectories(Aside);
+        RenameWithRetry(App + '\' + Part, Aside + '\' + Part);
+      end;
+      if (not RenameWithRetry(Backup + '\' + Part, App + '\' + Part)) and DirExists(Aside + '\' + Part) then
+        RenameWithRetry(Aside + '\' + Part, App + '\' + Part);
+    end;
   end;
   if FileExists(Backup + '\Threebot.exe') then
     FileCopy(Backup + '\Threebot.exe', App + '\Threebot.exe', False);
@@ -235,22 +280,24 @@ var
 begin
   App := ExpandConstant('{app}');
   Backup := App + '\rollback';
-  if FileExists(Backup + '\pending') then
+  // An update still on trial keeps the backup (and the marker, hashes and all) it was taken against:
+  // that version is the last one known to start, while the copy installed now never answered yet.
+  // Threebot.exe tries whatever version is installed, so the marker needs no change.
+  if FileExists(Backup + '\pending') and CompleteCopy(Backup) then
   begin
-    // An update still on trial keeps the backup (and the marker, hashes and all) it was taken
-    // against: that version is the last one known to start, while the copy installed now never
-    // answered yet. Threebot.exe tries whatever version is installed, so the marker needs no change.
-    if CompleteCopy(Backup) then
+    BackupAvailable := True;
+    Exit;
+  end;
+  // The backup holds the only copy of what {app} is missing: put it back before anything is deleted.
+  // Beside a complete copy a partial backup is of no use, and goes.
+  if (not CompleteCopy(App)) and (DirExists(Backup + '\app') or DirExists(Backup + '\runtime')) then
+  begin
+    if not PutBackupBack(App, Backup) then
     begin
-      BackupAvailable := True;
+      Log('Rollback: could not put an earlier backup back; leaving it in ' + Backup);
       Exit;
     end;
-    if not FinishRestore(App, Backup) then
-    begin
-      Log('Rollback: could not finish an interrupted restore; leaving it for Threebot.exe');
-      Exit;
-    end;
-    Log('Rollback: finished an interrupted restore before backing up');
+    Log('Rollback: put back what this copy was missing from an earlier backup');
   end;
   DelTree(Backup, True, True, True);
   if not CompleteCopy(App) then
@@ -315,10 +362,14 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  TakeTrialLock();
+  Result := '';
+  if not TakeTrialLock() then
+  begin
+    Result := 'Threebot is still trying or rolling back an earlier update. Wait a few minutes, then run Setup again.';
+    Exit;
+  end;
   StopGateway();
   PrepareRollback();
-  Result := '';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
