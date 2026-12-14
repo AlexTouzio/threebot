@@ -4,6 +4,15 @@
 // `web/public/welcome/docs/<slug>/index.html`, and `web/public/welcome/sitemap.xml` directly from
 // the canonical Markdown guides in `docs/`.
 //
+// It also keeps the hand-written site pages in step with each release, so they can't drift:
+// - `roadmap/index.html`: the shipped-release rows between `<!-- sync:shipped-releases:start/end -->`
+//   (one per `release-notes/vX.Y.Z.md`, newest first) and the static filter pill counts;
+// - `index.html`: the three newest releases between `<!-- sync:recent-releases:start/end -->`;
+// - every page in VERSIONED_PAGES: the fallback version (`softwareVersion`, release badge, Windows
+//   `.exe` link and comparison column label) from `package.json`.
+// A release's row comes from its notes: the first highlight's label and first sentence, or the optional
+// `<!-- headline: … -->` and `<!-- summary: … -->` comments, dated by an optional `<!-- date: YYYY-MM-DD -->`.
+//
 // Usage:
 //   node scripts/sync-docs.mts          # write all synced files
 //   node scripts/sync-docs.mts --check  # exit non-zero if any generated file is out of date
@@ -12,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createDocsRegistry, type DocDocument } from "../server/docs-registry.mts";
 import { currentVersion } from "../server/release.mts";
+import { readHighlights } from "./release-notes.mts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const GENERATED_MARKER = "<!-- generated-by: scripts/sync-docs.mts -->";
@@ -24,6 +34,8 @@ export type SyncPaths = {
   docsDir?: string;
   welcomeDir?: string;
   version?: string;
+  /** Where `vX.Y.Z.md` release notes live (default `release-notes/`). */
+  releaseNotesDir?: string;
 };
 
 export type GeneratedFile = {
@@ -352,10 +364,13 @@ Threebot does not sell AI subscriptions or host your data. Everything runs on yo
 - **Markdown memory + \`memory_search\`:** Per-Bot \`MEMORY.md\` plus shared memory, editable in the Memory tab with snapshot budget warnings and read-only \`memory_search\`.
 - **Routines:** Natural-language schedules, quiet \`(pass)\` runs, Fallback Model Chains (up to 6 models / 3 provider families), Zero-Token Gate Scripts, progress notes, and inline editing.
 - **Themes & customizability:** Open VSX theme browser, VS Code Theme JSON import, up to 100 KB sanitized custom CSS, typography/density, per-Bot accent tinting, and Match T3 Code theme.
-- **Settings → Apps, public catalog & Bot Templates:** One Settings → Apps screen (Connected and Browse) for hosted and MCP apps; Official Verified HTTP OAuth and reviewed Community stdio servers from \`swk-tools/threebot-catalog\`, browsable at ${SITE_ORIGIN}/catalog/ with 18 brand logos, shareable card links and community submissions; \`threebot-template-v2\` sharing (Share as Template → Submit to threebot.dev/catalog); and importers for MCP configs, sessions, OpenClaw, and Hermes Agent (\`~/.hermes\` plus every profile).
-- **Skills sync across harnesses:** Each Bot keeps skills in a canonical \`.bot/skills/\` folder projected into Claude, Codex, Antigravity, and Pi.
+- **Settings → Apps, public catalog & Bot Templates:** One Settings → Apps screen (Connected and Browse) for hosted and MCP apps; Official Verified HTTP OAuth and reviewed Community stdio servers from \`swk-tools/threebot-catalog\`, browsable at ${SITE_ORIGIN}/catalog/ with 18 brand logos, shareable card links and community submissions; \`threebot-template-v2\` sharing (Share as Template → Submit to threebot.dev/catalog); and importers for MCP configs, sessions, OpenClaw, and Hermes Agent (\`~/.hermes\` plus every profile), bringing over only the Bots you pick with whole skill folders.
+- **Skills sync across harnesses:** Each Bot keeps skills in a canonical \`.bot/skills/\` folder projected into Claude, Codex, Antigravity, and Pi. Details → Skills shows where each skill comes from, with per-Bot switches for managed and inherited skills.
+- **Reviewed drafts, revert & the browser beside chat:** Choose **Send to…** (or let a Bot draft one) to edit a message and its recipient before a Bot hands it to another Bot, email or SMS; revert a conversation to just before any of your messages; and watch the Bot's browser in a resizable Computer panel beside chat, with a pinned tab.
 - **Mobile PWA (iOS & Android):** Installable Home Screen PWA / Chrome WebAPK with Web Push deep links, camera/photo/file attachments, PWA Share Target, and phone MCP OAuth PKCE flow.
-- **Remote access & security hardening:** One-click Tailscale (\`*.ts.net\`, \`TAILSCALE_SOCKET\`, \`svc:threebot\`), Cloudflare Tunnel, Cloudflare Access with Google sign-in, scoped revocable Bot MCP tokens, optional OS-user/Docker sandboxing, and Stable/Nightly dual-channel updates with automatic rollback.
+- **Remote access & security hardening:** One-click Tailscale (\`*.ts.net\`, \`TAILSCALE_SOCKET\`, \`svc:threebot\`), Cloudflare Tunnel, Cloudflare Access with Google sign-in, scoped revocable Bot MCP tokens, optional OS-user/Docker sandboxing, and verified one-click updates (SHA-256 checked, Windows \`.exe\` included) with automatic rollback.
+- **Release cadence:** At most one Stable release a day (urgent security fixes excepted) and opt-in Nightly builds every 4 hours from \`main\` when new commits land, published as GitHub Immutable Releases. Switch channels in **Settings → Updates**.
+- **On Nightly now, next in Stable:** Backup model failover for Bot turns and routine runs, opt-in external memory retain (HTTP webhook or MCP, off by default, previewed per Bot), and per-skill and per-memory picks in the Hermes and OpenClaw importers.
 - **Multi-machine, Rooms, Needs You & Vault:** Multi-Bot Rooms, unified Needs You attention inbox, \`Cmd+K\` command palette, AES-256-GCM encrypted Vault, and connected apps via [Executor](https://executor.sh).
 
 ## Install
@@ -476,12 +491,14 @@ Full page: ${SITE_ORIGIN}/vs/grok-bot/
 | Pricing | Free; $0 markup on the subscriptions you already have, or local models | Set by xAI |
 | Models | Anything T3 Code runs: Claude, Codex, Cursor, Grok Build, OpenCode, Gemini via Antigravity, Pi, Hermes and other ACP agents, Ollama | xAI's Grok models |
 | Memory | Plain Markdown files on your disk, searchable with \`memory_search\` | Kept in xAI's service |
-| Apps & skills | One Settings → Apps, a public catalog of 18 brand-logo connectors and Bot templates, skills in \`.bot/skills/\` synced to Claude, Codex, Antigravity and Pi | Integrations chosen by xAI |
+| Apps & skills | One Settings → Apps, a public catalog of 18 brand-logo connectors and Bot templates, skills in \`.bot/skills/\` synced to Claude, Codex, Antigravity and Pi with per-Bot switches | Integrations chosen by xAI |
+| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert a conversation; watch the Bot's browser beside chat | What xAI's app allows |
 | Logins | Encrypted Vault on your machine; Bots fill logins without seeing the password | Connected through xAI's service |
 | Visuals & usage | Live interactive HTML and Mermaid visualizations, plus a Usage Dashboard | What xAI's app shows |
 | Look & language | T3-parity theme engine with Open VSX themes, 8 built-in languages | xAI's app design |
-| Phone | Installable PWA (iOS & Android) with push, Share Target, and approvals over Tailscale or Cloudflare | xAI's own app |
+| Phone | Installable PWA (iOS & Android) with push, Share Target, and approvals over Tailscale or Cloudflare; beta Android and iPhone companions | xAI's own app |
 | Multi-machine | Bots start T3 threads and subagents on any machine linked in T3 Code | Works from xAI's cloud |
+| Updates | Verified one-click updates with automatic rollback; Stable at most once a day, opt-in Nightly every 4 hours | Updated by xAI |
 | License | MIT open source | Closed source |
 
 ### Threebot vs OpenClaw
@@ -499,10 +516,12 @@ Full page: ${SITE_ORIGIN}/vs/openclaw/
 | Pricing | Free, $0 markup | Free; you pay your model providers |
 | Work it can do | Starts T3 threads, worktrees and subagents, with T3's browser, MCP servers and skills | OpenClaw's own tools, skills and sessions |
 | Apps & catalog | One Settings → Apps, a public catalog of 18 brand-logo connectors and Bot templates, skills synced across harnesses | Its own skills and plugins |
-| Memory | Per-Bot \`MEMORY.md\` plus shared memory, searchable with \`memory_search\` | Files in its own workspace |
+| Memory | Per-Bot \`MEMORY.md\` plus shared memory, searchable with \`memory_search\`; opt-in external memory retain on Nightly | Files in its own workspace |
+| Control | Review and edit a message before a Bot sends it to another Bot, email or SMS; revert a conversation | Depends on its runtime and each chat app |
 | Where you talk | Its own installable phone and desktop app with push, approvals and a Needs You inbox | Chat apps such as WhatsApp, Telegram, Slack and Discord, plus its control UI |
-| Moving over | Built-in OpenClaw importer (\`SOUL.md\`, memory, skills), previewed first | Your workspace stays plain files |
+| Moving over | Built-in OpenClaw and Hermes importers (\`SOUL.md\`, memory, whole skill folders) for the Bots you pick, previewed first | Your workspace stays plain files |
 | Multi-machine | Any machine linked in T3 Code | Devices paired to its gateway |
+| Updates | Verified one-click updates with automatic rollback; Stable at most once a day, opt-in Nightly every 4 hours | Its own update process |
 | License | MIT | Open source (MIT) |
 
 ### Threebot for Hermes (standalone GUI & migration)
@@ -562,6 +581,9 @@ No. Bots run on the providers you already use with T3 Code, or on local models. 
 
 **Where does my data live?**
 On your own machine or server under \`~/.threebot\`: Bot folders with Markdown memory, encrypted Vault entries, and the local SQLite database for Projects, Rooms, routine history and the audit log. Nothing is hosted by Threebot.
+
+**How often does Threebot ship?**
+Stable releases ship at most once a day (urgent security fixes excepted), and opt-in Nightly builds are published every 4 hours from \`main\` whenever new commits have landed. New releases are GitHub Immutable Releases, every update is checked against its SHA-256 sums and rolls back automatically if the new build fails to start, and you switch channels in **Settings → Updates**. See ${SITE_ORIGIN}/roadmap/ for what shipped and what's next.
 
 **How do Bots access up-to-date Threebot documentation?**
 Every Threebot installation bundles its canonical \`docs/\` offline at \`GET /api/docs\` and exposes the read-only \`threebot_docs\` MCP tool on the \`bot\` server, so Bots can search and read the exact docs for the running version.
@@ -1161,9 +1183,222 @@ ${entries}
 `;
 }
 
-/** Build the complete deterministic map of generated files from `docs/`. */
+// ---------------------------------------------------------------------------------------------------
+// Hand-written site pages kept in step with `release-notes/` and `package.json`.
+// ---------------------------------------------------------------------------------------------------
+
+const RELEASE_TAG_BASE = "https://github.com/swk-tools/threebot/releases/tag";
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** Pages whose checked-in fallback release version follows `package.json` (the deploy rewrites them to the latest release). */
+export const VERSIONED_PAGES = [
+  "index.html",
+  "roadmap/index.html",
+  "catalog/index.html",
+  "vs/grok-bot/index.html",
+  "vs/openclaw/index.html",
+  "hermes/index.html",
+] as const;
+export const ROADMAP_PAGE = "roadmap/index.html";
+export const LANDING_PAGE = "index.html";
+export const SHIPPED_RELEASES_BLOCK = "shipped-releases";
+export const RECENT_RELEASES_BLOCK = "recent-releases";
+/** How many releases the landing page's "Recently shipped" column shows. */
+export const RECENT_RELEASE_COUNT = 3;
+
+export type ReleaseEntry = {
+  /** `X.Y.Z`, from the file name `vX.Y.Z.md`. */
+  version: string;
+  /** `YYYY-MM-DD` from `<!-- date: … -->`, or null when the notes don't name a valid one. */
+  date: string | null;
+  /** Inline Markdown: `<!-- headline: … -->`, else the first highlight's label. */
+  headline: string;
+  /** Inline Markdown: `<!-- summary: … -->`, else the first sentence of the first highlight. */
+  summary: string;
+};
+
+function compareVersions(a: string, b: string): number {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+function readMetaComment(text: string, key: string): string | null {
+  const match = new RegExp(`<!--\\s*${key}:\\s*([\\s\\S]*?)\\s*-->`, "i").exec(text);
+  const value = match?.[1].replace(/\s+/g, " ").trim();
+  return value ? value : null;
+}
+
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+}
+
+/** `2026-12-13` → `Dec 13, 2026`, the same in every locale and time zone. */
+export function formatReleaseDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  return `${MONTHS[m - 1]} ${d}, ${y}`;
+}
+
+function firstSentence(text: string): string {
+  const trimmed = text.trim();
+  // End at the first ., ! or ? that is followed by a new sentence (whitespace and a capital letter).
+  const match = /^(.+?[.!?])(?=\s+[A-Z])/su.exec(trimmed);
+  return (match ? match[1] : trimmed).trim();
+}
+
+/** Read one release's roadmap entry from its notes. Never throws: malformed notes still get a row. */
+export function parseReleaseNotes(version: string, text: string): ReleaseEntry {
+  const source = text.replace(/\r\n?/g, "\n");
+  let first: { label: string; detail: string } | undefined;
+  try {
+    first = readHighlights(source)[0];
+  } catch {
+    // The release workflow validates highlights; here a malformed file just falls back to its version.
+    first = undefined;
+  }
+  const date = readMetaComment(source, "date");
+  return {
+    version,
+    date: date && isCalendarDate(date) ? date : null,
+    headline: readMetaComment(source, "headline") ?? first?.label ?? `Threebot ${version}`,
+    summary: readMetaComment(source, "summary") ?? (first ? firstSentence(first.detail) : ""),
+  };
+}
+
+/** Every stable `vX.Y.Z.md` in `releaseNotesDir`, newest first. A missing folder gives no entries. */
+export async function readReleaseEntries(releaseNotesDir: string): Promise<ReleaseEntry[]> {
+  const names = await readdir(releaseNotesDir).catch(() => [] as string[]);
+  const entries: ReleaseEntry[] = [];
+  for (const name of names) {
+    const match = /^v(\d+\.\d+\.\d+)\.md$/.exec(name);
+    if (!match) continue;
+    entries.push(parseReleaseNotes(match[1], await readFile(path.join(releaseNotesDir, name), "utf8")));
+  }
+  return entries.sort((a, b) => compareVersions(b.version, a.version));
+}
+
+/**
+ * Inline Markdown from release notes as site HTML: escaped text, `code`, bold and links. Guide links
+ * (`docs/<slug>.md`) become absolute threebot.dev URLs so they also work where the gateway serves the
+ * landing page at /welcome/; links that resolve nowhere keep only their text.
+ */
+function renderReleaseInline(markdown: string, knownSlugs: ReadonlySet<string>): string {
+  return renderInlineMarkdown(markdown, knownSlugs)
+    .replace(/<a href="#">([\s\S]*?)<\/a>/g, "$1")
+    .replace(/<a href="\/(?!\/)/g, `<a href="${SITE_ORIGIN}/`);
+}
+
+function releaseWhen(entry: ReleaseEntry): string {
+  return entry.date
+    ? `<time class="rm-date" datetime="${entry.date}">${formatReleaseDate(entry.date)}</time>`
+    : `<span class="rm-date">Released</span>`;
+}
+
+/** The `/roadmap/` timeline rows for shipped releases, newest first. */
+export function renderShippedReleaseRows(entries: readonly ReleaseEntry[], knownSlugs: ReadonlySet<string> = new Set()): string {
+  return entries
+    .map((entry) => {
+      const tag = `v${entry.version}`;
+      const summary = entry.summary ? `\n    <p>${renderReleaseInline(entry.summary, knownSlugs)}</p>` : "";
+      return `<article class="rm-row" data-status="shipped">
+  <div class="rm-when">${releaseWhen(entry)}</div>
+  <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+  <div class="rm-card">
+    <div class="rm-card-top">
+      <h3>${renderReleaseInline(entry.headline, knownSlugs)}</h3>
+      <div class="rm-badges"><a class="rm-pill ver" href="${RELEASE_TAG_BASE}/${tag}" rel="noopener">${tag}</a></div>
+    </div>${summary}
+  </div>
+</article>`;
+    })
+    .join("\n\n");
+}
+
+/** The landing page's "Recently shipped" list items for the newest releases. */
+export function renderRecentReleaseItems(entries: readonly ReleaseEntry[], knownSlugs: ReadonlySet<string> = new Set()): string {
+  return entries
+    .slice(0, RECENT_RELEASE_COUNT)
+    .map((entry) => {
+      const tag = `v${entry.version}`;
+      const lead = entry.date ? `${formatReleaseDate(entry.date)} · ` : "";
+      return `<li class="rm-mini">
+  <div class="rm-mini-top"><b>Threebot ${entry.version} — ${renderReleaseInline(entry.headline, knownSlugs)}</b><a class="rm-tag ver" href="${RELEASE_TAG_BASE}/${tag}" rel="noopener">${tag}</a></div>
+  <p>${lead}${renderReleaseInline(entry.summary, knownSlugs)}</p>
+</li>`;
+    })
+    .join("\n");
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Replace what sits between `<!-- sync:<name>:start -->` and `<!-- sync:<name>:end -->`, indented like the start marker. */
+export function replaceMarkedBlock(html: string, name: string, body: string, where = "page"): string {
+  const start = `<!-- sync:${name}:start -->`;
+  const end = `<!-- sync:${name}:end -->`;
+  const match = new RegExp(`^([ \\t]*)${escapeRegExp(start)}[\\s\\S]*?${escapeRegExp(end)}`, "m").exec(html);
+  if (!match) throw new Error(`${where} is missing its ${start} … ${end} markers.`);
+  const indent = match[1];
+  const inner = body
+    .split("\n")
+    .map((line) => (line ? indent + line : line))
+    .join("\n");
+  return `${html.slice(0, match.index)}${indent}${start}\n${inner}\n${indent}${end}${html.slice(match.index + match[0].length)}`;
+}
+
+/** Point every checked-in fallback release version at `version` (the shapes `.github/workflows/landing.yml` rewrites). */
+export function syncPageVersion(html: string, version: string): string {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return html;
+  return html
+    .replace(/"softwareVersion": "[^"]*"/g, () => `"softwareVersion": "${version}"`)
+    .replace(/<b data-release-name>Threebot [^<]*<\/b>/g, () => `<b data-release-name>Threebot ${version}</b>`)
+    .replace(/releases\/download\/v[0-9.]+\/Threebot-Setup-[0-9.]+\.exe/g, () => `releases/download/v${version}/Threebot-Setup-${version}.exe`)
+    .replace(/<small class="ver">v[0-9.]+<\/small>/g, () => `<small class="ver">v${version}</small>`);
+}
+
+/** Make the roadmap's static All / Upcoming / Shipped counts match its `<article data-status>` rows (shown without JS). */
+export function syncRoadmapCounts(html: string): string {
+  const statuses = Array.from(html.matchAll(/<article\b[^>]*\bdata-status="([^"]+)"/g), (match) => match[1]);
+  const counts: Record<string, number> = {
+    all: statuses.length,
+    upcoming: statuses.filter((status) => status === "upcoming").length,
+    shipped: statuses.filter((status) => status === "shipped").length,
+  };
+  return html.replace(/(data-count-(all|upcoming|shipped)>)\d+(<)/g, (_m, open: string, kind: string, close: string) => `${open}${counts[kind]}${close}`);
+}
+
+/** The synced form of one hand-written page, or null when `welcomeDir` doesn't have it (as in isolated tests). */
+async function buildSitePage(
+  welcomeDir: string,
+  relPath: string,
+  context: { version: string; releases: readonly ReleaseEntry[]; knownSlugs: ReadonlySet<string> },
+): Promise<GeneratedFile | null> {
+  const onDisk = await readFile(path.join(welcomeDir, ...relPath.split("/")), "utf8").catch(() => null);
+  if (onDisk === null) return null;
+  let html = syncPageVersion(onDisk.replace(/\r\n/g, "\n"), context.version);
+  if (context.releases.length > 0) {
+    if (relPath === ROADMAP_PAGE) {
+      html = replaceMarkedBlock(html, SHIPPED_RELEASES_BLOCK, renderShippedReleaseRows(context.releases, context.knownSlugs), relPath);
+    }
+    if (relPath === LANDING_PAGE) {
+      html = replaceMarkedBlock(html, RECENT_RELEASES_BLOCK, renderRecentReleaseItems(context.releases, context.knownSlugs), relPath);
+    }
+  }
+  if (relPath === ROADMAP_PAGE) html = syncRoadmapCounts(html);
+  return { relPath, content: html };
+}
+
+/** Build the complete deterministic map of generated files from `docs/`, `release-notes/` and `package.json`. */
 export async function buildSyncedDocs(options: SyncPaths = {}): Promise<{ docs: DocDocument[]; files: GeneratedFile[] }> {
   const docsDir = options.docsDir ?? path.join(ROOT, "docs");
+  const welcomeDir = path.resolve(options.welcomeDir ?? path.join(ROOT, "web", "public", "welcome"));
+  const releaseNotesDir = options.releaseNotesDir ?? path.join(ROOT, "release-notes");
   const version = options.version ?? currentVersion(ROOT);
   const registry = createDocsRegistry({ docsDir });
   const docs = await registry.all();
@@ -1178,6 +1413,12 @@ export async function buildSyncedDocs(options: SyncPaths = {}): Promise<{ docs: 
     })),
     { relPath: "sitemap.xml", content: renderSitemapXml(docs) },
   ];
+
+  const context = { version, releases: await readReleaseEntries(releaseNotesDir), knownSlugs: new Set(docs.map((doc) => doc.slug)) };
+  for (const relPath of VERSIONED_PAGES) {
+    const page = await buildSitePage(welcomeDir, relPath, context);
+    if (page) files.push(page);
+  }
 
   return { docs, files };
 }
@@ -1258,7 +1499,7 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   const result = await syncDocs();
-  console.log(`Synced ${result.docCount} docs -> ${result.written.length} files${result.removed.length ? ` (removed ${result.removed.length} stale)` : ""}.`);
+  console.log(`Synced ${result.docCount} docs, release notes and site versions -> ${result.written.length} files${result.removed.length ? ` (removed ${result.removed.length} stale)` : ""}.`);
 }
 
 const entryPath = process.argv[1] ? await realpath(process.argv[1]).catch(() => null) : null;

@@ -16,7 +16,18 @@ import {
 import { assertValidDocSlug, createDocsRegistry, isValidDocSlug } from "./docs-registry.mts";
 import { createDocsRoutes } from "./routes/docs.mts";
 import { createBotTools } from "./vault-mcp.mts";
-import { checkDocsSync, syncDocs } from "../scripts/sync-docs.mts";
+import {
+  checkDocsSync,
+  formatReleaseDate,
+  parseReleaseNotes,
+  readReleaseEntries,
+  renderRecentReleaseItems,
+  renderShippedReleaseRows,
+  replaceMarkedBlock,
+  syncDocs,
+  syncPageVersion,
+  syncRoadmapCounts,
+} from "../scripts/sync-docs.mts";
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -390,4 +401,149 @@ test("anti-drift: web/public/welcome/llms.txt, llms-full.txt, and docs/ stay in 
   // Re-sync restores clean state.
   await syncDocs({ docsDir, welcomeDir, version: "0.2.0" });
   assert.deepEqual(await checkDocsSync({ docsDir, welcomeDir, version: "0.2.0" }), { ok: true, drifted: [] });
+  // A welcome folder without the hand-written pages gets none of them: only generated files are written.
+  await assert.rejects(readFile(path.join(welcomeDir, "roadmap", "index.html"), "utf8"));
+  await assert.rejects(readFile(path.join(welcomeDir, "index.html"), "utf8"));
+});
+
+test("release notes become roadmap rows: headline and summary from the first highlight, or the optional comments", () => {
+  const plain = parseReleaseNotes("0.3.1", "# Threebot v0.3.1\n\n- **Pick `models` faster.** Open the picker once. Then press a key. (#12)\n- **Second.** More.\n");
+  assert.deepEqual(plain, { version: "0.3.1", date: null, headline: "Pick `models` faster", summary: "Open the picker once." });
+
+  const curated = parseReleaseNotes(
+    "0.3.2",
+    "# Threebot v0.3.2\r\n<!-- date: 2026-12-13 -->\r\n<!-- headline: Drafts & <panels> -->\r\n<!-- summary: Review **drafts**, see [the guide](docs/routines.md) and <script>. -->\r\n\r\n- **Ignored.** Because the comments win.\r\n",
+  );
+  assert.deepEqual(curated, { version: "0.3.2", date: "2026-12-13", headline: "Drafts & <panels>", summary: "Review **drafts**, see [the guide](docs/routines.md) and <script>." });
+
+  // Bad dates and malformed or empty notes still give a clean row instead of throwing.
+  assert.equal(parseReleaseNotes("0.3.3", "<!-- date: 2026-02-30 -->\n- **Ok.** Fine.").date, null);
+  assert.deepEqual(parseReleaseNotes("0.3.4", "# Threebot v0.3.4\n\n- not a highlight\n"), { version: "0.3.4", date: null, headline: "Threebot 0.3.4", summary: "" });
+  assert.equal(formatReleaseDate("2026-01-05"), "Jan 5, 2026");
+
+  // Rendering escapes HTML, formats inline Markdown, makes guide links absolute and drops links that go nowhere.
+  const rows = renderShippedReleaseRows([curated, plain], new Set(["routines"]));
+  assert.ok(rows.indexOf("v0.3.2") < rows.indexOf("v0.3.1"), "rows keep the given (newest-first) order");
+  assert.match(rows, /<time class="rm-date" datetime="2026-12-13">Dec 13, 2026<\/time>/u);
+  assert.match(rows, /<span class="rm-date">Released<\/span>/u, "an undated release still renders");
+  assert.match(rows, /<h3>Drafts &amp; &lt;panels&gt;<\/h3>/u);
+  assert.match(rows, /Review <strong>drafts<\/strong>, see <a href="https:\/\/threebot\.dev\/docs\/routines\/">the guide<\/a> and &lt;script&gt;\./u);
+  assert.match(rows, /<h3>Pick <code>models<\/code> faster<\/h3>/u);
+  assert.match(rows, /href="https:\/\/github\.com\/swk-tools\/threebot\/releases\/tag\/v0\.3\.1" rel="noopener">v0\.3\.1</u);
+  assert.doesNotMatch(rows, /\*\*|`|<script>/u, "no raw Markdown or unescaped HTML");
+  assert.equal(renderShippedReleaseRows([parseReleaseNotes("0.3.5", "- **Gone.** [nowhere](missing.md).")]).includes('href="#"'), false);
+
+  const recent = renderRecentReleaseItems([curated, plain, plain, plain]);
+  assert.equal(recent.match(/<li class="rm-mini">/gu)?.length, 3, "the landing page shows the three newest");
+  assert.match(recent, /<b>Threebot 0\.3\.2 — Drafts &amp; &lt;panels&gt;<\/b>/u);
+  assert.match(recent, /<p>Dec 13, 2026 · Review/u);
+  assert.match(recent, /<p>Open the picker once\.<\/p>/u, "an undated release leaves the date out");
+});
+
+test("site helpers replace marked blocks, sync fallback versions and keep roadmap counts honest", () => {
+  const page = "<ul>\n    <!-- sync:demo:start -->\n    <li>old</li>\n    <!-- sync:demo:end -->\n</ul>\n";
+  const replaced = replaceMarkedBlock(page, "demo", "<li>a</li>\n<li>b</li>");
+  assert.equal(replaced, "<ul>\n    <!-- sync:demo:start -->\n    <li>a</li>\n    <li>b</li>\n    <!-- sync:demo:end -->\n</ul>\n");
+  assert.equal(replaceMarkedBlock(replaced, "demo", "<li>a</li>\n<li>b</li>"), replaced, "idempotent");
+  assert.equal(replaceMarkedBlock(page, "demo", "$& $1 $$"), "<ul>\n    <!-- sync:demo:start -->\n    $& $1 $$\n    <!-- sync:demo:end -->\n</ul>\n", "no replacement patterns");
+  assert.throws(() => replaceMarkedBlock("<ul></ul>", "demo", "x", "roadmap/index.html"), /roadmap\/index\.html is missing its <!-- sync:demo:start -->/u);
+
+  const stale = [
+    '"softwareVersion": "0.1.43",',
+    "<b data-release-name>Threebot 0.1.43</b>",
+    '<a href="https://github.com/swk-tools/threebot/releases/download/v0.1.43/Threebot-Setup-0.1.43.exe">',
+    '<small class="ver">v0.1.43</small>',
+    "releases/tag/v0.1.43",
+  ].join("\n");
+  const synced = syncPageVersion(stale, "0.2.0");
+  assert.match(synced, /"softwareVersion": "0\.2\.0"/u);
+  assert.match(synced, /Threebot 0\.2\.0<\/b>/u);
+  assert.match(synced, /releases\/download\/v0\.2\.0\/Threebot-Setup-0\.2\.0\.exe/u);
+  assert.match(synced, /<small class="ver">v0\.2\.0<\/small>/u);
+  assert.match(synced, /releases\/tag\/v0\.1\.43/u, "release history links are left alone");
+  assert.equal(syncPageVersion(stale, "0.2.0-nightly.1"), stale, "only plain X.Y.Z versions are written");
+
+  const roadmap = '<b data-count-all>1</b><b data-count-upcoming>9</b><b data-count-shipped>0</b>\n<article class="rm-row" data-status="upcoming"></article>\n<article class="rm-row is-last" data-status="shipped"></article>\n<article data-status="shipped"></article>';
+  assert.equal(syncRoadmapCounts(roadmap).split("\n")[0], "<b data-count-all>3</b><b data-count-upcoming>1</b><b data-count-shipped>2</b>");
+});
+
+test("anti-drift: the roadmap, landing page and site versions follow release-notes/ and package.json", async (t) => {
+  // The real site: the newest release note is the first shipped row and the first recent release.
+  const entries = await readReleaseEntries(path.join(REPO_ROOT, "release-notes"));
+  assert.ok(entries.length >= 15);
+  const latest = entries[0];
+  const welcome = path.join(REPO_ROOT, "web", "public", "welcome");
+  const roadmap = await readFile(path.join(welcome, "roadmap", "index.html"), "utf8");
+  const landing = await readFile(path.join(welcome, "index.html"), "utf8");
+  const firstShipped = roadmap.slice(roadmap.indexOf("<!-- sync:shipped-releases:start -->")).match(/releases\/tag\/v(\d+\.\d+\.\d+)/u)?.[1];
+  assert.equal(firstShipped, latest.version);
+  const firstRecent = landing.slice(landing.indexOf("<!-- sync:recent-releases:start -->")).match(/releases\/tag\/v(\d+\.\d+\.\d+)/u)?.[1];
+  assert.equal(firstRecent, latest.version);
+  // v0.1.41–v0.1.55 were backfilled from their GitHub release dates; later notes may leave the date out.
+  for (const entry of entries.filter((e) => /^0\.1\.(4[1-9]|5[0-5])$/u.test(e.version))) {
+    assert.ok(entry.date, `release-notes/v${entry.version}.md names its date (<!-- date: YYYY-MM-DD -->)`);
+  }
+
+  // An isolated site: syncing fills both blocks and the counts, check catches edits, and a re-sync heals them.
+  const root = await mkdtemp(path.join(tmpdir(), "threebot-site-sync-"));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const docsDir = path.join(root, "docs");
+  const welcomeDir = path.join(root, "welcome");
+  const releaseNotesDir = path.join(root, "release-notes");
+  await mkdir(docsDir, { recursive: true });
+  await mkdir(path.join(welcomeDir, "roadmap"), { recursive: true });
+  await mkdir(path.join(welcomeDir, "vs", "grok-bot"), { recursive: true });
+  await mkdir(releaseNotesDir, { recursive: true });
+  await writeFile(path.join(docsDir, "sample-guide.md"), "# Sample Guide\n\nSummary.\n");
+  await writeFile(path.join(releaseNotesDir, "v0.2.9.md"), "# Threebot v0.2.9\n<!-- date: 2026-12-01 -->\n\n- **Older.** First.\n");
+  await writeFile(path.join(releaseNotesDir, "v0.2.10.md"), "# Threebot v0.2.10\n<!-- date: 2026-12-02 -->\n\n- **Newer.** Second.\n");
+  await writeFile(path.join(releaseNotesDir, "v0.3.0-nightly.1.md"), "- **Nightly.** Not a stable release.\n");
+  await writeFile(path.join(releaseNotesDir, "README.md"), "not a release");
+  const roadmapPage = [
+    '"softwareVersion": "0.1.0"',
+    "<span data-count-all>0</span><span data-count-upcoming>0</span><span data-count-shipped>0</span>",
+    '<article class="rm-row is-first" data-status="upcoming"></article>',
+    "    <!-- sync:shipped-releases:start -->",
+    "    <!-- sync:shipped-releases:end -->",
+    '<article class="rm-row is-last" data-status="shipped"><a href="https://github.com/swk-tools/threebot/releases/tag/v0.1.0">v0.1.0</a></article>',
+    "",
+  ].join("\r\n");
+  await writeFile(path.join(welcomeDir, "roadmap", "index.html"), roadmapPage);
+  await writeFile(path.join(welcomeDir, "index.html"), '<b data-release-name>Threebot 0.1.0</b>\n<ul>\n  <!-- sync:recent-releases:start -->\n  <!-- sync:recent-releases:end -->\n</ul>\n');
+  await writeFile(path.join(welcomeDir, "vs", "grok-bot", "index.html"), '<small class="ver">v0.1.0</small>\n');
+  const options = { docsDir, welcomeDir, releaseNotesDir, version: "0.2.10" };
+
+  const before = await checkDocsSync(options);
+  assert.equal(before.ok, false);
+  for (const page of ["roadmap/index.html", "index.html", "vs/grok-bot/index.html"]) assert.ok(before.drifted.includes(page), `${page} drifted`);
+
+  const { written } = await syncDocs(options);
+  assert.ok(written.includes("roadmap/index.html") && written.includes("index.html") && written.includes("vs/grok-bot/index.html"));
+  assert.ok(!written.includes("catalog/index.html"), "pages the site doesn't have are skipped");
+  assert.deepEqual(await checkDocsSync(options), { ok: true, drifted: [] });
+
+  const syncedRoadmap = await readFile(path.join(welcomeDir, "roadmap", "index.html"), "utf8");
+  assert.ok(syncedRoadmap.indexOf("v0.2.10") < syncedRoadmap.indexOf("v0.2.9"), "newest first, by version not by name");
+  assert.ok(syncedRoadmap.indexOf("v0.2.9") < syncedRoadmap.indexOf("releases/tag/v0.1.0"), "curated history stays below the synced rows");
+  assert.doesNotMatch(syncedRoadmap, /nightly/u);
+  assert.match(syncedRoadmap, /data-count-all>4<\/span><span data-count-upcoming>1<\/span><span data-count-shipped>3</u);
+  assert.match(syncedRoadmap, /"softwareVersion": "0\.2\.10"/u);
+  assert.match(await readFile(path.join(welcomeDir, "index.html"), "utf8"), /Threebot 0\.2\.10<\/b>[\s\S]*Threebot 0\.2\.10 — Newer[\s\S]*Threebot 0\.2\.9 — Older/u);
+  assert.match(await readFile(path.join(welcomeDir, "vs", "grok-bot", "index.html"), "utf8"), /<small class="ver">v0\.2\.10<\/small>/u);
+
+  // A new release note, a hand edit inside the block, or a version bump each count as drift.
+  await writeFile(path.join(releaseNotesDir, "v0.2.11.md"), "# Threebot v0.2.11\n\n- **Newest.** Third.\n");
+  assert.deepEqual((await checkDocsSync(options)).drifted.sort(), ["index.html", "roadmap/index.html"]);
+  await syncDocs(options);
+  await writeFile(path.join(welcomeDir, "roadmap", "index.html"), syncedRoadmap.replace("Second.", "Edited by hand."));
+  assert.deepEqual((await checkDocsSync(options)).drifted, ["roadmap/index.html"]);
+  await syncDocs(options);
+  const bumped = { ...options, version: "0.2.11" };
+  assert.ok((await checkDocsSync(bumped)).drifted.includes("vs/grok-bot/index.html"));
+  await syncDocs(bumped);
+  assert.deepEqual(await checkDocsSync(bumped), { ok: true, drifted: [] });
+
+  // A page that lost its markers fails loudly instead of silently going stale.
+  await writeFile(path.join(welcomeDir, "index.html"), "<ul></ul>\n");
+  await assert.rejects(checkDocsSync(bumped), /index\.html is missing its <!-- sync:recent-releases:start -->/u);
 });

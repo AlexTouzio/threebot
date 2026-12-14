@@ -49,7 +49,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.41",
+      "softwareVersion": "0.1.55",
       "codeRepository": "https://github.com/swk-tools/threebot",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -193,6 +193,8 @@ h1 .dim { color: var(--ghost); }
 .rm-pill.issue:hover { background: #ffffff1a; color: var(--fg); }
 .rm-pill.ver { background: #00c9721a; color: #7beab6; box-shadow: inset 0 0 0 1px #00c97240; transition: background .15s, box-shadow .15s; }
 .rm-pill.ver:hover { background: #00c9722c; box-shadow: inset 0 0 0 1px #00c97266; }
+.rm-pill.help { background: #f5b9421c; color: #ffd984; box-shadow: inset 0 0 0 1px #f5b94248; transition: background .15s; }
+.rm-pill.help:hover { background: #f5b9422e; }
 .rm-pill.star { background: #f5b9421c; color: #ffd984; box-shadow: inset 0 0 0 1px #f5b94248; }
 .rm-pill.star svg { width: 11px; height: 11px; fill: currentColor; }
 
@@ -280,9 +282,9 @@ footer span { max-width: 620px; }
 
     <div class="rm-bar">
       <div class="rm-filters" role="group" aria-label="Filter roadmap items" data-rm-filters>
-        <button type="button" class="rm-filter" data-filter="all" aria-pressed="true">All<span class="rm-count" data-count-all>14</span></button>
-        <button type="button" class="rm-filter" data-filter="upcoming" aria-pressed="false"><span class="dot soon" aria-hidden="true"></span>Upcoming<span class="rm-count" data-count-upcoming>3</span></button>
-        <button type="button" class="rm-filter" data-filter="shipped" aria-pressed="false"><span class="dot done" aria-hidden="true"></span>Shipped<span class="rm-count" data-count-shipped>11</span></button>
+        <button type="button" class="rm-filter" data-filter="all" aria-pressed="true">All<span class="rm-count" data-count-all>29</span></button>
+        <button type="button" class="rm-filter" data-filter="upcoming" aria-pressed="false"><span class="dot soon" aria-hidden="true"></span>Upcoming<span class="rm-count" data-count-upcoming>5</span></button>
+        <button type="button" class="rm-filter" data-filter="shipped" aria-pressed="false"><span class="dot done" aria-hidden="true"></span>Shipped<span class="rm-count" data-count-shipped>24</span></button>
       </div>
       <a class="rm-suggest" href="https://github.com/swk-tools/threebot/issues/new?template=proposal.yml" rel="noopener">Suggest a feature &#8599;</a>
       <span class="sr" aria-live="polite" data-filter-status></span>
@@ -296,13 +298,43 @@ footer span { max-width: 620px; }
       <div class="rm-rail" aria-hidden="true"><span class="rm-node"></span></div>
       <div class="rm-card">
         <div class="rm-card-top">
+          <h3>Redesign the model &amp; effort selector</h3>
+          <div class="rm-badges">
+            <a class="rm-pill issue" href="https://github.com/swk-tools/threebot/issues/365" rel="noopener">#365</a>
+            <a class="rm-pill help" href="https://github.com/swk-tools/threebot/issues/365" rel="noopener">help wanted</a>
+          </div>
+        </div>
+        <p>Make picking a model, effort and Fast calm and quick on desktop and phones, keeping per-chat overrides, favorites, sign-in and all 8 languages. We&rsquo;re looking for a UI/UX owner: comment on <a href="https://github.com/swk-tools/threebot/issues/365" rel="noopener">#365</a> with a sketch to claim it.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="upcoming">
+      <div class="rm-when"><span class="rm-soon-badge">Soon&trade;</span></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
           <h3>Sandboxed desktop per Bot</h3>
           <div class="rm-badges">
             <a class="rm-pill issue" href="https://github.com/swk-tools/threebot/issues/37" rel="noopener">#37</a>
             <span class="rm-pill soon">Upcoming</span>
           </div>
         </div>
-        <p>Watch a Bot work or take control on its own sandboxed desktop, locally or on a linked machine (<a href="https://github.com/swk-tools/threebot/issues/37" rel="noopener">#37</a>).</p>
+        <p>Watch a Bot work or take control on its own sandboxed desktop, on this machine or a linked one. For small VPS hosts the plan includes a choice of one shared VM or one per Bot, with vCPU and RAM limits (<a href="https://github.com/swk-tools/threebot/issues/37" rel="noopener">#37</a>).</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="upcoming">
+      <div class="rm-when"><span class="rm-soon-badge">Soon&trade;</span></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Standalone Hermes gateway client</h3>
+          <div class="rm-badges">
+            <a class="rm-pill issue" href="https://github.com/swk-tools/threebot/pull/316" rel="noopener">#316</a>
+            <span class="rm-pill soon">Upcoming</span>
+          </div>
+        </div>
+        <p>Use Threebot as a GUI for one or more existing <code>hermes gateway</code> instances with zero T3 Code: live streaming, approval and clarify cards, and phone push. In progress on <code>feat/hermes-client</code>; <a href="/hermes/">try it from the Hermes page</a>.</p>
       </div>
     </article>
 
@@ -340,18 +372,125 @@ footer span { max-width: 620px; }
       <div class="rm-divider-line">Shipped releases</div>
     </div>
 
-    <!-- Shipped milestones (newest first, verified against GitHub releases) -->
+    <!-- Shipped releases, newest first: generated from release-notes/v*.md by scripts/sync-docs.mts. Edit the notes, not these rows. -->
+    <!-- sync:shipped-releases:start -->
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-13">Dec 13, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Offline guides &amp; smaller Windows downloads</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.55" rel="noopener">v0.1.55</a></div>
+        </div>
+        <p>The Windows installer and portable ZIP now include all 16 Threebot guides, and both leave out tools Threebot doesn&#39;t use at runtime.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-13">Dec 13, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Reviewed message drafts &amp; the browser beside chat</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.54" rel="noopener">v0.1.54</a></div>
+        </div>
+        <p>Edit a message before a Bot hands it to another Bot, email or SMS, watch the browser in a resizable panel beside chat, choose a Bot&#39;s inherited skills, and try the beta phone companions.</p>
+      </div>
+    </article>
+
     <article class="rm-row" data-status="shipped">
       <div class="rm-when"><time class="rm-date" datetime="2026-12-12">Dec 12, 2026</time></div>
       <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
       <div class="rm-card">
         <div class="rm-card-top">
-          <h3>One place for pending work and searchable settings</h3>
-          <div class="rm-badges">
-            <a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.51" rel="noopener">v0.1.51</a>
-          </div>
+          <h3>See where a skill comes from</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.53" rel="noopener">v0.1.53</a></div>
         </div>
-        <p>Open Work for pending requests, Projects and Bot Map. Search reaches every settings category. You can also create a Bot from a project on a linked machine and keep its files there.</p>
+        <p>Details → Skills shows each skill&#39;s source with per-Bot switches for managed copies, and failed app connections explain themselves and retry from your phone.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-12">Dec 12, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Import only the Bots you choose</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.52" rel="noopener">v0.1.52</a></div>
+        </div>
+        <p>Selective imports, Bot instructions kept within Codex&#39;s limit, attachments that retry after Android Back, and room for iPhone Home Screen headers.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-12">Dec 12, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>One place for pending work &amp; searchable settings</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.51" rel="noopener">v0.1.51</a></div>
+        </div>
+        <p>Work counts what needs you, Details opens from the conversation title, and search reaches every settings category.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-12">Dec 12, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Send when online &amp; files across machines</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.50" rel="noopener">v0.1.50</a></div>
+        </div>
+        <p>Queue messages while offline, follow uploads and files to each Bot&#39;s machine, compare usage over 7 or 30 days, and give each profile its own local T3 Code.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-11">Dec 11, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Grok Bot interface style &amp; searchable Settings</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.49" rel="noopener">v0.1.49</a></div>
+        </div>
+        <p>The Grok Bot interface style switches the whole layout live, and <code>Search settings…</code> finds any of the 16 panes by keyword.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-11">Dec 11, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Grok Bot theme &amp; portable theme packages</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.48" rel="noopener">v0.1.48</a></div>
+        </div>
+        <p>A selectable Grok Bot theme with adaptive Light and Dark palettes, and themes you can export or import as portable <code>threebot-theme</code> files.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-11">Dec 11, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Shared skill library</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.47" rel="noopener">v0.1.47</a></div>
+        </div>
+        <p>Keep skills once per machine and switch them on per Bot, with the model and effort picker back under Details → Model and routine gates that match T3 Code.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-11">Dec 11, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Move from Hermes Agent &amp; revert a conversation</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.46" rel="noopener">v0.1.46</a></div>
+        </div>
+        <p>Import Hermes Agent homes and profiles as Bots, follow the new migration guide, and roll a conversation back to just before one of your messages.</p>
       </div>
     </article>
 
@@ -360,14 +499,63 @@ footer span { max-width: 620px; }
       <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
       <div class="rm-card">
         <div class="rm-card-top">
-          <h3>Threebot 0.1.41 — Standalone Setup, Curated Catalog, Themes, T3-Parity Viz, Usage Dashboard &amp; 8 Languages</h3>
-          <div class="rm-badges">
-            <a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.41" rel="noopener">v0.1.41</a>
-          </div>
+          <h3>Model and effort in one click</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.45" rel="noopener">v0.1.45</a></div>
         </div>
-        <p>Auto-installed headless T3 Code &amp; 5-step First-Run Wizard with in-browser provider auth, unified <a href="https://github.com/swk-tools/threebot-catalog" rel="noopener">MCP Store &amp; Bot Templates v2</a>, OpenClaw/session importers, interactive live-themed <code>html_render</code> &amp; Mermaid/Table PNG + Image Annotator, Grok-Bot–style Usage Dashboard, Open VSX/VS Code themes &amp; 100 KB sanitized CSS, flicker-free streaming &amp; Request Receipts, Routine fallback chains &amp; zero-token gates, security &amp; Memory Taint Guard, bundled offline <code>threebot_docs</code> MCP, Stable/Nightly dual-channel updates, and 8 built-in languages.</p>
+        <p>Pick a model and its effort with signal-style bars, toggle Fast in one click, and keep side-chat changes scoped to that chat.</p>
       </div>
     </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-10">Dec 10, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Verified one-click Windows updates</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.44" rel="noopener">v0.1.44</a></div>
+        </div>
+        <p>Windows <code>.exe</code> installs update in-app after a SHA-256 check, regular browser tabs keep their own shortcuts, and empty Bots offer starter prompts.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-10">Dec 10, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>One Settings layout &amp; calmer chat</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.43" rel="noopener">v0.1.43</a></div>
+        </div>
+        <p>Desktop and phones share one Settings navigation, the usage-stats ask moves into setup, and the context meter and mobile chat header get cleaner.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-10">Dec 10, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Settings → Apps, public Catalog &amp; 1-command install</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.42" rel="noopener">v0.1.42</a></div>
+        </div>
+        <p>One Apps screen, <code>threebot.dev/catalog</code> with 18 brand logos, <code>.bot/skills/</code> synced across harnesses, and a 1–3 step first run.</p>
+      </div>
+    </article>
+
+    <article class="rm-row" data-status="shipped">
+      <div class="rm-when"><time class="rm-date" datetime="2026-12-10">Dec 10, 2026</time></div>
+      <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>
+      <div class="rm-card">
+        <div class="rm-card-top">
+          <h3>Themes, catalog, 8 languages &amp; live visualizations</h3>
+          <div class="rm-badges"><a class="rm-pill ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.41" rel="noopener">v0.1.41</a></div>
+        </div>
+        <p>A T3-parity theme engine, a guided first run that installs T3 Code, one MCP connector and Bot template store, a Usage Dashboard, interactive HTML renders and 8 languages.</p>
+      </div>
+    </article>
+    <!-- sync:shipped-releases:end -->
+
+    <!-- Earlier milestones (curated, verified against GitHub releases) -->
     <article class="rm-row" data-status="shipped">
       <div class="rm-when"><time class="rm-date" datetime="2026-12-09">Dec 9, 2026</time></div>
       <div class="rm-rail" aria-hidden="true"><span class="rm-node"><svg><use href="#i-check"/></svg></span></div>

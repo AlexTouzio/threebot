@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { landingPath } from '../../server/exposure.mts';
 import { assertSafeSvgContent } from '../../scripts/catalog-svg.mts';
+import { currentVersion } from '../../server/release.mts';
 
 const site = fileURLToPath(new URL('../public/welcome/', import.meta.url));
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -121,11 +122,14 @@ test('the comparison pages carry an app and an FAQ, and are linked from the land
   }
 });
 
-test('the comparison tables describe Threebot v0.1.43 and stay honest', () => {
+test('the comparison tables describe the current release and stay honest', () => {
+  const version = currentVersion(repo);
   for (const page of ['index.html', ...VS_PAGES]) {
     const table = read(page).match(/<div class="compare[^"]*">([\s\S]*?)<\/table>/)?.[1] ?? '';
     // The column names the release it describes; the deploy keeps that label on the latest release.
     has(table, /<th scope="col" class="us">[\s\S]*?Threebot <small class="ver">v\d+\.\d+\.\d+<\/small>/, `${page} labels the Threebot column with a version`);
+    assert.ok(table.includes(`Threebot <small class="ver">v${version}</small>`), `${page} labels the column with package.json's ${version} (node scripts/sync-docs.mts)`);
+    has(table, /Stable at most once a day, opt-in Nightly every 4 hours/, `${page} release cadence`);
     has(table, /Windows <code>\.exe<\/code>[\s\S]*?1&ndash;3 step first run/, `${page} install & first run`);
     has(table, /Settings &rarr; Apps/, `${page} unified Settings → Apps`);
     has(table, /18 brand-logo connectors/, `${page} brand-logo catalog`);
@@ -133,7 +137,7 @@ test('the comparison tables describe Threebot v0.1.43 and stay honest', () => {
   }
   for (const page of VS_PAGES) {
     const html = read(page);
-    has(html, /"softwareVersion": "0\.1\.43"/, page);
+    assert.ok(html.includes(`"softwareVersion": "${version}"`), `${page} carries package.json's ${version} (node scripts/sync-docs.mts)`);
     has(html, /<code>\.bot\/skills\/<\/code>/, `${page} cross-harness skills`);
     has(html, /8 (?:built-in )?languages/, `${page} languages`);
     has(html, /HTML and Mermaid/, `${page} visualizations`);
@@ -208,6 +212,40 @@ test('the roadmap page shows upcoming Soon™ work and dated shipped releases wi
   has(html, /https:\/\/github\.com\/swk-tools\/threebot\/releases\/tag\/v0\.1\.0/, 'v0.1.0 release link');
   has(html, /<span data-star-count>\d+(?:\.\d+)?[KMBT]?<\/span>/, 'roadmap star badge');
   has(html, /https:\/\/api\.github\.com\/repos\/swk-tools\/threebot["']/, 'roadmap live star fetch');
+  // The timeline draws its spine from the first row to the last: one is-first (the first upcoming item), one is-last (v0.1.0).
+  const rows = [...html.matchAll(/<article class="rm-row([^"]*)" data-status="([^"]+)"/g)];
+  assert.deepEqual(rows.filter((r) => /is-first/.test(r[1])).map((r) => r.index), [rows[0].index]);
+  assert.deepEqual(rows.filter((r) => /is-last/.test(r[1])).map((r) => r.index), [rows.at(-1)?.index]);
+  assert.equal(rows[0][2], 'upcoming');
+  assert.ok(html.slice(rows.at(-1)?.index).includes('releases/tag/v0.1.0"'), 'v0.1.0 closes the timeline');
+  // Every upcoming row comes before every shipped one.
+  assert.ok(rows.findIndex((r) => r[2] === 'shipped') > rows.findLastIndex((r) => r[2] === 'upcoming'));
+});
+
+test('the roadmap and the landing page follow release-notes/ and lead with what is next', () => {
+  const roadmap = read('roadmap/index.html');
+  const landing = read('index.html');
+  // Every stable release since the notes began has a row, newest first, and the newest is also on the landing page.
+  const notes = readdirSync(repo + 'release-notes')
+    .map((name) => /^v(\d+)\.(\d+)\.(\d+)\.md$/.exec(name))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .sort((a, b) => Number(b[1]) - Number(a[1]) || Number(b[2]) - Number(a[2]) || Number(b[3]) - Number(a[3]))
+    .map((m) => `${m[1]}.${m[2]}.${m[3]}`);
+  const shipped = roadmap.slice(roadmap.indexOf('<!-- sync:shipped-releases:start -->'), roadmap.indexOf('<!-- sync:shipped-releases:end -->'));
+  assert.deepEqual([...shipped.matchAll(/releases\/tag\/v(\d+\.\d+\.\d+)/g)].map((m) => m[1]), notes, 'run node scripts/sync-docs.mts');
+  const recent = landing.slice(landing.indexOf('<!-- sync:recent-releases:start -->'), landing.indexOf('<!-- sync:recent-releases:end -->'));
+  assert.deepEqual([...recent.matchAll(/releases\/tag\/v(\d+\.\d+\.\d+)/g)].map((m) => m[1]), notes.slice(0, 3));
+  lacks(shipped + recent, /\*\*|\]\(|href="#"/, 'release rows render Markdown, not raw asterisks or link syntax');
+  assert.ok(roadmap.includes(`"softwareVersion": "${currentVersion(repo)}"`) && landing.includes(`<b data-release-name>Threebot ${currentVersion(repo)}</b>`));
+  // What is next: the selector redesign looking for an owner, the sandboxed desktop and the standalone Hermes client.
+  for (const html of [roadmap, landing]) {
+    has(html, /Redesign the model &amp; effort selector[\s\S]*?issues\/365[\s\S]*?help wanted/, '#365 with help wanted');
+    has(html, /Sandboxed desktop per Bot[\s\S]*?one shared VM or one per Bot/, '#37 with VM sizing');
+    has(html, /Standalone Hermes gateway client[\s\S]*?pull\/316/, '#316');
+  }
+  has(roadmap, /Filter project tasks by owner[\s\S]*?issues\/335/, '#335');
+  has(roadmap, /1Password as an optional Vault source/, '1Password');
+  lacks(landing, /Multi-machine phase 2|remote project Bots/, 'remote project Bots shipped long ago');
 });
 
 test('every call to action offers Download and the GitHub source', () => {
