@@ -137,10 +137,11 @@ begin
   if not LoadStringFromFile(TrialLockFile(), Pid) then
     Exit;
   N := StrToIntDef(Trim(String(Pid)), 0);
-  if N <= 0 then
+  Result := N > 0; // a launch writes its pid as it creates the lock: none means it died in between
+  if not Result then
     Exit;
   // find exits with 0 only when tasklist lists a Threebot.exe with that pid (Windows' own find, not Git's).
-  if Exec(ExpandConstant('{cmd}'), '/C ' + ExpandConstant('{sys}') + '\tasklist.exe /NH /FI "PID eq ' + IntToStr(N) + '" /FI "IMAGENAME eq Threebot.exe" | ' + ExpandConstant('{sys}') + '\find.exe /I "Threebot.exe" >nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if Exec(ExpandConstant('{cmd}'), '/D /C ' + ExpandConstant('{sys}') + '\tasklist.exe /NH /FI "PID eq ' + IntToStr(N) + '" /FI "IMAGENAME eq Threebot.exe" | ' + ExpandConstant('{sys}') + '\find.exe /I "Threebot.exe" >nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     Result := ResultCode = 0;
 end;
 
@@ -289,8 +290,11 @@ begin
     Exit;
   end;
   // The backup holds the only copy of what {app} is missing: put it back before anything is deleted.
-  // Beside a complete copy a partial backup is of no use, and goes.
-  if (not CompleteCopy(App)) and (DirExists(Backup + '\app') or DirExists(Backup + '\runtime')) then
+  // So does a restore cut off halfway (rollback.go moves one part at a time): the marker and exactly
+  // one part are left, and {app} holds the failed version's copy of that part, complete or not.
+  // Otherwise a partial backup beside a complete copy is of no use, and goes.
+  if (DirExists(Backup + '\app') or DirExists(Backup + '\runtime')) and ((not CompleteCopy(App)) or
+     (FileExists(Backup + '\pending') and (DirExists(Backup + '\app') <> DirExists(Backup + '\runtime')))) then
   begin
     if not PutBackupBack(App, Backup) then
     begin

@@ -185,7 +185,7 @@ func prepare(root, installDir, home string) (appDir, nodeExe string, err error) 
 		}
 		defer release()
 		// What the wait let finish may have installed this very version already.
-		if readVersion(installedApp) != payloadVersion {
+		if v := readVersion(installedApp); v == "" || v != payloadVersion {
 			if err := installPayload(payloadApp, payloadNode, installDir, home, payloadVersion); err != nil {
 				return "", "", err
 			}

@@ -547,6 +547,56 @@ func TestARestoreCutOffHalfwayResumes(t *testing.T) {
 	}
 }
 
+// Cut off a moment earlier: the old app is back, but the failed version's Node is still in place.
+// That copy looks complete and names the old version, yet it must be finished, not taken as is.
+func TestARollbackCutOffBeforeTheRuntimeMovedIsFinished(t *testing.T) {
+	installDir, home := t.TempDir(), t.TempDir()
+	upgrade(t, installDir, "1.0.0", "1.0.1")
+	m, err := readMarker(installDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := filepath.Join(installDir, ".failed-1")
+	if err := os.MkdirAll(failed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][2]string{
+		{filepath.Join(installDir, "app"), filepath.Join(failed, "app")},
+		{filepath.Join(rollbackDir(installDir), "app"), filepath.Join(installDir, "app")},
+	} {
+		if err := os.Rename(step[0], step[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !completeCopy(installDir) || readVersion(filepath.Join(installDir, "app")) != "1.0.0" {
+		t.Fatal("setup: the mixed copy should look complete")
+	}
+	g := newFake(installDir, "1.0.0")
+	if got := settleUpdate(installDir, home, g.ops()); got != trialRolled {
+		t.Fatalf("outcome %v, logs %v", got, g.logs)
+	}
+	if verifyNode(t, installDir, m) != nil || hasMarker(installDir) || g.running != "1.0.0" {
+		t.Fatal("the old Node should be back and the rollback finished")
+	}
+}
+
+func TestALockNamingNoPidIsTakenOverOnceItIsOld(t *testing.T) {
+	installDir, home := t.TempDir(), t.TempDir()
+	upgrade(t, installDir, "1.0.0", "1.0.1")
+	lock := filepath.Join(installDir, trialLockName)
+	if err := os.WriteFile(lock, nil, 0o600); err != nil { // a launch died right after creating it
+		t.Fatal(err)
+	}
+	g := newFake(installDir, "1.0.1")
+	if got := settleUpdate(installDir, home, g.ops()); got != trialBusy {
+		t.Fatalf("outcome %v: a fresh lock may be about to get its pid", got)
+	}
+	g.now = time.Now().Add(2 * pidlessLockAfter)
+	if got := settleUpdate(installDir, home, g.ops()); got != trialPassed {
+		t.Fatalf("outcome %v", got)
+	}
+}
+
 func verifyNode(t *testing.T, installDir string, m updateMarker) error {
 	t.Helper()
 	return matches(installDir, "runtime", m)

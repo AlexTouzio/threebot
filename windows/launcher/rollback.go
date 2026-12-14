@@ -53,8 +53,11 @@ const (
 	// How long a launch waits for the installer or another launch to let go of the trial lock: a
 	// whole trial and rollback, and some time for the installer to finish copying files.
 	busyWait = trialTimeout + restoredTimeout + 2*time.Minute
-	// A lock that names no pid and is older than this was left by a launcher that died.
+	// A lock whose holder can't be inspected (access denied) counts as held for this long.
 	staleLockAfter = 30 * time.Minute
+	// A launch writes its pid right after creating the lock: one still naming no pid after this was
+	// left by a launch that died in between.
+	pidlessLockAfter = 10 * time.Second
 	// A backup marked in progress for longer than this was abandoned by an installer that died.
 	inProgressFresh = 30 * time.Minute
 )
@@ -403,19 +406,24 @@ func processAlive(pid int) bool {
 }
 
 // lockHolderAlive reports whether pid is still the process that wrote a lock at lockTime: running,
-// and started before then. Windows reuses pids, so a process that started later is someone else.
-func lockHolderAlive(pid int, lockTime time.Time) bool {
-	if !processAlive(pid) {
-		return false
-	}
+// and started before then. Windows reuses pids, so a process that started later is someone else. A
+// process that can't be inspected (another user's, a protected one) holds it for staleLockAfter.
+func lockHolderAlive(pid int, lockTime, now time.Time) bool {
 	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
 	if err != nil {
-		return true // alive but not ours to inspect: assume it holds the lock
+		if errors.Is(err, syscall.ERROR_ACCESS_DENIED) {
+			return now.Sub(lockTime) < staleLockAfter
+		}
+		return false // no such process
 	}
 	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err == nil && code != stillActive {
+		return false
+	}
 	var created, exited, kernel, user syscall.Filetime
 	if err := syscall.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
-		return true
+		return now.Sub(lockTime) < staleLockAfter
 	}
 	return !time.Unix(0, created.Nanoseconds()).After(lockTime.Add(2 * time.Second))
 }
@@ -430,7 +438,8 @@ var errLockHeld = errors.New("another launch or the installer is busy with the u
 func acquireTrialLock(installDir string, now time.Time) (func(), error) {
 	lock := filepath.Join(installDir, trialLockName)
 	mine := strconv.Itoa(os.Getpid())
-	for attempt := 0; attempt < 2; attempt++ {
+	var createErr error
+	for attempt := 0; attempt < 3; attempt++ {
 		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
 			fmt.Fprintf(f, "%s\n", mine)
@@ -444,19 +453,27 @@ func acquireTrialLock(installDir string, now time.Time) (func(), error) {
 		}
 		info, statErr := os.Stat(lock)
 		if statErr != nil {
-			return func() {}, fmt.Errorf("couldn't create the update lock: %w", err)
+			// Released between the two calls, or still being deleted: try again shortly. A folder
+			// that never lets the lock be created is reported once the attempts run out.
+			createErr = err
+			time.Sleep(50 * time.Millisecond)
+			continue
 		}
+		createErr = nil
 		data, _ := os.ReadFile(lock)
 		var stale bool
 		if pid, pidErr := strconv.Atoi(strings.TrimSpace(string(data))); pidErr == nil && pid > 0 {
-			stale = !lockHolderAlive(pid, info.ModTime())
+			stale = !lockHolderAlive(pid, info.ModTime(), now)
 		} else {
-			stale = now.Sub(info.ModTime()) >= staleLockAfter
+			stale = now.Sub(info.ModTime()) >= pidlessLockAfter
 		}
 		if !stale {
 			return func() {}, errLockHeld
 		}
 		_ = os.Remove(lock) // left by a launcher or installer that died
+	}
+	if createErr != nil {
+		return func() {}, fmt.Errorf("couldn't create the update lock: %w", createErr)
 	}
 	return func() {}, errLockHeld
 }
@@ -539,7 +556,8 @@ const (
 )
 
 // settleUpdate runs before the gateway is started normally, only for the install folder itself. With
-// outcome noTrial or trialBusy the caller goes on as usual; with any other, a gateway was started.
+// outcome noTrial the caller goes on as usual; with trialBusy it waits and asks again; with any other,
+// a gateway was started.
 func settleUpdate(installDir, home string, ops gatewayOps) trialOutcome {
 	if backupInProgress(installDir, ops.now()) {
 		return trialBusy // the installer or a bundle is moving the working copy aside right now
@@ -579,11 +597,16 @@ func settleUpdate(installDir, home string, ops gatewayOps) trialOutcome {
 	complete := completeCopy(installDir)
 	installed := readVersion(appDir)
 
+	cutOff := false
 	if complete && installed == m.From && m.From != m.To {
-		// The update never landed (the installer put the old copy back itself): nothing to try.
-		ops.log(fmt.Sprintf("Windows update: %s wasn't installed (found %s); discarding its rollback copy", m.To, installed))
-		_ = discardBackup(installDir)
-		return noTrial
+		if matches(installDir, "runtime", m) == nil {
+			// The update never landed (the installer put the old copy back itself): nothing to try.
+			ops.log(fmt.Sprintf("Windows update: %s wasn't installed (found %s); discarding its rollback copy", m.To, installed))
+			_ = discardBackup(installDir)
+			return noTrial
+		}
+		// The old app is back but not its Node: a rollback cut off halfway. Finish it.
+		complete, cutOff = false, true
 	}
 
 	// Whatever is installed now is on trial: usually `to`, or a later version installed over a
@@ -608,6 +631,8 @@ func settleUpdate(installDir, home string, ops gatewayOps) trialOutcome {
 		} else {
 			reason = fmt.Sprintf("it stopped or didn't answer as %s within %s", target, trialTimeout)
 		}
+	} else if cutOff {
+		reason = "an earlier rollback was cut off halfway"
 	} else {
 		reason = "the installed copy is incomplete"
 	}
